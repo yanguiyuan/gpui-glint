@@ -1109,3 +1109,89 @@
             assert_eq!(editor.read(cx).content(), "unsaved user edit\n");
         });
     }
+
+    #[gpui::test]
+    fn apply_directory_refresh_updates_expanded_folders_when_child_file_is_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root_entries = vec![FilePreviewEntry {
+            name: "docs".into(),
+            path: "/repo/docs".into(),
+            directory: true,
+            previewable: false,
+        }];
+        let initial_docs = vec![FilePreviewEntry {
+            name: "components.md".into(),
+            path: "/repo/docs/components.md".into(),
+            directory: false,
+            previewable: true,
+        }];
+        let (view, window) = cx.add_window_view(|_, cx| {
+            let mut preview = FilePreview::new(cx);
+            preview.set_directory("/repo".into(), None, root_entries.clone(), cx);
+            preview.folders.insert(
+                "/repo/docs".into(),
+                FolderNode {
+                    expanded: true,
+                    loading: None,
+                    entries: Some(initial_docs.clone()),
+                    error: None,
+                },
+            );
+            preview.set_selected_path("/repo/docs/components.md".into(), cx);
+            preview
+        });
+        window.run_until_parked();
+
+        // Newly created file in an expanded folder must appear even when a child file is selected.
+        let updated_docs = vec![
+            FilePreviewEntry {
+                name: "code-review.md".into(),
+                path: "/repo/docs/code-review.md".into(),
+                directory: false,
+                previewable: true,
+            },
+            FilePreviewEntry {
+                name: "components.md".into(),
+                path: "/repo/docs/components.md".into(),
+                directory: false,
+                previewable: true,
+            },
+        ];
+        view.update(window, |preview, cx| {
+            preview.apply_directory_refresh(
+                "/repo",
+                root_entries.clone(),
+                false,
+                vec![("/repo/docs".into(), Some((updated_docs.clone(), false)))],
+                cx,
+            );
+        });
+        view.read_with(window, |preview, _| {
+            assert_eq!(preview.path, "/repo/docs/components.md");
+            let entries = preview
+                .folders
+                .get("/repo/docs")
+                .and_then(|node| node.entries.as_ref())
+                .expect("expanded docs folder should retain entries");
+            let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, vec!["code-review.md", "components.md"]);
+        });
+
+        // Refreshes for an unrelated root path must still be ignored.
+        view.update(window, |preview, cx| {
+            preview.apply_directory_refresh("/other-repo", Vec::new(), false, Vec::new(), cx);
+        });
+        view.read_with(window, |preview, _| {
+            assert_eq!(
+                preview.navigation.as_ref().map(|(root, _)| root.as_str()),
+                Some("/repo")
+            );
+            let entries = preview
+                .folders
+                .get("/repo/docs")
+                .and_then(|node| node.entries.as_ref())
+                .expect("unrelated root refresh must not clear docs");
+            assert_eq!(entries.len(), 2);
+        });
+    }

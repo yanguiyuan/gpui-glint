@@ -253,6 +253,7 @@ impl DocumentEditor {
                 }
                 cx.notify();
             }
+            CodeCardEvent::LineAnnotationClicked { .. } => {}
         }
     }
     pub(super) fn apply_markdown_shortcut(

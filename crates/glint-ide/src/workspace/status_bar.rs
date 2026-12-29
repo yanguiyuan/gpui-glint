@@ -70,6 +70,7 @@ impl ProjectFiles {
                         Some("cc") | Some("cpp") | Some("hpp") => "C++",
                         Some("java") => "Java",
                         Some("kt") => "Kotlin",
+                        Some("xidl") => "XIDL",
                         _ => "Plain Text",
                     },
                 );
@@ -79,7 +80,7 @@ impl ProjectFiles {
         let breadcrumbs = self.status_breadcrumb.clone();
 
         let lsp_enabled = crate::settings::active_feature_toggles(cx).lsp_enabled;
-        let (errs, warns) = self.lsp_ui.diagnostics.counts();
+        let (errs, warns) = self.lsp_view.read(cx).diagnostic_counts();
         let branch = (!self.branch_history.current_branch.is_empty())
             .then(|| self.branch_history.current_branch.clone());
 
@@ -98,7 +99,7 @@ impl ProjectFiles {
                     .gap_1p5()
                     .hover(|s| s.bg(rgb(t.surface_hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
+                        this.lsp_view.update(cx, |view, cx| view.toggle_problems(cx));
                         cx.notify();
                     }))
                     .when(errs > 0, |el| {
@@ -168,6 +169,9 @@ impl ProjectFiles {
         }
         if let Some(lang) = lang_label {
             right = right.child(div().text_color(rgb(t.text_muted)).child(lang));
+        }
+        if let Some(lsp_servers) = self.render_language_servers_status(cx) {
+            right = right.child(lsp_servers);
         }
         if let Some(branch_name) = branch {
             right = right.child(
@@ -242,6 +246,293 @@ impl ProjectFiles {
         self.status_bar(cx)
             .render(self.theme(cx))
             .id("project-status-bar")
+    }
+
+    fn render_language_servers_status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.servers.is_empty() {
+            return None;
+        }
+        let t = self.theme(cx).tokens();
+        let servers: Vec<(String, Server, ProcessState)> = self
+            .servers
+            .iter()
+            .map(|(ext, session)| (ext.clone(), session.server.clone(), session.process_state()))
+            .collect();
+
+        let has_failed = servers
+            .iter()
+            .any(|(_, _, state)| matches!(state, ProcessState::Failed(_)));
+        let has_starting = servers
+            .iter()
+            .any(|(_, _, state)| matches!(state, ProcessState::Starting));
+        let has_running = servers
+            .iter()
+            .any(|(_, _, state)| matches!(state, ProcessState::Running(_)));
+
+        let dot_color = if has_failed {
+            t.danger
+        } else if has_starting {
+            t.warning
+        } else if has_running {
+            t.success
+        } else {
+            t.text_muted
+        };
+
+        let trigger_label = if servers.len() == 1 {
+            format!("LSP: {}", servers[0].1.label())
+        } else {
+            format!("LSP: {} +{}", servers[0].1.label(), servers.len() - 1)
+        };
+
+        let open = self.lsp_host.servers_menu_open;
+        let trigger = div()
+            .id("status-bar-lsp-servers")
+            .px_1p5()
+            .py(px(1.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_color(rgb(if open { t.text } else { t.text_secondary }))
+            .when(open, |el| el.bg(rgb(t.surface_hover)))
+            .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(rgb(dot_color)),
+            )
+            .child(trigger_label)
+            .child(
+                gpui_glint::components::Icon::ChevronDown
+                    .render(10.)
+                    .text_color(rgb(t.text_muted)),
+            );
+
+        let content = if open {
+            let mut list = div().flex().flex_col().gap(px(2.)).w_full();
+            for (ext, server, state) in &servers {
+                let (state_dot, state_text, state_color) = match state {
+                    ProcessState::Starting => (t.warning, "启动中…".to_owned(), t.warning),
+                    ProcessState::Running(pid) => {
+                        (t.success, format!("运行中 · PID {pid}"), t.text_muted)
+                    }
+                    ProcessState::Failed(err) => (t.danger, format!("异常：{err}"), t.danger),
+                    ProcessState::Finished => (t.text_muted, "已停止".to_owned(), t.text_muted),
+                };
+
+                let restart_ext = ext.clone();
+                let stop_ext = ext.clone();
+                let weak_restart = cx.entity().downgrade();
+                let weak_stop = cx.entity().downgrade();
+
+                let row = div()
+                    .id(SharedString::from(format!("status-bar-lsp-row-{ext}")))
+                    .px_2()
+                    .py_1p5()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .hover(|s| s.bg(rgb(t.surface_hover)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .flex_shrink_0()
+                                            .bg(rgb(state_dot)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text))
+                                            .truncate()
+                                            .child(server.label().to_owned()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(t.text_muted))
+                                            .truncate()
+                                            .child(server.binary().to_owned()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .pl(px(12.))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(state_color))
+                                    .truncate()
+                                    .child(state_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "status-bar-lsp-restart-{ext}"
+                                    )))
+                                    .px_1p5()
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(t.text_secondary))
+                                    .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let ext = restart_ext.clone();
+                                        let _ = weak_restart.update(cx, |this, cx| {
+                                            this.lsp_host.servers_menu_open = false;
+                                            this.restart_language_server(&ext, cx);
+                                        });
+                                    })
+                                    .child(gpui_glint::components::Icon::Refresh.render(11.))
+                                    .child("重启"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("status-bar-lsp-stop-{ext}")))
+                                    .px_1p5()
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(t.text_secondary))
+                                    .hover(|s| {
+                                        s.bg(rgb(t.surface_subtle)).text_color(rgb(t.danger))
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let ext = stop_ext.clone();
+                                        let _ = weak_stop.update(cx, |this, cx| {
+                                            this.stop_language_server(&ext, cx);
+                                        });
+                                    })
+                                    .child(gpui_glint::components::Icon::Close.render(11.))
+                                    .child("关闭"),
+                            ),
+                    );
+                list = list.child(row);
+            }
+
+            if servers.len() > 1 {
+                let weak_restart_all = cx.entity().downgrade();
+                let weak_stop_all = cx.entity().downgrade();
+                list = list
+                    .child(div().h(px(1.)).bg(rgb(t.border)).my(px(4.)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("status-bar-lsp-restart-all")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_secondary))
+                                    .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let _ = weak_restart_all.update(cx, |this, cx| {
+                                            this.lsp_host.servers_menu_open = false;
+                                            this.restart_all_language_servers(cx);
+                                        });
+                                    })
+                                    .child(gpui_glint::components::Icon::Refresh.render(11.5))
+                                    .child("重启全部"),
+                            )
+                            .child(
+                                div()
+                                    .id("status-bar-lsp-stop-all")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_secondary))
+                                    .hover(|s| {
+                                        s.bg(rgb(t.surface_hover)).text_color(rgb(t.danger))
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let _ = weak_stop_all.update(cx, |this, cx| {
+                                            this.stop_all_language_servers(cx);
+                                        });
+                                    })
+                                    .child(gpui_glint::components::Icon::Close.render(11.5))
+                                    .child("关闭全部"),
+                            ),
+                    );
+            }
+
+            list.into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        let weak = cx.entity().downgrade();
+        Some(
+            gpui_glint::components::Popover::new("status-bar-lsp-popover", trigger, content)
+                .open(open)
+                .above_trigger()
+                .width(296.)
+                .trigger_height(20.)
+                .gap(6.)
+                .padding(6.)
+                .theme(self.theme(cx))
+                .on_open_change(move |next, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.lsp_host.servers_menu_open = next;
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+        )
     }
 
 }

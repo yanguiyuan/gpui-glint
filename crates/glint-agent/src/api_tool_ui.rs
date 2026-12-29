@@ -20,7 +20,10 @@ pub(super) fn render_api_tool_preview(
     theme: ThemePreset,
 ) -> Option<AnyElement> {
     let name = record.call.name.as_str();
-    if !name.starts_with("glint_") || name.starts_with("glint_db_") {
+    if !name.starts_with("glint_")
+        || name.starts_with("glint_db_")
+        || name.starts_with("glint_review_")
+    {
         return None;
     }
     let value: Value = serde_json::from_str(record.result.trim()).ok()?;

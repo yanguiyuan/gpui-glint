@@ -176,10 +176,16 @@ impl ProjectFiles {
         if self.diff_style != style {
             self.diff_style = style;
             for document in &self.documents {
-                if let DocumentView::Diff(diff) = &document.view
-                    && let Some(card) = &diff.card
-                {
-                    card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                match &document.view {
+                    DocumentView::Diff(diff) => {
+                        if let Some(card) = &diff.card {
+                            card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                        }
+                    }
+                    DocumentView::Commit(view) => {
+                        view.update(cx, |view, cx| view.set_diff_style(style, cx));
+                    }
+                    _ => {}
                 }
             }
             cx.notify();
@@ -304,6 +310,23 @@ impl ProjectFiles {
         cx: &mut Context<Self>,
     ) {
         self.jump_from_range(self.location(cx), path, line, end_line, cx);
+    }
+
+    /// Public entry point for external modules (e.g., Code Review) to open a file
+    /// and reveal a 1-indexed line number in the Projects editor.
+    pub fn open_file_at_line(
+        &mut self,
+        path: impl Into<String>,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = path.into();
+        let resolved = if Path::new(&raw).is_absolute() || raw.starts_with("ssh://") {
+            raw
+        } else {
+            self.resolve_preview_path(&raw)
+        };
+        self.jump_from(self.location(cx), resolved, Some(line.max(1)), cx);
     }
 
     pub(super) fn jump_from(
@@ -479,6 +502,9 @@ impl ProjectFiles {
                         cx.defer(move |cx| bridge.on_toc_style_changed(style, cx));
                     }
                 }
+                FilePreviewEvent::LineAnnotationClicked { target, .. } => {
+                    this.open_commit_tab(target.to_string(), cx);
+                }
                 _ => {}
             }
         })
@@ -531,10 +557,16 @@ impl ProjectFiles {
                     {
                         let weak = cx.weak_entity();
                         cx.spawn(async move |_, cx| {
-                            if let Ok(notes) = job.result().await {
-                                let notes = notes.into_iter().map(Into::into).collect();
+                            if let Ok(entries) = job.result().await {
+                                let notes: Vec<SharedString> =
+                                    entries.iter().map(|e| e.text.clone().into()).collect();
+                                let targets: Vec<Option<SharedString>> = entries
+                                    .into_iter()
+                                    .map(|e| e.commit.map(Into::into))
+                                    .collect();
                                 let _ = weak.update(cx, |view, cx| {
-                                    view.set_line_annotations(&content, notes, cx)
+                                    view.set_line_annotations(&content, notes, cx);
+                                    view.set_line_annotation_targets(&content, targets, cx);
                                 });
                             }
                         })
@@ -586,6 +618,11 @@ impl ProjectFiles {
         self.sync_changes_watcher(cx);
         if visible {
             self.reload_open_documents(cx);
+            if self.mode == ExplorerMode::Tree {
+                self.refresh_tree_silent(cx);
+            } else {
+                self.tree_refresh_pending = true;
+            }
             if self.mode == ExplorerMode::Changes {
                 self.refresh_changes_inner(true, cx);
             } else {
@@ -603,5 +640,4 @@ impl ProjectFiles {
             }
         }
     }
-
 }

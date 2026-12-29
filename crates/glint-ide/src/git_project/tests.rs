@@ -531,6 +531,42 @@ async fn branch_file_comparison_includes_the_live_worktree_and_keeps_the_base_pi
 }
 
 #[tokio::test]
+async fn branch_changes_excludes_target_branch_advances() {
+    let dir = init();
+    let root = dir.path();
+    std::fs::write(root.join("shared.txt"), "base\n").unwrap();
+    git(root, &["add", "shared.txt"]);
+    commit(root, "initial");
+
+    git(root, &["checkout", "-b", "feature"]);
+    std::fs::write(root.join("feature.txt"), "from feature\n").unwrap();
+    git(root, &["add", "feature.txt"]);
+    commit(root, "feature change");
+
+    git(root, &["checkout", "master"]);
+    std::fs::write(root.join("master_only.txt"), "from teammate\n").unwrap();
+    git(root, &["add", "master_only.txt"]);
+    commit(root, "master advance");
+
+    git(root, &["checkout", "feature"]);
+    let comparison = graph(root, "master".into())
+        .await
+        .unwrap()
+        .comparison
+        .unwrap();
+
+    let branch = comparison.branch_changes.unwrap().unwrap();
+    let branch_paths: Vec<&str> = branch.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(branch_paths.contains(&"feature.txt"));
+    assert!(!branch_paths.contains(&"master_only.txt"));
+
+    let full = comparison.file_changes.unwrap().unwrap();
+    let full_paths: Vec<&str> = full.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(full_paths.contains(&"feature.txt"));
+    assert!(full_paths.contains(&"master_only.txt"));
+}
+
+#[tokio::test]
 async fn file_history_window_follows_renames_and_tracks_historical_paths() {
     let dir = init();
     let root = dir.path();

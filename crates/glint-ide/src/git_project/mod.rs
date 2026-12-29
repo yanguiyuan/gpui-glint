@@ -148,8 +148,16 @@ fn text(output: Output) -> Result<String, String> {
     }
 }
 
-/// One hover note per line of `path` (author, age, commit summary) from `git blame`.
-pub async fn blame(root: &Path, path: &str) -> Result<Vec<String>, String> {
+/// One inline git blame entry for a source line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameNote {
+    pub text: String,
+    /// Full 40-char commit SHA, or `None` for uncommitted working-tree changes.
+    pub commit: Option<String>,
+}
+
+/// One hover note per line of `path` (author, age, commit summary, and commit hash) from `git blame`.
+pub async fn blame(root: &Path, path: &str) -> Result<Vec<BlameNote>, String> {
     let source = text(run(root, &["blame", "--porcelain", "--", path]).await?)?;
     Ok(parse_blame(&source, now_seconds()))
 }
@@ -176,9 +184,9 @@ fn relative_age(seconds: i64) -> String {
     }
 }
 
-fn parse_blame(source: &str, now: i64) -> Vec<String> {
+fn parse_blame(source: &str, now: i64) -> Vec<BlameNote> {
     use std::collections::HashMap;
-    let mut notes = HashMap::<String, String>::new();
+    let mut notes = HashMap::<String, BlameNote>::new();
     let mut lines = vec![];
     let mut current = String::new();
     let (mut author, mut time, mut summary) = (String::new(), 0i64, String::new());
@@ -187,9 +195,15 @@ fn parse_blame(source: &str, now: i64) -> Vec<String> {
             let _ = content;
             if !notes.contains_key(&current) {
                 let note = if current.bytes().all(|b| b == b'0') {
-                    "未提交的更改".to_owned()
+                    BlameNote {
+                        text: "未提交的更改".to_owned(),
+                        commit: None,
+                    }
                 } else {
-                    format!("{author} · {} · {summary}", relative_age(now - time))
+                    BlameNote {
+                        text: format!("{author} · {} · {summary}", relative_age(now - time)),
+                        commit: Some(current.clone()),
+                    }
                 };
                 notes.insert(current.clone(), note);
             }

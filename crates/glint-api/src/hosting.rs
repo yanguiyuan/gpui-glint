@@ -153,7 +153,23 @@ mod tests {
     }
 }
 
+pub use crate::mcp_ui::ExtraMcpToolHandler;
+
 impl Workbench {
+    /// Registers additional workbench-provided MCP tools (e.g., `glint_review_*`) on the live
+    /// loopback MCP server so external MCP clients share the same unified `glint-workbench --mcp`
+    /// endpoint and audit history.
+    pub fn register_extra_mcp_tools(
+        &mut self,
+        tools: Vec<serde_json::Value>,
+        handler: ExtraMcpToolHandler,
+    ) {
+        if let Some(server) = &self.mcp_server.server {
+            server.extend_extra_tools(tools);
+        }
+        self.mcp_server.extra_handlers.push(handler);
+    }
+
     /// The same schema and hints exposed to external MCP clients.
     pub fn tool_catalog() -> Vec<serde_json::Value> {
         mcp_tools::catalog()

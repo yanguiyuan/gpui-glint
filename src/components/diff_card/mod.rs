@@ -183,12 +183,18 @@ pub struct DiffHunkAction {
     pub secondary_label: Option<SharedString>,
 }
 
+mod line_annotations;
+pub use line_annotations::{DiffAnnotationSeverity, DiffLineAnnotation};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffCardEvent {
     TitleClicked,
     HunkAction {
         index: usize,
         secondary: bool,
+    },
+    OpenAnnotatedLine {
+        line: usize,
     },
 }
 /// A read-only unified diff card: file header with add/delete stats, numbered
@@ -238,6 +244,8 @@ pub struct DiffCard {
     focus: Option<FocusHandle>,
     selection: Option<DiffSelection>,
     hunk_actions: Vec<DiffHunkAction>,
+    line_annotations: Vec<DiffLineAnnotation>,
+    expanded_annotation_line: Option<usize>,
 }
 
 type DiffCursor = (usize, usize); // Display row and source byte offset.
@@ -393,6 +401,8 @@ impl DiffCard {
             focus: None,
             selection: None,
             hunk_actions: Vec::new(),
+            line_annotations: Vec::new(),
+            expanded_annotation_line: None,
         }
     }
 
@@ -1093,13 +1103,18 @@ impl DiffCard {
         if !self.soft_wrap || self.viewport_width <= px(0.) {
             return None;
         }
+        let annotation_gutter = if self.line_annotations.is_empty() {
+            0.
+        } else {
+            line_annotations::ANNOTATION_GUTTER_WIDTH
+        };
         let width = if self.diff_style == DiffStyle::Bridge {
             (self.viewport_width - px(bridge::BRIDGE_GUTTER_WIDTH)) / 2.
-                - px(bridge::BRIDGE_NUMBER_WIDTH + 36.)
+                - px(bridge::BRIDGE_NUMBER_WIDTH + annotation_gutter + 36.)
         } else if effective_side_by_side {
-            (self.viewport_width - px(12. + 1.)) / 2. - px(50. + 8.)
+            (self.viewport_width - px(12. + 1.)) / 2. - px(50. + annotation_gutter + 8.)
         } else {
-            self.viewport_width - px(12. + 6. + 88. + 8.)
+            self.viewport_width - px(12. + 6. + 88. + annotation_gutter + 8.)
         };
         Some(width.max(px(60.)))
     }

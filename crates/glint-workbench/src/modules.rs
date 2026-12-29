@@ -231,6 +231,184 @@ impl Workbench {
         req
     }
 
+    pub(super) fn ensure_review(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<glint_review::ReviewWorkspace> {
+        if let Some(review) = &self.review {
+            return review.clone();
+        }
+        struct WorkbenchReviewBridge {
+            workbench: gpui::WeakEntity<Workbench>,
+            agent: Entity<glint_agent::AgentWorkspace>,
+        }
+        impl glint_review::ReviewAgentBridge for WorkbenchReviewBridge {
+            fn active_project_root(&self, cx: &App) -> Option<std::path::PathBuf> {
+                self.agent.read(cx).active_browser_project_root(cx)
+            }
+
+            fn available_review_models(&self, cx: &App) -> Vec<glint_review::ReviewModelOption> {
+                self.agent
+                    .read(cx)
+                    .available_review_models()
+                    .into_iter()
+                    .map(|(value, label, short_label)| glint_review::ReviewModelOption {
+                        value,
+                        label,
+                        short_label,
+                    })
+                    .collect()
+            }
+
+            fn complete_review_prompt(
+                &self,
+                req: glint_review::ReviewLlmRequest,
+                cx: &App,
+            ) -> Result<glint_ide::async_job::Job<glint_review::ReviewLlmResponse>, String> {
+                let inner = self
+                    .agent
+                    .read(cx)
+                    .complete_oneshot_with_options(
+                        req.system_prompt,
+                        req.user_prompt,
+                        req.model_override,
+                        req.thinking,
+                    )?;
+                glint_ide::async_job::Job::start(async move {
+                    let (content, model_used) = inner.result().await?;
+                    Ok(glint_review::ReviewLlmResponse {
+                        content,
+                        model_used,
+                    })
+                })
+            }
+
+            fn send_finding_to_agent(
+                &self,
+                repo_root: Option<std::path::PathBuf>,
+                title: String,
+                content: String,
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                let target_page = if repo_root.is_some() {
+                    glint_agent::Page::Projects
+                } else {
+                    glint_agent::Page::Chat
+                };
+                let _ = self.workbench.update(cx, |this, cx| {
+                    if this.route != Route::Agent(target_page) {
+                        this.dispatch(Action::Navigate(Route::Agent(target_page)), window, cx);
+                    }
+                });
+                self.agent.update(cx, |agent, cx| {
+                    agent.attach_project_review_context(repo_root, &title, &content, window, cx);
+                });
+            }
+        }
+
+        let workbench = cx.entity().downgrade();
+        let agent = self.agent.clone();
+        let shell = self.make_module_shell(ModuleKind::Review, cx);
+        let bridge: glint_review::ReviewAgentBridgeHandle =
+            std::rc::Rc::new(WorkbenchReviewBridge { workbench, agent });
+        let review = cx.new(|cx| {
+            let mut review = glint_review::ReviewWorkspace::hosted(shell, cx);
+            review.set_bridge(bridge, cx);
+            review
+        });
+        let sub = cx.observe(&review, |this, _, cx| {
+            // Refresh Projects page status bar badge (`代码审查 · 扫描中` / count).
+            this.agent.update(cx, |_, cx| cx.notify());
+        });
+        let event_sub = cx.subscribe(
+            &review,
+            |this, _, event: &glint_review::ReviewEvent, cx| match event {
+                glint_review::ReviewEvent::OpenFileAtLine {
+                    repo_root,
+                    rel_path,
+                    line,
+                } => {
+                    this.route = Route::Agent(glint_agent::Page::Projects);
+                    this.agent.update(cx, |agent, cx| {
+                        agent.open_project_file_at_line(
+                            repo_root.clone(),
+                            rel_path.clone(),
+                            *line,
+                            cx,
+                        );
+                    });
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+                glint_review::ReviewEvent::OpenDiffAtLine {
+                    repo_root,
+                    rel_path,
+                    line,
+                    staged,
+                } => {
+                    this.route = Route::Agent(glint_agent::Page::Projects);
+                    this.agent.update(cx, |agent, cx| {
+                        agent.open_project_diff_at_line(
+                            repo_root.clone(),
+                            rel_path.clone(),
+                            *staged,
+                            *line,
+                            cx,
+                        );
+                    });
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+                glint_review::ReviewEvent::ReportUpdated {
+                    repo_root,
+                    findings,
+                } => {
+                    let markers: Vec<glint_ide::workspace::DiffReviewMarker> = findings
+                        .iter()
+                        .map(|f| glint_ide::workspace::DiffReviewMarker {
+                            id: f.id.clone(),
+                            rule_id: f.rule_id.clone(),
+                            title: f.rule_title.clone(),
+                            message: f.message.clone(),
+                            suggestion: f.suggestion.clone(),
+                            file_path: f.file_path.clone(),
+                            line: f.line,
+                            severity: match f.severity {
+                                glint_review::Severity::Error => {
+                                    glint_ide::workspace::ReviewMarkerSeverity::Error
+                                }
+                                glint_review::Severity::Warning => {
+                                    glint_ide::workspace::ReviewMarkerSeverity::Warning
+                                }
+                                glint_review::Severity::Info => {
+                                    glint_ide::workspace::ReviewMarkerSeverity::Info
+                                }
+                            },
+                        })
+                        .collect();
+                    let target_root = repo_root.clone();
+                    this.agent.update(cx, |agent, cx| {
+                        agent.set_project_review_markers(target_root, markers, cx);
+                    });
+                }
+                glint_review::ReviewEvent::OpenToolManager { tool_name } => {
+                    this.route = Route::Apps;
+                    let apps = this.ensure_apps(cx);
+                    apps.update(cx, |apps, cx| {
+                        apps.focus_tool_query(tool_name, cx);
+                    });
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+            },
+        );
+        self._subscriptions.push(sub);
+        self._subscriptions.push(event_sub);
+        self.review = Some(review.clone());
+        review
+    }
+
     pub(super) fn resolve_web_tweaks(&self, cx: &App) -> Vec<glint_web::model::WebTweakSpec> {
         self.plugin_host
             .read(cx)
@@ -343,10 +521,93 @@ impl Workbench {
 
     pub(super) fn install_editor_action_handler(&self, cx: &mut Context<Self>) {
         let weak_workbench = cx.entity().downgrade();
+        let weak_for_review = cx.entity().downgrade();
+        let weak_for_project_switch = cx.entity().downgrade();
         self.agent.update(cx, |agent, _| {
             agent.set_editor_action_handler(std::rc::Rc::new(move |event, cx| {
                 let _ = weak_workbench.update(cx, |this, cx| {
                     this.handle_editor_action(event, cx);
+                });
+            }));
+            agent.set_project_changed_handler(std::rc::Rc::new(move |project_root, cx| {
+                let _ = weak_for_project_switch.update(cx, |this, cx| {
+                    if let Some(review) = this.review.clone() {
+                        review.update(cx, |review, cx| {
+                            review.set_repo_root(project_root, cx);
+                        });
+                    }
+                });
+            }));
+            agent.set_open_review_handler(std::rc::Rc::new(move |project_root, _window, cx| {
+                let _ = weak_for_review.update(cx, |this, cx| {
+                    let already_open = this.agent.read(cx).is_bottom_review_open();
+                    if already_open {
+                        this.agent
+                            .update(cx, |agent, cx| agent.set_bottom_review_open(false, cx));
+                        return;
+                    }
+                    let review = this.ensure_review(cx);
+                    review.update(cx, |review, cx| {
+                        if let Some(root) = project_root {
+                            review.set_repo_root(root, cx);
+                        } else {
+                            review.sync_active_project(cx);
+                        }
+                    });
+
+                    let weak_close = cx.entity().downgrade();
+                    let weak_expand = cx.entity().downgrade();
+                    let weak_git = cx.entity().downgrade();
+                    let weak_term = cx.entity().downgrade();
+                    let callbacks = glint_review::ReviewBottomPanelCallbacks {
+                        on_close: std::rc::Rc::new(move |_window, cx| {
+                            let _ = weak_close.update(cx, |wb, cx| {
+                                wb.agent.update(cx, |agent, cx| {
+                                    agent.set_bottom_review_open(false, cx);
+                                });
+                            });
+                        }),
+                        on_expand_full_page: std::rc::Rc::new(move |window, cx| {
+                            let _ = weak_expand.update(cx, |wb, cx| {
+                                wb.agent.update(cx, |agent, cx| {
+                                    agent.set_bottom_review_open(false, cx);
+                                });
+                                wb.dispatch(Action::Navigate(Route::Review), window, cx);
+                            });
+                        }),
+                        on_switch_git_log: Some(std::rc::Rc::new(move |window, cx| {
+                            let _ = weak_git.update(cx, |wb, cx| {
+                                wb.agent.update(cx, |agent, cx| {
+                                    agent.set_bottom_review_open(false, cx);
+                                    if !agent.project_git_log_open(cx) {
+                                        agent.toggle_project_git_log(window, cx);
+                                    }
+                                });
+                            });
+                        })),
+                        on_switch_terminal: Some(std::rc::Rc::new(move |window, cx| {
+                            let _ = weak_term.update(cx, |wb, cx| {
+                                wb.agent.update(cx, |agent, cx| {
+                                    agent.set_bottom_review_open(false, cx);
+                                    agent.toggle_project_terminal(window, cx);
+                                });
+                            });
+                        })),
+                    };
+
+                    let panel = cx.new(|cx| {
+                        glint_review::ReviewBottomPanel::new(review.clone(), callbacks, cx)
+                    });
+                    let review_for_status = review.clone();
+                    let status_provider: glint_agent::ReviewStatusProvider =
+                        std::rc::Rc::new(move |root, cx| {
+                            review_for_status.read(cx).status_summary_for(root)
+                        });
+
+                    this.agent.update(cx, |agent, cx| {
+                        agent.set_bottom_review_panel(panel.into(), status_provider);
+                        agent.set_bottom_review_open(true, cx);
+                    });
                 });
             }));
         });
@@ -553,6 +814,13 @@ impl Workbench {
     pub(super) fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Navigate(next) => {
+                // If this module is already popped out into an independent window, focus
+                // that window directly and keep the main window on its current page.
+                if self.popouts.contains_key(&next.module()) {
+                    self.activate_route_entity(next, window, cx);
+                    self.focus_popout(next.module(), cx);
+                    return;
+                }
                 // If user clicks a module already shown in the right split pane, swap panes cleanly.
                 if self
                     .secondary_route

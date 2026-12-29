@@ -131,24 +131,53 @@ pub fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnos
     Some((path, items))
 }
 
+/// Return the byte range for a single diagnostic in `source`, matching `to_code_diagnostics`.
+pub fn diagnostic_byte_range(source: &str, item: &DiagnosticItem) -> Option<std::ops::Range<usize>> {
+    let start = lsp_pos_to_byte_offset(source, item.line, item.column);
+    let mut end = lsp_pos_to_byte_offset(source, item.end_line, item.end_column);
+    if end <= start {
+        // Ensure zero-width diagnostics still show a visible underline on the next token/char.
+        end = source[start..]
+            .chars()
+            .next()
+            .map(|c| start + c.len_utf8())
+            .unwrap_or(start);
+    }
+    if end <= start || start >= source.len() {
+        return None;
+    }
+    Some(start..end.min(source.len()))
+}
+
+/// Find all diagnostics covering `offset` in `source`, returning their union range and items.
+pub fn diagnostics_at_offset(
+    source: &str,
+    items: &[DiagnosticItem],
+    offset: usize,
+) -> Option<(std::ops::Range<usize>, Vec<DiagnosticItem>)> {
+    let mut matched = Vec::new();
+    let mut union: Option<std::ops::Range<usize>> = None;
+    for item in items {
+        let Some(range) = diagnostic_byte_range(source, item) else {
+            continue;
+        };
+        if range.start <= offset && offset <= range.end {
+            union = Some(match union {
+                Some(acc) => acc.start.min(range.start)..acc.end.max(range.end),
+                None => range,
+            });
+            matched.push(item.clone());
+        }
+    }
+    union.map(|range| (range, matched))
+}
+
 /// Convert LSP diagnostics into byte-range `CodeDiagnostic` markers for `CodeCard`.
 pub fn to_code_diagnostics(source: &str, items: &[DiagnosticItem]) -> Vec<CodeDiagnostic> {
     items
         .iter()
         .filter_map(|item| {
-            let start = lsp_pos_to_byte_offset(source, item.line, item.column);
-            let mut end = lsp_pos_to_byte_offset(source, item.end_line, item.end_column);
-            if end <= start {
-                // Ensure zero-width diagnostics still show a visible underline on the next token/char.
-                end = source[start..]
-                    .chars()
-                    .next()
-                    .map(|c| start + c.len_utf8())
-                    .unwrap_or(start);
-            }
-            if end <= start || start >= source.len() {
-                return None;
-            }
+            let range = diagnostic_byte_range(source, item)?;
             let severity = match item.severity {
                 DiagnosticSeverity::Error => CodeDiagnosticSeverity::Error,
                 DiagnosticSeverity::Warning => CodeDiagnosticSeverity::Warning,
@@ -157,10 +186,46 @@ pub fn to_code_diagnostics(source: &str, items: &[DiagnosticItem]) -> Vec<CodeDi
                 }
             };
             Some(CodeDiagnostic {
-                range: start..end.min(source.len()),
+                range,
                 severity,
                 message: item.message.clone().into(),
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_at_offset_matches_covering_items_and_union_range() {
+        let source = "fn main() {\n    this.open_commit_tab();\n}\n";
+        let items = vec![
+            DiagnosticItem {
+                line: 1,
+                column: 9,
+                end_line: 1,
+                end_column: 24,
+                severity: DiagnosticSeverity::Error,
+                message: "no method named `open_commit_tab`".into(),
+                source: Some("rust-analyzer".into()),
+            },
+            DiagnosticItem {
+                line: 0,
+                column: 0,
+                end_line: 0,
+                end_column: 2,
+                severity: DiagnosticSeverity::Warning,
+                message: "unrelated".into(),
+                source: None,
+            },
+        ];
+        let offset = source.find("open_commit_tab").unwrap() + 4;
+        let (range, matched) = diagnostics_at_offset(source, &items, offset).unwrap();
+        assert_eq!(&source[range], "open_commit_tab");
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].message, "no method named `open_commit_tab`");
+        assert!(diagnostics_at_offset(source, &items, source.len() - 1).is_none());
+    }
 }

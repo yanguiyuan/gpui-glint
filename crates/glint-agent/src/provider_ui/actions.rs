@@ -761,6 +761,7 @@ impl AgentWorkspace {
             .collect();
 
         let mut db_tools = Vec::new();
+        let mut review_tools = Vec::new();
         let mut api_tools = Vec::new();
         if let Some(host) = &self.host_tools {
             for tool in host.catalog() {
@@ -770,6 +771,8 @@ impl AgentWorkspace {
                 let desc = tool["description"].as_str().unwrap_or("").to_owned();
                 if name.starts_with("glint_db_") {
                     db_tools.push((name.to_owned(), desc));
+                } else if name.starts_with("glint_review_") {
+                    review_tools.push((name.to_owned(), desc));
                 } else {
                     api_tools.push((name.to_owned(), desc));
                 }
@@ -777,6 +780,9 @@ impl AgentWorkspace {
         }
 
         let mut groups = vec![("内置工具", builtin)];
+        if !review_tools.is_empty() {
+            groups.push(("代码审查工具", review_tools));
+        }
         if !db_tools.is_empty() {
             groups.push(("数据库工具", db_tools));
         }

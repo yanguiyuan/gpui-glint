@@ -210,6 +210,10 @@ impl Workbench {
             Route::Requirements => {
                 self.ensure_req(cx);
             }
+            Route::Review => {
+                let review = self.ensure_review(cx);
+                review.update(cx, |review, cx| review.sync_active_project(cx));
+            }
             Route::Apps => {
                 self.ensure_apps(cx);
             }
@@ -391,6 +395,7 @@ impl Workbench {
             ModuleKind::Db => self.ensure_db(cx).into(),
             ModuleKind::Markdown => self.ensure_markdown(cx).into(),
             ModuleKind::Requirements => self.ensure_req(cx).into(),
+            ModuleKind::Review => self.ensure_review(cx).into(),
             ModuleKind::Web => self.ensure_web(cx).into(),
             ModuleKind::Apps => self.ensure_apps(cx).into(),
             ModuleKind::Plugins => self.ensure_plugins(cx).into(),
@@ -424,6 +429,28 @@ impl Workbench {
                 });
             }
             self.popouts.insert(module, handle);
+            // If the main window was displaying the module that just popped out, switch
+            // the main window to a recent non-popped route so it never lands on a dead-end
+            // placeholder without navigation chrome.
+            if self.route.module() == module {
+                let fallback = self
+                    .route_back
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|r| r.module() != module && !self.popouts.contains_key(&r.module()))
+                    .unwrap_or_else(|| {
+                        if module == ModuleKind::Agent {
+                            Route::Api(glint_api::Page::Requests)
+                        } else {
+                            Route::Agent(glint_agent::Page::Chat)
+                        }
+                    });
+                if !self.popouts.contains_key(&fallback.module()) {
+                    self.activate_route_entity(fallback, window, cx);
+                    self.set_route_and_persist(fallback, false, cx);
+                }
+            }
             self.sync_shell_modes(cx);
             self.persist_layout_state();
             self.sync_navigation(cx);

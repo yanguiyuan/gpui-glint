@@ -6,8 +6,10 @@ mod git_branch_history;
 mod git_log_view;
 mod git_stashes;
 mod lifecycle;
+mod lsp_host;
 mod lsp_navigation;
-mod lsp_ui;
+mod project_root;
+mod render_documents;
 mod navigation;
 mod notifications;
 mod p2_tools;
@@ -28,6 +30,7 @@ use crate::git_changes_ui::{
 use crate::git_project;
 use crate::language_tools;
 use crate::lsp::{GoDefinitions, ProcessState, Server};
+use crate::lsp_ui::{LspEvent, LspProblemsPanel, LspSymbol, LspView};
 use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
 use crate::ssh_project;
@@ -53,7 +56,7 @@ use std::{
     time::Duration,
 };
 use git_branch_history::BranchAndHistoryState;
-use lsp_ui::LspUiState;
+use lsp_host::LspHostState;
 use navigation::QuickPickerState;
 use notifications::{NotificationCenterState, ProjectNotificationLevel as NotificationLevel};
 use p2_tools::P2ToolsState;
@@ -99,6 +102,7 @@ struct Document {
 enum DocumentView {
     File(Entity<FilePreview>),
     Diff(CommitDiff),
+    Commit(Entity<crate::commit_tab_ui::CommitTabView>),
     Conflict {
         editor: Option<Entity<ConflictView>>,
         error: Option<String>,
@@ -120,13 +124,7 @@ enum CloseTabs {
     Right,
 }
 
-#[derive(Clone)]
-struct GoSymbol {
-    view: Entity<FilePreview>,
-    path: String,
-    source: SharedString,
-    range: Range<usize>,
-}
+type GoSymbol = LspSymbol;
 
 struct DefinitionHover {
     view: Entity<FilePreview>,
@@ -182,6 +180,25 @@ struct ChangeContextMenu {
     focused: std::cell::Cell<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewMarkerSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffReviewMarker {
+    pub id: String,
+    pub rule_id: String,
+    pub title: String,
+    pub message: String,
+    pub suggestion: Option<String>,
+    pub file_path: String,
+    pub line: usize,
+    pub severity: ReviewMarkerSeverity,
+}
+
 pub struct ProjectFiles {
     pub(super) root: Option<PathBuf>,
     tree: Entity<FilePreview>,
@@ -235,7 +252,10 @@ pub struct ProjectFiles {
     split_pane: Option<SplitPane>,
     quick_picker: Option<QuickPickerState>,
     symbol_outline_task: Option<Task<()>>,
-    lsp_ui: LspUiState,
+    lsp_view: Entity<LspView>,
+    lsp_problems: Entity<LspProblemsPanel>,
+    lsp_host: LspHostState,
+    _lsp_subscriptions: Vec<gpui::Subscription>,
     notifications: NotificationCenterState,
     p2: P2ToolsState,
     branch_history: BranchAndHistoryState,
@@ -275,6 +295,8 @@ pub struct ProjectFiles {
     git_log_height: f32,
     git_log_resize: Option<(gpui::Pixels, f32)>,
     bottom_panel: Option<gpui::AnyElement>,
+    review_markers: std::collections::HashMap<String, Vec<DiffReviewMarker>>,
+    pending_review_reveal: Option<(String, usize)>,
     external_status_bar: bool,
     extra_context_actions: Vec<gpui_glint::components::EditorContextAction>,
     next_document_id: u64,
@@ -433,6 +455,14 @@ impl ProjectFiles {
         .detach();
         let search = project_search_panel::SearchPanelState::new(cx);
         let commit_state = cx.new(|_| GitCommitState::default());
+        let lsp_view = cx.new(|_| LspView::new());
+        let lsp_problems = cx.new(|cx| LspProblemsPanel::new(lsp_view.clone(), cx));
+        let lsp_subscriptions = vec![
+            cx.observe(&lsp_view, |_, _, cx| cx.notify()),
+            cx.subscribe(&lsp_view, |this, _, event: &LspEvent, cx| {
+                this.handle_lsp_event(event, cx);
+            }),
+        ];
         let status_breadcrumb = cx.new(|_| {
             gpui_glint::components::PathBreadcrumb::new("")
                 .above(true)
@@ -501,7 +531,10 @@ impl ProjectFiles {
             split_pane: None,
             quick_picker: None,
             symbol_outline_task: None,
-            lsp_ui: LspUiState::default(),
+            lsp_view,
+            lsp_problems,
+            lsp_host: LspHostState::default(),
+            _lsp_subscriptions: lsp_subscriptions,
             p2: P2ToolsState::default(),
             branch_history: BranchAndHistoryState::default(),
             back: Vec::new(),
@@ -540,6 +573,8 @@ impl ProjectFiles {
             git_log_height: GIT_LOG_DEFAULT_HEIGHT,
             git_log_resize: None,
             bottom_panel: None,
+            review_markers: Default::default(),
+            pending_review_reveal: None,
             external_status_bar: false,
             next_document_id: 0,
             notifications: NotificationCenterState::default(),
@@ -592,172 +627,4 @@ impl ProjectFiles {
         self.bottom_panel = panel;
     }
 
-    pub fn is_git_log_bottom_open(&self) -> bool {
-        self.git_log_bottom
-    }
-
-    pub fn show_bottom_git_log_at_commit(&mut self, id: String, cx: &mut Context<Self>) {
-        self.git_log_bottom = true;
-        self.git_log_closing_until = None;
-        self.ensure_git_graph(cx);
-        if let Some(graph) = self.graph.clone() {
-            graph.update(cx, |g, cx| {
-                g.set_horizontal(true, cx);
-                g.select_commit(&id, cx);
-            });
-        }
-        if self.mode == ExplorerMode::Graph {
-            self.mode = ExplorerMode::Tree;
-        }
-        self.load_commit(id, cx);
-        self.refresh_graph(cx);
-        if let Some(bridge) = self.bridge.clone() {
-            cx.defer(move |cx| bridge.hide_bottom_terminal(cx));
-        }
-        cx.notify();
-    }
-
-    pub fn close_git_log_bottom(&mut self, cx: &mut Context<Self>) {
-        if !self.git_log_bottom && self.git_log_closing_until.is_none() {
-            return;
-        }
-        self.git_log_bottom = false;
-        self.git_log_resize = None;
-        self.git_log_closing_until = None;
-        if let Some(graph) = &self.graph {
-            graph.update(cx, |g, cx| g.set_horizontal(false, cx));
-        }
-        cx.notify();
-    }
-
-    pub fn toggle_git_log_bottom(&mut self, cx: &mut Context<Self>) {
-        const CLOSE: std::time::Duration = std::time::Duration::from_millis(200);
-        self.git_log_bottom = !self.git_log_bottom;
-        if self.git_log_bottom {
-            self.git_log_closing_until = None;
-            self.ensure_git_graph(cx);
-            if let Some(graph) = &self.graph {
-                graph.update(cx, |g, cx| g.set_horizontal(true, cx));
-            }
-            if self.mode == ExplorerMode::Graph {
-                self.mode = ExplorerMode::Tree;
-            }
-            self.refresh_graph(cx);
-            if let Some(bridge) = self.bridge.clone() {
-                cx.defer(move |cx| bridge.hide_bottom_terminal(cx));
-            }
-        } else {
-            self.git_log_resize = None;
-            self.git_log_closing_until = Some(std::time::Instant::now() + CLOSE);
-            cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(CLOSE).await;
-                let _ = weak.update(cx, |this, cx| {
-                    this.git_log_closing_until = None;
-                    if !this.git_log_bottom
-                        && let Some(graph) = &this.graph
-                    {
-                        graph.update(cx, |g, cx| g.set_horizontal(false, cx));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-            if let Some(bridge) = self.bridge.clone() {
-                cx.defer(move |cx| bridge.notify_host(cx));
-            }
-        }
-        cx.notify();
-    }
-
-    fn show_bottom_git_log(&self) -> bool {
-        self.git_log_bottom
-            || self
-                .git_log_closing_until
-                .is_some_and(|until| until > std::time::Instant::now())
-    }
-
-    pub fn set_bridge(&mut self, bridge: crate::bridge::AgentBridgeHandle) {
-        self.bridge = Some(bridge);
-    }
-
-    pub fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.root.as_ref() == Some(&root) {
-            return;
-        }
-        self.root = Some(root.clone());
-        self.status_breadcrumb
-            .update(cx, |breadcrumb, _| breadcrumb.clear_directory_cache());
-        self.format_task = None;
-        self.graph = None;
-        self.changes = None;
-        self.graph_task = None;
-        self.changes_task = None;
-        self.changes_watcher = None;
-        self.changes_watch_task = None;
-        self.changes_watch_cooldown_until = None;
-        self.changes_watch_pending = false;
-        self.stashes.clear();
-        self.expanded_stashes.clear();
-        self.stash_files_cache.clear();
-        self.stash_files_loading.clear();
-        self.stash_files_errors.clear();
-        self.stash_files_tasks.clear();
-        self.tree_refresh_task = None;
-        self.tree_refresh_pending = false;
-        self.file_reload_task = None;
-        self.file_reload_pending = false;
-        self.diff_reload_task = None;
-        self.diff_reload_pending = false;
-        self.tree_git_task = None;
-        self.tree_git_debounce = None;
-        self.has_git_changes = false;
-        self.search.clear_for_root(cx);
-        self.tree
-            .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
-        self.details_task = None;
-        self.commit_state.update(cx, |state, cx| {
-            state.reset_for_root(Some(&root), cx);
-        });
-        self.definition_task = None;
-        self.definition_error = None;
-        self.compare_branch = "master".into();
-        self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
-        self.history_file = None;
-        self.history_file_paths.clear();
-        for document in &self.documents {
-            if let DocumentView::File(view) = &document.view {
-                view.update(cx, |view, cx| view.set_active(false, cx));
-            }
-        }
-        self.documents.clear();
-        self.recent_files.clear();
-        self.split_pane = None;
-        self.quick_picker = None;
-        self.symbol_outline_task = None;
-        self.lsp_ui.clear_all();
-        self.notifications.reset_lsp_tracking();
-        self.p2.reset_project();
-        self.branch_history.reset_project();
-        self.back.clear();
-        self.forward.clear();
-        self.active = None;
-        self.tab_menu = None;
-        self.change_menu = None;
-        self.change_action = None;
-        self.refresh(cx);
-        self.refresh_branch_list(cx);
-        match self.mode {
-            ExplorerMode::Graph => self.show_git_graph(cx),
-            ExplorerMode::Changes => self.show_changes(cx),
-            ExplorerMode::Search => {
-                let query = self.search.last_input_value.clone();
-                if !query.trim().is_empty() {
-                    self.run_sidebar_search(query, cx);
-                }
-            }
-            ExplorerMode::Tree => {}
-        }
-        self.sync_changes_watcher(cx);
-        self.check_windows_defender_for_root(root, false, cx);
-    }
 }

@@ -6,11 +6,16 @@ mod tests;
 use super::*;
 use serde_json::{Value, json};
 
+pub type ExtraMcpToolHandler = std::sync::Arc<
+    dyn Fn(&str, Value, &mut gpui::App) -> Option<Result<Value, String>> + Send + Sync,
+>;
+
 #[derive(Default)]
 pub(crate) struct ServerState {
     pub(crate) server: Option<mcp::Server>,
     pub(crate) task: Option<Task<()>>,
     pub(crate) server_error: Option<String>,
+    pub(crate) extra_handlers: Vec<ExtraMcpToolHandler>,
 }
 
 pub(super) enum McpOutcome {
@@ -205,6 +210,12 @@ impl Workbench {
         args: Value,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
+        let extra_handlers = self.mcp_server.extra_handlers.clone();
+        for handler in &extra_handlers {
+            if let Some(result) = handler(tool, args.clone(), cx) {
+                return result;
+            }
+        }
         let command = crate::workspace_service::ToolCommand::parse_for(
             tool,
             args,

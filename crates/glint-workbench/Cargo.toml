@@ -22,6 +22,7 @@ glint-agent.workspace = true
 glint-db.workspace = true
 glint-mdeditor.workspace = true
 glint-req.workspace = true
+glint-review.workspace = true
 glint-web = { workspace = true, default-features = false }
 gpui-glint.workspace = true
 async-channel.workspace = true

@@ -135,12 +135,18 @@ impl AgentWorkspace {
     pub(crate) fn projects_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         let main = div().flex_1().min_w_0().min_h_0().h_full();
         let main = if self.browser_project.is_some() {
-            let bottom_terminal = self
-                .show_bottom_terminal()
-                .then(|| self.project_terminal_sidebar(cx).into_any_element());
+            let bottom_panel = if self.bottom_review_open {
+                self.bottom_review_view
+                    .clone()
+                    .map(IntoElement::into_any_element)
+            } else if self.show_bottom_terminal() {
+                Some(self.project_terminal_sidebar(cx).into_any_element())
+            } else {
+                None
+            };
             self.project_files.update(cx, |files, _cx| {
                 files.set_external_status_bar(true);
-                files.set_bottom_panel(bottom_terminal);
+                files.set_bottom_panel(bottom_panel);
             });
             main.child(self.project_files.clone())
         } else {

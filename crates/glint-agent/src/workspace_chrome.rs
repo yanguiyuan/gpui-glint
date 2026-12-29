@@ -380,7 +380,7 @@ impl AgentWorkspace {
                 Bar::text(title, status)
             }
             Page::Projects => {
-                let bar = if self.browser_project.is_some() {
+                let mut bar = if self.browser_project.is_some() {
                     self.project_files.update(cx, |files, cx| {
                         files.set_external_status_bar(true);
                         files.status_bar(cx)
@@ -388,6 +388,56 @@ impl AgentWorkspace {
                 } else {
                     Bar::text("项目", format!("{} 个最近项目", self.history.projects.len()))
                 };
+                if self.on_open_review.is_some() {
+                    let t = self.theme(cx).tokens();
+                    let active = self.bottom_review_open;
+                    let active_root = self.active_browser_project_root(cx);
+                    let (running, count) = self
+                        .review_status_provider
+                        .as_ref()
+                        .map(|f| f(active_root.as_deref(), cx))
+                        .unwrap_or((false, 0));
+                    let label = if running {
+                        "代码审查 · 扫描中".to_owned()
+                    } else if count > 0 {
+                        format!("代码审查 ({count})")
+                    } else {
+                        "代码审查".to_owned()
+                    };
+                    let review_btn = div()
+                        .id("status-bar-code-review")
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(rgb(if active || running {
+                            t.accent
+                        } else {
+                            t.text_secondary
+                        }))
+                        .when(active, |el| el.bg(rgb(t.surface_hover)))
+                        .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(handler) = this.on_open_review.clone() {
+                                let root = this.active_browser_project_root(cx);
+                                // Defer out of `AgentWorkspace`'s active borrow so `Workbench`
+                                // can safely toggle the docked bottom review panel.
+                                window.defer(cx, move |window, cx| {
+                                    handler(root, window, cx);
+                                });
+                            }
+                        }))
+                        .child(
+                            gpui_glint::components::Icon::Shield
+                                .render(11.5)
+                                .text_color(rgb(t.accent)),
+                        )
+                        .child(label);
+                    bar = bar.with_right_item(review_btn);
+                }
                 match self.project_status_metrics(viewport_width, cx) {
                     Some(metrics) => bar.with_right_item(metrics),
                     None => bar,

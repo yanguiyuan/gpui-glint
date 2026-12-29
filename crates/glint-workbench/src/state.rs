@@ -156,6 +156,7 @@ pub fn route_to_id(route: Route) -> &'static str {
         Route::Db => "db",
         Route::Markdown => "markdown",
         Route::Requirements => "requirements",
+        Route::Review => "review",
         Route::Web => "web",
         Route::Apps => "apps",
     }
@@ -183,6 +184,7 @@ pub fn route_from_id(id: &str) -> Option<Route> {
         "db" => Route::Db,
         "markdown" => Route::Markdown,
         "requirements" => Route::Requirements,
+        "review" => Route::Review,
         "web" => Route::Web,
         "apps" => Route::Apps,
         _ => return None,
@@ -250,6 +252,7 @@ mod tests {
             Route::Db,
             Route::Markdown,
             Route::Requirements,
+            Route::Review,
             Route::Web,
             Route::Apps,
         ];

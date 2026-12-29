@@ -70,6 +70,26 @@ impl CommitDiff {
         fill_height: bool,
         cx: &mut App,
     ) {
+        self.set_result_with_topbar(
+            result,
+            diff_style,
+            soft_wrap,
+            fill_height,
+            !fill_height,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_result_with_topbar(
+        &mut self,
+        result: DiffResult,
+        diff_style: gpui_glint::components::DiffStyle,
+        soft_wrap: bool,
+        fill_height: bool,
+        bridge_topbar_visible: bool,
+        cx: &mut App,
+    ) {
         use crate::workspace_diff::LoadError;
         let existing_card = self.card.take();
         self.error = None;
@@ -117,7 +137,7 @@ impl CommitDiff {
                         .diff_style(diff_style)
                         .soft_wrap(soft_wrap)
                         .header_visible(false)
-                        .bridge_topbar_visible(!fill_height)
+                        .bridge_topbar_visible(bridge_topbar_visible)
                         .fill_height(fill_height)
                 }));
             }

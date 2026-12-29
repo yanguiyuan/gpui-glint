@@ -113,6 +113,7 @@ impl Workbench {
         next.mcp_server.server = self.mcp_server.server.take();
         next.mcp_server.task = self.mcp_server.task.take();
         next.mcp_server.server_error = self.mcp_server.server_error.take();
+        next.mcp_server.extra_handlers = self.mcp_server.extra_handlers.clone();
         let status = mcp_history_ui::HostStatus {
             connected: next.mcp_server.server.is_some(),
             server_error: next.mcp_server.server_error.clone(),

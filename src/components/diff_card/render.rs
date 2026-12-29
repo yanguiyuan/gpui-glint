@@ -265,6 +265,7 @@ impl Render for DiffCard {
                             Row::Line(index) | Row::Whitespace(_, index) => {
                                 changed |= self.shape_diff_row_line(
                                     index,
+                                    theme,
                                     colors,
                                     diff_colors,
                                     wrap_width,
@@ -276,6 +277,7 @@ impl Render for DiffCard {
                                 if let Some(index) = left {
                                     changed |= self.shape_diff_row_line(
                                         index,
+                                        theme,
                                         colors,
                                         diff_colors,
                                         wrap_width,
@@ -286,6 +288,7 @@ impl Render for DiffCard {
                                 if let Some(index) = right {
                                     changed |= self.shape_diff_row_line(
                                         index,
+                                        theme,
                                         colors,
                                         diff_colors,
                                         wrap_width,
@@ -473,8 +476,10 @@ impl Render for DiffCard {
                             diff_colors,
                             theme,
                             window,
-                            cx.entity_id(),
+                            cx,
                         );
+                        let right_new_line =
+                            right.and_then(|i| self.lines.get(i).and_then(|l| l.new_number));
                         let right = self.split_cell(
                             right,
                             (row_index, false),
@@ -485,7 +490,7 @@ impl Render for DiffCard {
                             diff_colors,
                             theme,
                             window,
-                            cx.entity_id(),
+                            cx,
                         );
                         let mut pair_row = div()
                             .relative()
@@ -504,6 +509,12 @@ impl Render for DiffCard {
                             );
                         }
                         content = content.child(pair_row);
+                        if let Some(nl) = right_new_line
+                            && self.expanded_annotation_line == Some(nl)
+                            && let Some(popover) = self.render_annotation_popover(nl, "split", cx)
+                        {
+                            content = content.child(div().px_4().py_1p5().child(popover));
+                        }
                     }
                     Row::Line(index) | Row::Whitespace(_, index) => {
                         let line = &self.lines[index];
@@ -539,8 +550,17 @@ impl Render for DiffCard {
                             }),
                             DiffLineKind::Context => None,
                         };
-                        let (display_text, runs) =
+                        let (display_text, mut runs) =
                             self.line_display_and_runs(index, colors, diff_colors);
+                        if let Some(nl) = new_number
+                            && let Some(color) = self.annotation_line_color(nl, theme)
+                        {
+                            runs = super::line_annotations::apply_annotation_wavy_underline(
+                                &display_text,
+                                runs,
+                                color,
+                            );
+                        }
                         let shaped = wrap_width.map(|width| {
                             self.ensure_shaped_line(index, &display_text, &runs, Some(width), window)
                         });
@@ -574,6 +594,11 @@ impl Render for DiffCard {
                                     .child(number.map(|n| n.to_string()).unwrap_or_default()),
                             );
                         }
+                        if !self.line_annotations.is_empty() {
+                            row = row.child(
+                                self.render_annotation_gutter_slot(new_number, "unified", cx),
+                            );
+                        }
                         row = row.child(
                             div()
                                 .flex_1()
@@ -604,6 +629,12 @@ impl Render for DiffCard {
                             );
                         }
                         content = content.child(row);
+                        if let Some(nl) = new_number
+                            && self.expanded_annotation_line == Some(nl)
+                            && let Some(popover) = self.render_annotation_popover(nl, "unified", cx)
+                        {
+                            content = content.child(div().px_4().py_1p5().child(popover));
+                        }
                     }
                     Row::Hunk {
                         id,

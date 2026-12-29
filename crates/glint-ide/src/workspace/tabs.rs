@@ -226,6 +226,7 @@ impl ProjectFiles {
                 let body = format!("变更对比（{}）：{display_path}", diff.commit);
                 (format!("{name}.diff"), body)
             }
+            DocumentView::Commit(view) => view.read(cx).chat_summary(),
             DocumentView::Conflict { .. } => {
                 let name = Path::new(&document.path)
                     .file_name()
@@ -241,7 +242,7 @@ impl ProjectFiles {
     }
 
     pub(super) fn editor_tools_menu_entries(&self, cx: &Context<Self>) -> Vec<PopupMenuEntry> {
-        let (errs, warns) = self.lsp_ui.diagnostics.counts();
+        let (errs, warns) = self.lsp_view.read(cx).diagnostic_counts();
         let problems_label = if errs > 0 || warns > 0 {
             format!("问题面板 ({errs}/{warns})")
         } else {
@@ -279,11 +280,11 @@ impl ProjectFiles {
                 problems_label,
                 cx,
                 |this, _, cx| {
-                    this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
+                    this.lsp_view.update(cx, |view, cx| view.toggle_problems(cx));
                     cx.notify();
                 },
             )
-            .checked(self.lsp_ui.problems_open)
+            .checked(self.lsp_view.read(cx).is_problems_open())
             .into(),
             PopupMenuAction::in_context(
                 "editor-tool-tests",

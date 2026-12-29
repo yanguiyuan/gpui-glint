@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::super::code_card::CodeColors;
+use super::super::scroll_chain::ChainScroll;
 use super::super::{Icon, Scrollbar};
 use super::{
     DiffCard, DiffColors, DiffLine, DiffLineElement, DiffLineKind, DiffTextHits, LINE_HEIGHT, Row,
@@ -405,10 +406,12 @@ impl DiffCard {
         layout
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bridge_row_display_and_runs(
         &mut self,
         row: BridgeRow,
         old: bool,
+        theme: crate::theme::ThemePreset,
         colors: CodeColors,
         diff_colors: DiffColors,
         bridge_colors: BridgeColors,
@@ -427,7 +430,7 @@ impl DiffCard {
                 } else {
                     visualize_whitespace(&line.text)
                 };
-                let runs = self
+                let mut runs = self
                     .runs
                     .entry(index)
                     .or_insert_with(|| {
@@ -438,6 +441,16 @@ impl DiffCard {
                         }
                     })
                     .clone();
+                if !old
+                    && let Some(nl) = line.new_number
+                    && let Some(color) = self.annotation_line_color(nl, theme)
+                {
+                    runs = super::line_annotations::apply_annotation_wavy_underline(
+                        &display_text,
+                        runs,
+                        color,
+                    );
+                }
                 Some((index, display_text, runs))
             }
             BridgeRow::Line { index, kind, .. } => {
@@ -459,13 +472,23 @@ impl DiffCard {
                     ),
                     BridgeBlockKind::Context | BridgeBlockKind::Fold => (None, None),
                 };
-                let runs = self
+                let mut runs = self
                     .runs
                     .entry(index)
                     .or_insert_with(|| {
                         line_runs(&line.text, &self.language, colors, ranges, word_bg)
                     })
                     .clone();
+                if !old
+                    && let Some(nl) = line.new_number
+                    && let Some(color) = self.annotation_line_color(nl, theme)
+                {
+                    runs = super::line_annotations::apply_annotation_wavy_underline(
+                        &line.text,
+                        runs,
+                        color,
+                    );
+                }
                 Some((index, line.text.clone(), runs))
             }
         }
@@ -476,6 +499,7 @@ impl DiffCard {
         &mut self,
         row: BridgeRow,
         old: bool,
+        theme: crate::theme::ThemePreset,
         colors: CodeColors,
         diff_colors: DiffColors,
         bridge_colors: BridgeColors,
@@ -484,7 +508,7 @@ impl DiffCard {
         window: &Window,
     ) -> bool {
         let Some((index, display_text, runs)) =
-            self.bridge_row_display_and_runs(row, old, colors, diff_colors, bridge_colors)
+            self.bridge_row_display_and_runs(row, old, theme, colors, diff_colors, bridge_colors)
         else {
             return false;
         };
@@ -596,6 +620,7 @@ impl DiffCard {
                     changed |= self.shape_bridge_row(
                         row,
                         true,
+                        theme,
                         colors,
                         diff_colors,
                         bridge_colors,
@@ -609,6 +634,7 @@ impl DiffCard {
                     changed |= self.shape_bridge_row(
                         row,
                         false,
+                        theme,
                         colors,
                         diff_colors,
                         bridge_colors,
@@ -1093,6 +1119,44 @@ impl DiffCard {
             }
         }
 
+        if let Some(exp_line) = self.expanded_annotation_line
+            && !self.line_annotations.is_empty()
+        {
+            let mut expanded_y: Option<f32> = None;
+            for (r_idx, row) in layout.right_rows.iter().enumerate() {
+                let line_idx = match *row {
+                    BridgeRow::Line { index, .. } | BridgeRow::Whitespace { new: index, .. } => {
+                        index
+                    }
+                    BridgeRow::Fold { .. } => continue,
+                };
+                if self.lines.get(line_idx).and_then(|l| l.new_number) == Some(exp_line) {
+                    let y = snap_y(
+                        layout.right_offsets.get(r_idx).copied().unwrap_or(0.) - right_scroll,
+                        scale,
+                    );
+                    if (-LINE_HEIGHT..=viewport_height + LINE_HEIGHT).contains(&y) {
+                        expanded_y = Some(y);
+                    }
+                    break;
+                }
+            }
+            if let Some(y) = expanded_y
+                && let Some(popover) = self.render_annotation_popover(exp_line, "bridge", cx)
+            {
+                let pop_top = (y + LINE_HEIGHT + 2.).min((viewport_height - 120.).max(8.));
+                right_pane = right_pane.child(
+                    popover
+                        .absolute()
+                        .left(px(
+                            BRIDGE_NUMBER_WIDTH + super::line_annotations::ANNOTATION_GUTTER_WIDTH,
+                        ))
+                        .right(px(16.))
+                        .top(px(pop_top)),
+                );
+            }
+        }
+
         let canvas_layout = layout.clone();
         let center_gutter = div()
             .w(px(BRIDGE_GUTTER_WIDTH))
@@ -1268,6 +1332,7 @@ impl DiffCard {
             })
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .when(!self.fill_height, |body| body.chain_scroll_y(&self.scroll))
             .flex()
             .flex_col()
             .on_scroll_wheel({
@@ -1359,7 +1424,8 @@ impl DiffCard {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = crate::theme::resolve_theme(self.theme, cx).palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         match row {
             BridgeRow::Fold {
                 id,
@@ -1461,7 +1527,7 @@ impl DiffCard {
             }
             BridgeRow::Whitespace { .. } | BridgeRow::Line { .. } => {
                 let (index, display_text, runs) = self
-                    .bridge_row_display_and_runs(row, old, colors, diff_colors, bridge_colors)
+                    .bridge_row_display_and_runs(row, old, theme, colors, diff_colors, bridge_colors)
                     .expect("line bridge row");
                 let line = &self.lines[index];
                 let line_number = if old {
@@ -1550,7 +1616,13 @@ impl DiffCard {
                 if old {
                     row_div = row_div.child(code_cell).child(num_cell);
                 } else {
-                    row_div = row_div.child(num_cell).child(code_cell);
+                    row_div = row_div.child(num_cell);
+                    if !self.line_annotations.is_empty() {
+                        row_div = row_div.child(
+                            self.render_annotation_gutter_slot(line_number, "bridge", cx),
+                        );
+                    }
+                    row_div = row_div.child(code_cell);
                 }
                 row_div.into_any_element()
             }

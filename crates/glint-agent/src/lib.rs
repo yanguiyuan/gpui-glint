@@ -221,6 +221,11 @@ impl SessionRun {
 pub use project_files::ProjectEditorAction;
 pub type EditorActionHandler =
     std::rc::Rc<dyn Fn(project_files::ProjectEditorAction, &mut gpui::App)>;
+pub type OpenReviewHandler =
+    std::rc::Rc<dyn Fn(Option<std::path::PathBuf>, &mut gpui::Window, &mut gpui::App)>;
+pub type ReviewStatusProvider =
+    std::rc::Rc<dyn Fn(Option<&std::path::Path>, &gpui::App) -> (bool, usize)>;
+pub type ProjectChangedHandler = std::rc::Rc<dyn Fn(std::path::PathBuf, &mut gpui::App)>;
 
 pub struct AgentWorkspace {
     runs: std::collections::HashMap<Uuid, SessionRun>,
@@ -237,6 +242,11 @@ pub struct AgentWorkspace {
     project_files: Entity<project_files::ProjectFiles>,
     editor_context_actions: Vec<gpui_glint::components::EditorContextAction>,
     on_editor_action: Option<EditorActionHandler>,
+    on_open_review: Option<OpenReviewHandler>,
+    on_project_changed: Option<ProjectChangedHandler>,
+    bottom_review_open: bool,
+    bottom_review_view: Option<gpui::AnyView>,
+    review_status_provider: Option<ReviewStatusProvider>,
     project_workspaces: Vec<projects_page::ProjectWorkspaceTab>,
     project_workspace_seq: u64,
     project_tabs_ui: projects_page::ProjectTabsUiState,
@@ -412,6 +422,62 @@ impl AgentWorkspace {
 
     pub fn set_editor_action_handler(&mut self, handler: EditorActionHandler) {
         self.on_editor_action = Some(handler);
+    }
+
+    pub fn set_open_review_handler(&mut self, handler: OpenReviewHandler) {
+        self.on_open_review = Some(handler);
+    }
+
+    pub fn set_project_changed_handler(&mut self, handler: ProjectChangedHandler) {
+        self.on_project_changed = Some(handler);
+    }
+
+    pub fn set_bottom_review_panel(
+        &mut self,
+        view: gpui::AnyView,
+        status_provider: ReviewStatusProvider,
+    ) {
+        self.bottom_review_view = Some(view);
+        self.review_status_provider = Some(status_provider);
+    }
+
+    pub fn is_bottom_review_open(&self) -> bool {
+        self.bottom_review_open
+    }
+
+    pub fn set_bottom_review_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.hide_bottom_terminal_immediately();
+            self.project_files
+                .update(cx, |files, cx| files.close_git_log_bottom(cx));
+        }
+        self.bottom_review_open = open;
+        cx.notify();
+    }
+
+    pub fn set_project_review_markers(
+        &mut self,
+        repo_root: std::path::PathBuf,
+        markers: Vec<glint_ide::workspace::DiffReviewMarker>,
+        cx: &mut Context<Self>,
+    ) {
+        self.for_each_project_files(
+            |files, cx| {
+                if files.read(cx).root() == Some(repo_root.as_path()) {
+                    files.update(cx, |f, cx| f.set_review_markers(markers.clone(), cx));
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn active_browser_project_root(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
+        self.project_files
+            .read(cx)
+            .root()
+            .map(std::path::PathBuf::from)
+            .or_else(|| self.browser_project.clone())
+            .or_else(|| self.active_project_path())
     }
 
     pub(crate) fn dispatch_editor_action(
@@ -977,6 +1043,11 @@ impl AgentWorkspace {
             },
             editor_context_actions: Vec::new(),
             on_editor_action: None,
+            on_open_review: None,
+            on_project_changed: None,
+            bottom_review_open: false,
+            bottom_review_view: None,
+            review_status_provider: None,
             project_workspaces: history
                 .open_project_workspaces
                 .iter()

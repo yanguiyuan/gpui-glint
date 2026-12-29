@@ -468,6 +468,76 @@ pub(super) fn tool_presentation_with_body(record: &tools::ToolRecord, include_bo
                 target,
             )
         }
+        name if name.starts_with("glint_review_") => {
+            let (run_label, ok_label, err_label, target) = match name {
+                "glint_review_list_rules" => (
+                    "正在查看审查规则",
+                    "已获取审查规则",
+                    "获取审查规则失败",
+                    args["engine"].as_str().unwrap_or("").to_owned(),
+                ),
+                "glint_review_add_rule" => (
+                    "正在沉淀审查规则",
+                    "已保存审查规则",
+                    "保存审查规则失败",
+                    args["title"]
+                        .as_str()
+                        .or_else(|| args["id"].as_str())
+                        .map(|s| truncate_single_line(s, 48))
+                        .unwrap_or_default(),
+                ),
+                "glint_review_delete_rule" => (
+                    "正在删除审查规则",
+                    "已删除审查规则",
+                    "删除审查规则失败",
+                    args["rule_id"].as_str().unwrap_or("").to_owned(),
+                ),
+                "glint_review_toggle_rule" => (
+                    "正在更新规则开关",
+                    "已更新规则开关",
+                    "更新规则开关失败",
+                    args["rule_id"].as_str().unwrap_or("").to_owned(),
+                ),
+                "glint_review_add_false_positive_guard" => (
+                    "正在添加误报排除",
+                    "已添加误报排除",
+                    "添加误报排除失败",
+                    args["rule_id"].as_str().unwrap_or("").to_owned(),
+                ),
+                "glint_review_subscribe_pack" => (
+                    "正在订阅规则包",
+                    "已订阅规则包",
+                    "订阅规则包失败",
+                    args["git_url"]
+                        .as_str()
+                        .map(|s| truncate_single_line(s, 48))
+                        .unwrap_or_default(),
+                ),
+                "glint_review_run" => (
+                    "正在执行代码审查",
+                    "已完成代码审查",
+                    "代码审查失败",
+                    args["target"].as_str().unwrap_or("working_tree").to_owned(),
+                ),
+                _ => (
+                    "正在操作代码审查",
+                    "代码审查操作已完成",
+                    "代码审查操作失败",
+                    name.trim_start_matches("glint_review_").to_owned(),
+                ),
+            };
+            (
+                Icon::Shield,
+                if running {
+                    run_label
+                } else if success {
+                    ok_label
+                } else {
+                    err_label
+                },
+                target,
+            )
+        }
         name if name.starts_with("glint_") => {
             let parsed = success
                 .then(|| serde_json::from_str::<serde_json::Value>(&record.result).ok())

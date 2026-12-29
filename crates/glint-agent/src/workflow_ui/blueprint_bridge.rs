@@ -1,6 +1,11 @@
-//! Bidirectional bridge between `WorkflowSpec` / `WorkflowRun` and `gpui_glint::components::BlueprintData`.
-use super::{StageDraft, StageType};
-use crate::workflow::{StageKind, StageStatus, WorkflowRun, WorkflowSpec};
+//! Bidirectional bridge between `WorkflowSpec` / `WorkflowRun` and
+//! `gpui_glint::components::BlueprintData`, driven entirely by [`NodeRegistry`].
+
+use super::StageDraft;
+use crate::workflow::{
+    NodeColorTone, NodeIconKind, StageStatus, WorkflowRun, WorkflowSpec, get_node,
+    get_node_descriptor, list_node_descriptors,
+};
 use gpui::App;
 use gpui_glint::components::{
     BlueprintData, BlueprintEdge, BlueprintNode, BlueprintNodeTemplate, BlueprintPin, Icon,
@@ -16,52 +21,39 @@ pub const PIN_DATA_OUT: &str = "data_out";
 pub const PIN_INPUT: &str = "input";
 pub const PIN_APPROVAL_COMMENT: &str = "approval_comment";
 
+pub fn map_icon(kind: NodeIconKind) -> Icon {
+    match kind {
+        NodeIconKind::Sparkles => Icon::Sparkles,
+        NodeIconKind::Shield => Icon::Shield,
+        NodeIconKind::Shell => Icon::Shell,
+        NodeIconKind::Code => Icon::Code,
+        NodeIconKind::CheckCircle => Icon::CheckCircle,
+        NodeIconKind::Play => Icon::Play,
+        NodeIconKind::Workflow => Icon::Workflow,
+    }
+}
+
+pub fn map_tone(tone: NodeColorTone) -> NodeTone {
+    match tone {
+        NodeColorTone::Blue => NodeTone::Blue,
+        NodeColorTone::Purple => NodeTone::Purple,
+        NodeColorTone::Amber => NodeTone::Amber,
+        NodeColorTone::Teal => NodeTone::Teal,
+        NodeColorTone::Green => NodeTone::Green,
+        NodeColorTone::Neutral => NodeTone::Neutral,
+    }
+}
+
 pub fn node_templates() -> Vec<BlueprintNodeTemplate> {
-    vec![
-        BlueprintNodeTemplate::new("agent", "Agent 节点", "AI")
-            .description("调用内置或外部 Agent 执行任务")
-            .icon(Icon::Sparkles)
-            .tone(NodeTone::Blue),
-        BlueprintNodeTemplate::new("approval", "人工审批闸门", "流程")
-            .description("在此暂停等待人工确认或填写审批意见")
-            .icon(Icon::Shield)
-            .tone(NodeTone::Amber),
-        BlueprintNodeTemplate::new("command", "Shell 命令", "系统")
-            .description("执行项目命令并返回输出")
-            .icon(Icon::Shell)
-            .tone(NodeTone::Teal),
-        BlueprintNodeTemplate::new("script", "JS 编排脚本", "逻辑")
-            .description("运行 code_mode JavaScript 逻辑")
-            .icon(Icon::Code)
-            .tone(NodeTone::Green),
-    ]
-}
-
-pub fn stage_type_from_template(kind: &str) -> StageType {
-    match kind {
-        "approval" => StageType::Approval,
-        "command" => StageType::Command,
-        "script" => StageType::Script,
-        _ => StageType::Agent,
-    }
-}
-
-pub fn stage_tone(kind: StageType) -> NodeTone {
-    match kind {
-        StageType::Agent => NodeTone::Blue,
-        StageType::Approval => NodeTone::Amber,
-        StageType::Command => NodeTone::Teal,
-        StageType::Script => NodeTone::Green,
-    }
-}
-
-pub fn stage_icon(kind: StageType) -> Icon {
-    match kind {
-        StageType::Agent => Icon::Sparkles,
-        StageType::Approval => Icon::Shield,
-        StageType::Command => Icon::Shell,
-        StageType::Script => Icon::Code,
-    }
+    list_node_descriptors()
+        .into_iter()
+        .map(|desc| {
+            BlueprintNodeTemplate::new(desc.kind_id, desc.template_name, desc.category)
+                .description(desc.description)
+                .icon(map_icon(desc.icon))
+                .tone(map_tone(desc.tone))
+        })
+        .collect()
 }
 
 pub fn default_stage_position(index: usize) -> (f32, f32) {
@@ -76,7 +68,7 @@ pub struct DraftSnapshot {
     pub title: String,
     pub summary: String,
     pub body: String,
-    pub stage_type: StageType,
+    pub kind_id: String,
     pub position: (f32, f32),
 }
 
@@ -87,8 +79,19 @@ pub fn snapshot_drafts(drafts: &[StageDraft], cx: &App) -> Vec<DraftSnapshot> {
         .map(|(idx, draft)| {
             let name = draft.name.read(cx).value().trim().to_owned();
             let stage_id = draft.id.read(cx).value().trim().to_owned();
-            let body = draft.body.read(cx).value().to_owned();
-            let summary: String = body.lines().next().unwrap_or("").trim().chars().take(44).collect();
+            let body = draft.primary_body_text(cx);
+            let cfg = draft.collect_config_lossy(cx);
+            let summary = get_node(&draft.kind_id)
+                .map(|node| node.summarize(&cfg))
+                .unwrap_or_else(|| {
+                    body.lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(44)
+                        .collect()
+                });
             DraftSnapshot {
                 key: draft.key.clone(),
                 stage_id,
@@ -99,7 +102,7 @@ pub fn snapshot_drafts(drafts: &[StageDraft], cx: &App) -> Vec<DraftSnapshot> {
                 },
                 summary,
                 body,
-                stage_type: draft.stage_type,
+                kind_id: draft.kind_id.clone(),
                 position: draft.position.unwrap_or_else(|| default_stage_position(idx)),
             }
         })
@@ -137,24 +140,40 @@ pub fn build_editor_blueprint(
     );
 
     for snap in snapshots {
+        let desc = get_node_descriptor(&snap.kind_id);
+        let subtitle = desc
+            .as_ref()
+            .map(|d| d.label.to_owned())
+            .unwrap_or_else(|| snap.kind_id.clone());
+        let icon = desc
+            .as_ref()
+            .map(|d| map_icon(d.icon))
+            .unwrap_or(Icon::Sparkles);
+        let tone = desc
+            .as_ref()
+            .map(|d| map_tone(d.tone))
+            .unwrap_or(NodeTone::Neutral);
+
         let mut outputs = vec![
             BlueprintPin::exec_out(PIN_EXEC_OUT),
             BlueprintPin::new(PIN_DATA_OUT, "output", PinKind::String, PinDirection::Output),
         ];
-        if snap.stage_type == StageType::Approval {
-            outputs.push(BlueprintPin::new(
-                PIN_APPROVAL_COMMENT,
-                "comment",
-                PinKind::String,
-                PinDirection::Output,
-            ));
+        if let Some(d) = &desc {
+            for (pin_id, pin_label) in &d.extra_output_pins {
+                outputs.push(BlueprintPin::new(
+                    *pin_id,
+                    *pin_label,
+                    PinKind::String,
+                    PinDirection::Output,
+                ));
+            }
         }
         nodes.push(
             BlueprintNode::new(snap.key.clone(), snap.title.clone())
-                .subtitle(snap.stage_type.label())
+                .subtitle(subtitle)
                 .summary(snap.summary.clone())
-                .icon(stage_icon(snap.stage_type))
-                .tone(stage_tone(snap.stage_type))
+                .icon(icon)
+                .tone(tone)
                 .position(snap.position.0, snap.position.1)
                 .inputs([
                     BlueprintPin::exec_in(PIN_EXEC_IN),
@@ -206,7 +225,7 @@ pub fn build_editor_blueprint(
             && let Some(approval) = snapshots[..idx]
                 .iter()
                 .rev()
-                .find(|s| s.stage_type == StageType::Approval)
+                .find(|s| s.kind_id == "approval")
         {
             push_data_edge(&approval.key, PIN_APPROVAL_COMMENT, &snap.key, PIN_DATA_IN);
         }
@@ -253,12 +272,10 @@ pub fn build_run_blueprint(run: &WorkflowRun, spec: Option<&WorkflowSpec>) -> Bl
             }
         };
         let stage_spec = spec.and_then(|s| s.stages.get(idx));
-        let (tone, icon) = match stage_spec.map(|s| &s.kind) {
-            Some(StageKind::Approval { .. }) => (NodeTone::Amber, Icon::Shield),
-            Some(StageKind::Command { .. }) => (NodeTone::Teal, Icon::Shell),
-            Some(StageKind::Script { .. }) => (NodeTone::Green, Icon::Code),
-            _ => (NodeTone::Blue, Icon::Sparkles),
-        };
+        let (tone, icon) = stage_spec
+            .and_then(|s| get_node_descriptor(&s.kind))
+            .map(|d| (map_tone(d.tone), map_icon(d.icon)))
+            .unwrap_or((NodeTone::Blue, Icon::Sparkles));
         let pos = stage_spec
             .and_then(|s| s.position)
             .unwrap_or((330.0 + idx as f32 * 280.0, 92.0));

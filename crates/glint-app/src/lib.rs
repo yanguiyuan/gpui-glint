@@ -615,6 +615,31 @@ impl Applications {
         }
     }
 
+    /// Switches to the all-tools view (or online store if not in curated tools) and pre-fills
+    /// the search box for a requested CLI tool (used by sibling workspaces such as `glint-review`).
+    pub fn focus_tool_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        let needle = query.trim().to_ascii_lowercase();
+        let in_curated = !needle.is_empty()
+            && self.tools.iter().any(|tool| {
+                tool.id.to_ascii_lowercase().contains(&needle)
+                    || tool.name.to_ascii_lowercase().contains(&needle)
+                    || tool
+                        .executable
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase().contains(&needle))
+            });
+        self.nav_view = if in_curated || needle.is_empty() {
+            NavView::All
+        } else {
+            NavView::Store
+        };
+        self.source_filter = None;
+        self.search
+            .update(cx, |entry, cx| entry.set_value(query.to_owned(), cx));
+        self.visible_key = None;
+        cx.notify();
+    }
+
     fn recompute_workspace_report(&mut self) {
         self.workspace_report = match &self.workspace_root {
             Some(root) => workspace::scan_workspace(root, &self.inventory),

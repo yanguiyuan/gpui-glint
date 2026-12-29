@@ -190,7 +190,8 @@ pub use document::{
 
 mod toast;
 pub use toast::{
-    Toast, ToastDismissReason, ToastEvent, ToastHost, ToastId, ToastKind, ToastPosition,
+    Toast, ToastAction, ToastDismissReason, ToastEvent, ToastHost, ToastId, ToastKind,
+    ToastPosition,
 };
 mod notice_toast;
 pub use notice_toast::{NoticeToast, NoticeTone};
@@ -257,7 +258,8 @@ pub use collapse_panel::{CollapsePanel, CollapsePanelContent, CollapsePanelEvent
 mod diff_card;
 #[cfg(feature = "diff")]
 pub use diff_card::{
-    DiffCard, DiffCardEvent, DiffColors, DiffHunkAction, DiffLine, DiffLineKind, DiffStyle,
+    DiffAnnotationSeverity, DiffCard, DiffCardEvent, DiffColors, DiffHunkAction, DiffLine,
+    DiffLineAnnotation, DiffLineKind, DiffStyle,
     PreparedDiff,
     diff_lines,
 };

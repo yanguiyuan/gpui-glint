@@ -80,6 +80,7 @@ impl AgentWorkspace {
             .then(|| record.clone());
             let api_record = (record.call.name.starts_with("glint_")
                 && !record.call.name.starts_with("glint_db_")
+                && !record.call.name.starts_with("glint_review_")
                 && tool_succeeded(record))
             .then(|| record.clone());
             // A running call with nothing to show yet renders a skeleton where

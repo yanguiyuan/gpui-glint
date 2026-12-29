@@ -328,6 +328,9 @@ impl AgentWorkspace {
                 files.set_visible(visible, cx);
             });
             self.sync_open_project_workspaces_history(cx);
+            if let Some(handler) = self.on_project_changed.clone() {
+                cx.defer(move |cx| handler(root, cx));
+            }
             return;
         }
 
@@ -397,12 +400,61 @@ impl AgentWorkspace {
         });
         self.evict_idle_project_workspaces(&root, cx);
         self.sync_open_project_workspaces_history(cx);
+        if let Some(handler) = self.on_project_changed.clone() {
+            cx.defer(move |cx| handler(root, cx));
+        }
     }
 
 
     pub(super) fn open_browser_directory(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.activate_project_workspace(root, cx);
         self.refresh_git_repository(true, cx);
+        cx.notify();
+    }
+
+    /// Opens `root` in the Projects workspace and reveals `rel_path` at 1-indexed `line`.
+    pub fn open_project_file_at_line(
+        &mut self,
+        root: PathBuf,
+        rel_path: String,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_page(crate::Page::Projects, cx);
+        if self.project_files.read(cx).root() != Some(root.as_path()) {
+            if self.select_browser_repository(&root, cx) {
+                self.open_browser_directory(root, cx);
+            } else {
+                self.choose_project(root, cx);
+            }
+        }
+        self.project_files.update(cx, |files, cx| {
+            files.open_file_at_line(rel_path, line, cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens `root` in the Projects workspace and reveals `rel_path` in the Project Diff
+    /// panel (falling back to the source editor at `line` if not in the active diff).
+    pub fn open_project_diff_at_line(
+        &mut self,
+        root: PathBuf,
+        rel_path: String,
+        staged: bool,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_page(crate::Page::Projects, cx);
+        if self.project_files.read(cx).root() != Some(root.as_path()) {
+            if self.select_browser_repository(&root, cx) {
+                self.open_browser_directory(root, cx);
+            } else {
+                self.choose_project(root, cx);
+            }
+        }
+        self.project_files.update(cx, |files, cx| {
+            files.open_worktree_diff_for_review(rel_path, staged, line, cx);
+        });
         cx.notify();
     }
 

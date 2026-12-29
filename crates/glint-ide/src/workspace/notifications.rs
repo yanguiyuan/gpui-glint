@@ -46,7 +46,8 @@ impl ProjectFiles {
         self.notifications.store.open = !self.notifications.store.open;
         if self.notifications.store.open {
             self.notifications.store.mark_all_read();
-            self.lsp_ui.problems_open = false;
+            self.lsp_view
+                .update(cx, |view, cx| view.set_problems_open(false, cx));
         }
         cx.notify();
     }
@@ -367,14 +368,101 @@ impl ProjectFiles {
     }
 
     pub(super) fn restart_language_server(&mut self, extension: &str, cx: &mut Context<Self>) {
-        self.servers.remove(extension);
+        let removed_server = self
+            .servers
+            .remove(extension)
+            .map(|session| session.server.clone());
         if let Some(root) = self.root.clone() {
             self.notifications
                 .reported_lsp_failures
                 .remove(&(root, extension.to_owned()));
         }
-        self.lsp_ui.last_diag_revisions.remove(extension);
-        self.warm_definitions(cx);
+        self.lsp_host.last_diag_revisions.remove(extension);
+        self.lsp_host.last_server_states.remove(extension);
+
+        let target_server = removed_server.or_else(|| self.tools.server_for_extension(extension));
+        if let Some(server) = target_server
+            && self
+                .root()
+                .is_some_and(|root| !ssh_project::is_remote(root))
+        {
+            let first_file = self
+                .active
+                .and_then(|idx| self.documents.get(idx))
+                .filter(|doc| {
+                    matches!(doc.view, DocumentView::File(_))
+                        && Path::new(&doc.path)
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                })
+                .or_else(|| {
+                    self.documents.iter().find(|doc| {
+                        matches!(doc.view, DocumentView::File(_))
+                            && Path::new(&doc.path)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                    })
+                })
+                .map(|doc| PathBuf::from(&doc.path))
+                .unwrap_or_default();
+            let _ = self.definitions(server, &first_file);
+            self.ensure_diagnostics_poller(cx);
+            self.push_diagnostics_to_active_editor(cx);
+            self.sync_lsp_notifications(cx);
+            self.sync_server_states(cx);
+        } else {
+            self.warm_definitions(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn stop_language_server(&mut self, extension: &str, cx: &mut Context<Self>) {
+        if self.servers.remove(extension).is_none() {
+            return;
+        }
+        if let Some(root) = self.root.clone() {
+            self.notifications
+                .reported_lsp_failures
+                .remove(&(root, extension.to_owned()));
+        }
+        self.lsp_host.last_diag_revisions.remove(extension);
+        self.lsp_host.last_server_states.remove(extension);
+        if self.servers.is_empty() {
+            self.lsp_host.servers_menu_open = false;
+            self.lsp_host.diag_poll_task = None;
+            self.lsp_view
+                .update(cx, |view, cx| view.clear_diagnostics(cx));
+            self.push_diagnostics_to_active_editor(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn restart_all_language_servers(&mut self, cx: &mut Context<Self>) {
+        let extensions: Vec<String> = self.servers.keys().cloned().collect();
+        for ext in extensions {
+            self.restart_language_server(&ext, cx);
+        }
+    }
+
+    pub(super) fn stop_all_language_servers(&mut self, cx: &mut Context<Self>) {
+        if self.servers.is_empty() {
+            return;
+        }
+        self.servers.clear();
+        if let Some(root) = self.root.clone() {
+            self.notifications
+                .reported_lsp_failures
+                .retain(|(r, _), _| r != &root);
+        }
+        self.lsp_host.last_diag_revisions.clear();
+        self.lsp_host.last_server_states.clear();
+        self.lsp_host.servers_menu_open = false;
+        self.lsp_host.diag_poll_task = None;
+        self.lsp_view
+            .update(cx, |view, cx| view.clear_diagnostics(cx));
+        self.push_diagnostics_to_active_editor(cx);
         cx.notify();
     }
 

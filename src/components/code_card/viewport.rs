@@ -111,6 +111,11 @@ impl CodeCard {
             .as_ref()
             .filter(|(content, _)| *content == self.content)
             .map(|(_, lines)| lines.clone());
+        let annotation_targets = self
+            .line_annotation_targets
+            .as_ref()
+            .filter(|(content, _)| *content == self.content)
+            .map(|(_, targets)| targets.clone());
         let is_json = self.is_json();
         let is_markdown = self.language.eq_ignore_ascii_case("md")
             || self.language.eq_ignore_ascii_case("markdown");
@@ -170,6 +175,7 @@ impl CodeCard {
                 gutter_width,
                 folding,
                 annotations,
+                annotation_targets,
                 &refs,
                 reference_theme,
                 &search_matches,
@@ -655,7 +661,13 @@ impl CodeCard {
                                             .and_then(|lines| lines.get(index))
                                             .filter(|note| !note.is_empty())
                                             .map(|note| {
-                                                div()
+                                                let target = annotation_targets
+                                                    .as_ref()
+                                                    .and_then(|targets| targets.get(index))
+                                                    .and_then(|t| t.clone());
+                                                let accent = crate::theme::resolve_theme(this.theme, cx).tokens().accent;
+                                                let row_note = div()
+                                                    .id(("code-line-annotation", index))
                                                     .ml(px(32.))
                                                     .flex_shrink_0()
                                                     .whitespace_nowrap()
@@ -667,7 +679,34 @@ impl CodeCard {
                                                         format!("code-row-{index}"),
                                                         |style| style.visible(),
                                                     )
-                                                    .child(note.clone())
+                                                    .child(note.clone());
+                                                if let Some(target) = target {
+                                                    row_note
+                                                        .cursor_pointer()
+                                                        .hover(move |s| {
+                                                            s.text_color(rgb(accent)).underline()
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| {
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |_, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                cx.emit(
+                                                                    CodeCardEvent::LineAnnotationClicked {
+                                                                        line: index,
+                                                                        target: target.clone(),
+                                                                    },
+                                                                );
+                                                            },
+                                                        ))
+                                                        .into_any_element()
+                                                } else {
+                                                    row_note.into_any_element()
+                                                }
                                             }),
                                     )
                                     .children(reference_tooltips),
@@ -834,6 +873,7 @@ impl CodeCard {
         gutter_width: Pixels,
         folding: bool,
         annotations: Option<Rc<Vec<SharedString>>>,
+        annotation_targets: Option<Rc<Vec<Option<SharedString>>>>,
         refs: &[TextReference],
         reference_theme: ThemePreset,
         search_matches: &[Range<usize>],
@@ -1362,7 +1402,13 @@ impl CodeCard {
                                 .and_then(|lines| lines.get(index))
                                 .filter(|note| !note.is_empty())
                                 .map(|note| {
-                                    div()
+                                    let target = annotation_targets
+                                        .as_ref()
+                                        .and_then(|targets| targets.get(index))
+                                        .and_then(|t| t.clone());
+                                    let accent = crate::theme::resolve_theme(self.theme, cx).tokens().accent;
+                                    let row_note = div()
+                                        .id(("code-line-annotation-wrap", index))
                                         .absolute()
                                         .right_0()
                                         .top_0()
@@ -1377,7 +1423,25 @@ impl CodeCard {
                                         .group_hover(format!("code-row-{index}"), |style| {
                                             style.visible()
                                         })
-                                        .child(note.clone())
+                                        .child(note.clone());
+                                    if let Some(target) = target {
+                                        row_note
+                                            .cursor_pointer()
+                                            .hover(move |s| s.text_color(rgb(accent)).underline())
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.emit(CodeCardEvent::LineAnnotationClicked {
+                                                    line: index,
+                                                    target: target.clone(),
+                                                });
+                                            }))
+                                            .into_any_element()
+                                    } else {
+                                        row_note.into_any_element()
+                                    }
                                 }),
                         )
                         .children(reference_tooltips),
