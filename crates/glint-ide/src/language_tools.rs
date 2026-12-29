@@ -30,6 +30,15 @@ pub struct PluginLanguageTool {
     pub formatter: Option<Vec<String>>,
 }
 
+/// Read-only summary of a single resolved extension entry in [`Tools`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolSummary {
+    pub extension: String,
+    pub language_id: Option<String>,
+    pub server: Option<Vec<String>>,
+    pub formatter: Option<Vec<String>>,
+}
+
 #[derive(Clone, serde::Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Entry {
@@ -145,6 +154,18 @@ impl Tools {
             .get(&path.extension()?.to_str()?.to_ascii_lowercase())?
             .formatter
             .as_deref()
+    }
+
+    pub fn summaries(&self) -> Vec<ToolSummary> {
+        self.0
+            .iter()
+            .map(|(extension, entry)| ToolSummary {
+                extension: extension.clone(),
+                language_id: entry.language_id.clone(),
+                server: entry.server.clone(),
+                formatter: entry.formatter.clone(),
+            })
+            .collect()
     }
 }
 

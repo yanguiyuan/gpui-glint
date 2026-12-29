@@ -4,6 +4,9 @@ impl AgentWorkspace {
     pub(crate) fn settings_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme(cx).palette();
         let section = self.provider_settings.section;
+        if section == Section::LanguageTools {
+            return self.settings_container(self.language_tool_settings(cx));
+        }
         let row = |title: &str, description: String, value: String| {
             self.overview_row(title, description, value, cx)
         };
@@ -365,6 +368,7 @@ impl AgentWorkspace {
                             })
                             .render()
                         }))
+                    .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("代码字体"))
                     .child(self.code_font_settings(cx));
             }
             Section::Layout => {

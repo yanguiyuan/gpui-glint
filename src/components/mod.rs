@@ -326,3 +326,10 @@ pub use settings_registry::{
     SettingsContributor, SettingsGroupHeader, SettingsRegistry, SettingsSectionItem,
     settings_card, settings_page_container,
 };
+
+mod settings_ui;
+pub use settings_ui::{
+    SettingsCard, SettingsChoiceCard, SettingsDisclosureRow, SettingsEmptyCard, SettingsFooter,
+    SettingsFormRow, SettingsNotice, SettingsPage, SettingsPageHeader, SettingsRow,
+    SettingsSection,
+};

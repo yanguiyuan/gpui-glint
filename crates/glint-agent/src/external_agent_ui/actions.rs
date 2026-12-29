@@ -433,4 +433,28 @@ impl ExternalAgentView {
         cx.notify();
     }
 
+    pub(crate) fn set_default_model(&mut self, model_id: String, cx: &mut Context<Self>) {
+        if self.default_model.as_deref() == Some(model_id.as_str()) {
+            return;
+        }
+        self.default_model = Some(model_id.clone());
+        if let Some(agent_id) = self.selected.clone() {
+            let path = crate::external_agent::config_path(&self.anchor);
+            if let Ok(mut catalog) = ExternalAgentCatalog::load(&path)
+                && let Some(entry) = catalog.agents.get_mut(&agent_id)
+            {
+                entry.default_model = Some(model_id.clone());
+                if catalog.save(&path).is_ok() {
+                    self.catalog = catalog;
+                    cx.emit(ExternalAgentViewEvent::ModelsCached {
+                        agent_id,
+                        models: self.models.clone(),
+                        default_model: self.default_model.clone(),
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
 }
