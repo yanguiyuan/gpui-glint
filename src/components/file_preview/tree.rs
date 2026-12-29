@@ -241,11 +241,23 @@ impl FilePreview {
         refreshed_folders: Vec<(String, Option<(Vec<FilePreviewEntry>, bool)>)>,
         cx: &mut Context<Self>,
     ) {
-        if self.path != root_path {
+        let current_root = self
+            .navigation
+            .as_ref()
+            .map(|(root, _)| root.as_str())
+            .unwrap_or(self.path.as_str());
+        if current_root != root_path
+            && crate::paths::display_path(current_root) != crate::paths::display_path(root_path)
+        {
             return;
         }
         Self::append_truncation(&mut root_entries, root_truncated);
-        self.navigation = Some((root_path.to_owned(), root_entries.clone()));
+        let stored_root = self
+            .navigation
+            .as_ref()
+            .map(|(root, _)| root.clone())
+            .unwrap_or_else(|| root_path.to_owned());
+        self.navigation = Some((stored_root, root_entries.clone()));
         if matches!(self.page, Page::Directory(_)) {
             self.page = Page::Directory(root_entries);
         }

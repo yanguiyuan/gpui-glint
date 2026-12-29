@@ -210,6 +210,10 @@ impl Workbench {
             Route::Requirements => {
                 self.ensure_req(cx);
             }
+            Route::Review => {
+                let review = self.ensure_review(cx);
+                review.update(cx, |review, cx| review.sync_active_project(cx));
+            }
             Route::Apps => {
                 self.ensure_apps(cx);
             }
@@ -391,6 +395,7 @@ impl Workbench {
             ModuleKind::Db => self.ensure_db(cx).into(),
             ModuleKind::Markdown => self.ensure_markdown(cx).into(),
             ModuleKind::Requirements => self.ensure_req(cx).into(),
+            ModuleKind::Review => self.ensure_review(cx).into(),
             ModuleKind::Web => self.ensure_web(cx).into(),
             ModuleKind::Apps => self.ensure_apps(cx).into(),
             ModuleKind::Plugins => self.ensure_plugins(cx).into(),

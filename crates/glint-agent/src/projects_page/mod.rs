@@ -415,6 +415,28 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    /// Opens `root` in the Projects workspace and reveals `rel_path` at 1-indexed `line`.
+    pub fn open_project_file_at_line(
+        &mut self,
+        root: PathBuf,
+        rel_path: String,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_page(crate::Page::Projects, cx);
+        if self.project_files.read(cx).root() != Some(root.as_path()) {
+            if self.select_browser_repository(&root, cx) {
+                self.open_browser_directory(root, cx);
+            } else {
+                self.choose_project(root, cx);
+            }
+        }
+        self.project_files.update(cx, |files, cx| {
+            files.open_file_at_line(rel_path, line, cx);
+        });
+        cx.notify();
+    }
+
     pub(super) fn focus_go_server_project(
         &mut self,
         root: PathBuf,

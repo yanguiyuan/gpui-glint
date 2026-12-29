@@ -307,6 +307,17 @@ impl ProjectFiles {
         self.jump_from_range(self.location(cx), path, line, end_line, cx);
     }
 
+    /// Public entry point for external modules (e.g., Code Review) to open a file
+    /// and reveal a 1-indexed line number in the Projects editor.
+    pub fn open_file_at_line(
+        &mut self,
+        path: impl Into<String>,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_from(self.location(cx), path.into(), Some(line.max(1)), cx);
+    }
+
     pub(super) fn jump_from(
         &mut self,
         origin: Option<Location>,
@@ -588,6 +599,11 @@ impl ProjectFiles {
         self.sync_changes_watcher(cx);
         if visible {
             self.reload_open_documents(cx);
+            if self.mode == ExplorerMode::Tree {
+                self.refresh_tree_silent(cx);
+            } else {
+                self.tree_refresh_pending = true;
+            }
             if self.mode == ExplorerMode::Changes {
                 self.refresh_changes_inner(true, cx);
             } else {

@@ -3593,6 +3593,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "glint-review"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "glint-ide",
+ "glint-runtime",
+ "globset",
+ "gpui-ce",
+ "gpui-glint",
+ "gpui_ce_platform",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 1.1.6+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
 name = "glint-runtime"
 version = "0.1.0"
 dependencies = [
@@ -3653,6 +3674,7 @@ dependencies = [
  "glint-mdeditor",
  "glint-plugin-host",
  "glint-req",
+ "glint-review",
  "glint-runtime",
  "glint-vault",
  "glint-web",

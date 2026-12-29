@@ -221,6 +221,8 @@ impl SessionRun {
 pub use project_files::ProjectEditorAction;
 pub type EditorActionHandler =
     std::rc::Rc<dyn Fn(project_files::ProjectEditorAction, &mut gpui::App)>;
+pub type OpenReviewHandler =
+    std::rc::Rc<dyn Fn(Option<std::path::PathBuf>, &mut gpui::Window, &mut gpui::App)>;
 
 pub struct AgentWorkspace {
     runs: std::collections::HashMap<Uuid, SessionRun>,
@@ -237,6 +239,7 @@ pub struct AgentWorkspace {
     project_files: Entity<project_files::ProjectFiles>,
     editor_context_actions: Vec<gpui_glint::components::EditorContextAction>,
     on_editor_action: Option<EditorActionHandler>,
+    on_open_review: Option<OpenReviewHandler>,
     project_workspaces: Vec<projects_page::ProjectWorkspaceTab>,
     project_workspace_seq: u64,
     project_tabs_ui: projects_page::ProjectTabsUiState,
@@ -413,6 +416,19 @@ impl AgentWorkspace {
 
     pub fn set_editor_action_handler(&mut self, handler: EditorActionHandler) {
         self.on_editor_action = Some(handler);
+    }
+
+    pub fn set_open_review_handler(&mut self, handler: OpenReviewHandler) {
+        self.on_open_review = Some(handler);
+    }
+
+    pub fn active_browser_project_root(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
+        self.project_files
+            .read(cx)
+            .root()
+            .map(std::path::PathBuf::from)
+            .or_else(|| self.browser_project.clone())
+            .or_else(|| self.active_project_path())
     }
 
     pub(crate) fn dispatch_editor_action(
@@ -979,6 +995,7 @@ impl AgentWorkspace {
             },
             editor_context_actions: Vec::new(),
             on_editor_action: None,
+            on_open_review: None,
             project_workspaces: history
                 .open_project_workspaces
                 .iter()

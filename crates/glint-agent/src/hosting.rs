@@ -420,6 +420,36 @@ impl AgentWorkspace {
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
+
+    /// Runs a single-shot LLM completion on the shared Tokio runtime using the active chat provider.
+    /// Returns `(response_text, model_name)`.
+    pub fn complete_oneshot(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> Result<glint_ide::async_job::Job<(String, String)>, String> {
+        let config = self.provider.clone();
+        if !config.enabled {
+            return Err("当前未启用 AI 模型，已仅执行本地确定性规则扫描".to_owned());
+        }
+        let model_name = config.model.clone();
+        let key = if config.kind == provider::Kind::ChatGpt {
+            String::new()
+        } else {
+            config.key()?
+        };
+        glint_ide::async_job::Job::start(async move {
+            let messages = vec![
+                serde_json::json!({ "role": "system", "content": system_prompt }),
+                serde_json::json!({ "role": "user", "content": user_prompt }),
+            ];
+            let completion =
+                provider::Request::start(config, key, messages, provider::Thinking::Default)?
+                    .response()
+                    .await?;
+            Ok((completion.text, model_name))
+        })
+    }
 }
 
 #[cfg(test)]

@@ -380,7 +380,7 @@ impl AgentWorkspace {
                 Bar::text(title, status)
             }
             Page::Projects => {
-                let bar = if self.browser_project.is_some() {
+                let mut bar = if self.browser_project.is_some() {
                     self.project_files.update(cx, |files, cx| {
                         files.set_external_status_bar(true);
                         files.status_bar(cx)
@@ -388,6 +388,33 @@ impl AgentWorkspace {
                 } else {
                     Bar::text("项目", format!("{} 个最近项目", self.history.projects.len()))
                 };
+                if self.on_open_review.is_some() {
+                    let t = self.theme.tokens();
+                    let review_btn = div()
+                        .id("status-bar-code-review")
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(rgb(t.text_secondary))
+                        .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(handler) = this.on_open_review.clone() {
+                                let root = this.active_browser_project_root(cx);
+                                handler(root, window, cx);
+                            }
+                        }))
+                        .child(
+                            gpui_glint::components::Icon::Shield
+                                .render(11.5)
+                                .text_color(rgb(t.accent)),
+                        )
+                        .child("代码审查");
+                    bar = bar.with_right_item(review_btn);
+                }
                 match self.project_status_metrics(viewport_width, cx) {
                     Some(metrics) => bar.with_right_item(metrics),
                     None => bar,

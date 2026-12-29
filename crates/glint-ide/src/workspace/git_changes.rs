@@ -1,5 +1,23 @@
 use super::*;
 
+fn same_git_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| gpui_glint::paths::display_path(p).replace('\\', "/");
+    let na = norm(a);
+    let nb = norm(b);
+    if cfg!(windows) {
+        na.eq_ignore_ascii_case(&nb)
+    } else {
+        na == nb
+    }
+}
+
+fn inventory_has_conflict(inv: &workspace_diff::Inventory, doc_path: &str) -> bool {
+    let target = Path::new(doc_path);
+    inv.conflict_labels
+        .iter()
+        .any(|label| same_git_path(&inv.root.join(label.as_str()), target))
+}
+
 impl ProjectFiles {
     pub(super) fn ensure_git_graph(&mut self, cx: &mut Context<Self>) {
         if self.graph.is_none() {
@@ -46,6 +64,10 @@ impl ProjectFiles {
                 }
                 GitGraphEvent::CloseRequested => {
                     this.mode = ExplorerMode::Tree;
+                    if this.tree_refresh_pending {
+                        this.tree_refresh_pending = false;
+                        this.refresh_tree_silent(cx);
+                    }
                     cx.notify();
                 }
             })
@@ -438,30 +460,47 @@ impl ProjectFiles {
         enum LiveDiffTarget {
             Worktree { id: u64, path: String, staged: bool },
             Branch { id: u64, base: String, path: String },
+            Conflict { id: u64, path: String },
+        }
+        enum LiveReloadOutcome {
+            Diff {
+                id: u64,
+                next_commit: Option<&'static str>,
+                result: Result<Vec<gpui_glint::components::DiffLine>, workspace_diff::LoadError>,
+            },
+            DowngradeConflict {
+                id: u64,
+                commit: &'static str,
+                result: Result<Vec<gpui_glint::components::DiffLine>, workspace_diff::LoadError>,
+            },
         }
         let targets: Vec<LiveDiffTarget> = self
             .documents
             .iter()
-            .filter_map(|doc| {
-                let DocumentView::Diff(diff) = &doc.view else {
-                    return None;
-                };
-                if !diff.is_live_worktree() {
-                    return None;
+            .filter_map(|doc| match &doc.view {
+                DocumentView::Diff(diff) => {
+                    if !diff.is_live_worktree() {
+                        return None;
+                    }
+                    if let Some(base) = &diff.base {
+                        Some(LiveDiffTarget::Branch {
+                            id: doc.id,
+                            base: base.clone(),
+                            path: diff.path.clone(),
+                        })
+                    } else {
+                        Some(LiveDiffTarget::Worktree {
+                            id: doc.id,
+                            path: diff.path.clone(),
+                            staged: diff.commit == "已暂存",
+                        })
+                    }
                 }
-                if let Some(base) = &diff.base {
-                    Some(LiveDiffTarget::Branch {
-                        id: doc.id,
-                        base: base.clone(),
-                        path: diff.path.clone(),
-                    })
-                } else {
-                    Some(LiveDiffTarget::Worktree {
-                        id: doc.id,
-                        path: diff.path.clone(),
-                        staged: diff.commit == "已暂存",
-                    })
-                }
+                DocumentView::Conflict { .. } => Some(LiveDiffTarget::Conflict {
+                    id: doc.id,
+                    path: doc.path.clone(),
+                }),
+                DocumentView::File(_) => None,
             })
             .collect();
         if targets.is_empty() {
@@ -471,9 +510,12 @@ impl ProjectFiles {
         self.diff_reload_pending = false;
         let work_root = root.clone();
         let Ok(job) = crate::async_job::Job::start(async move {
-            let need_inventory = targets
-                .iter()
-                .any(|target| matches!(target, LiveDiffTarget::Worktree { .. }));
+            let need_inventory = targets.iter().any(|target| {
+                matches!(
+                    target,
+                    LiveDiffTarget::Worktree { .. } | LiveDiffTarget::Conflict { .. }
+                )
+            });
             let inventory = if need_inventory {
                 Some(workspace_diff::inventory(&work_root))
             } else {
@@ -487,7 +529,7 @@ impl ProjectFiles {
                             Some(Ok(inv)) => match inv
                                 .sources
                                 .values()
-                                .find(|source| source.path.to_string_lossy() == path)
+                                .find(|source| same_git_path(&source.path, Path::new(&path)))
                             {
                                 Some(source) => {
                                     let (effective_staged, next_commit) =
@@ -512,11 +554,44 @@ impl ProjectFiles {
                             }
                             None => (None, Ok(Vec::new())),
                         };
-                        results.push((id, next_commit, result));
+                        results.push(LiveReloadOutcome::Diff {
+                            id,
+                            next_commit,
+                            result,
+                        });
                     }
                     LiveDiffTarget::Branch { id, base, path } => {
                         let result = git_project::branch_file_diff(&work_root, &base, &path).await;
-                        results.push((id, None, result));
+                        results.push(LiveReloadOutcome::Diff {
+                            id,
+                            next_commit: None,
+                            result,
+                        });
+                    }
+                    LiveDiffTarget::Conflict { id, path } => {
+                        let Some(Ok(inv)) = inventory.as_ref() else {
+                            continue;
+                        };
+                        if inventory_has_conflict(inv, &path) {
+                            continue;
+                        }
+                        let source = inv
+                            .sources
+                            .values()
+                            .find(|source| same_git_path(&source.path, Path::new(&path)));
+                        let (effective_staged, commit) = match source {
+                            Some(src) if src.staged && !src.unstaged => (true, "已暂存"),
+                            _ => (false, "工作区"),
+                        };
+                        let result = match source {
+                            Some(src) => workspace_diff::load_with_options(
+                                &src.for_layer(effective_staged),
+                                false,
+                            )
+                            .map(|change| change.lines()),
+                            None => Ok(Vec::new()),
+                        };
+                        results.push(LiveReloadOutcome::DowngradeConflict { id, commit, result });
                     }
                 }
             }
@@ -534,46 +609,57 @@ impl ProjectFiles {
                     return;
                 }
                 if let Ok(results) = results {
-                    for (id, next_commit, result) in results {
-                        let duplicate = next_commit.is_some_and(|commit| {
-                            this.documents
-                                .iter()
-                                .find(|doc| doc.id == id)
-                                .and_then(|doc| match &doc.view {
-                                    DocumentView::Diff(diff) => Some(diff.path.as_str()),
-                                    _ => None,
-                                })
-                                .is_some_and(|path| {
-                                    this.documents.iter().any(|other| {
-                                        other.id != id
-                                            && matches!(
-                                                &other.view,
-                                                DocumentView::Diff(d)
-                                                    if d.commit == commit && d.path == path
-                                            )
-                                    })
-                                })
-                        });
-                        if let Some(document) =
-                            this.documents.iter_mut().find(|document| document.id == id)
-                            && let DocumentView::Diff(diff) = &mut document.view
-                        {
-                            if let Some(commit) = next_commit
-                                && !duplicate
-                                && diff.commit != commit
-                            {
-                                diff.commit = commit.to_owned();
-                                // Recreate the DiffCard so its right-column header ("工作区" / "已暂存") updates too.
-                                diff.card = None;
-                            }
-                            diff.set_result(
+                    for outcome in results {
+                        match outcome {
+                            LiveReloadOutcome::Diff {
+                                id,
+                                next_commit,
                                 result,
-                                this.theme,
-                                this.diff_style,
-                                this.diff_soft_wrap,
-                                true,
-                                cx,
-                            );
+                            } => {
+                                let duplicate = next_commit.is_some_and(|commit| {
+                                    this.documents
+                                        .iter()
+                                        .find(|doc| doc.id == id)
+                                        .and_then(|doc| match &doc.view {
+                                            DocumentView::Diff(diff) => Some(diff.path.as_str()),
+                                            _ => None,
+                                        })
+                                        .is_some_and(|path| {
+                                            this.documents.iter().any(|other| {
+                                                other.id != id
+                                                    && matches!(
+                                                        &other.view,
+                                                        DocumentView::Diff(d)
+                                                            if d.commit == commit && d.path == path
+                                                    )
+                                            })
+                                        })
+                                });
+                                if let Some(document) =
+                                    this.documents.iter_mut().find(|document| document.id == id)
+                                    && let DocumentView::Diff(diff) = &mut document.view
+                                {
+                                    if let Some(commit) = next_commit
+                                        && !duplicate
+                                        && diff.commit != commit
+                                    {
+                                        diff.commit = commit.to_owned();
+                                        // Recreate the DiffCard so its right-column header ("工作区" / "已暂存") updates too.
+                                        diff.card = None;
+                                    }
+                                    diff.set_result(
+                                        result,
+                                        this.theme,
+                                        this.diff_style,
+                                        this.diff_soft_wrap,
+                                        true,
+                                        cx,
+                                    );
+                                }
+                            }
+                            LiveReloadOutcome::DowngradeConflict { id, commit, result } => {
+                                this.downgrade_conflict_tab_to_diff(id, commit, result, cx);
+                            }
                         }
                     }
                     cx.notify();
@@ -584,6 +670,69 @@ impl ProjectFiles {
                 }
             });
         }));
+    }
+
+    fn downgrade_conflict_tab_to_diff(
+        &mut self,
+        id: u64,
+        commit: &'static str,
+        result: Result<Vec<gpui_glint::components::DiffLine>, workspace_diff::LoadError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.documents.iter().position(|document| {
+            document.id == id && matches!(document.view, DocumentView::Conflict { .. })
+        }) else {
+            return;
+        };
+        let path = self.documents[index].path.clone();
+        let existing_diff_id = self.documents.iter().find_map(|other| {
+            if other.id == id {
+                return None;
+            }
+            match &other.view {
+                DocumentView::Diff(diff)
+                    if diff.commit == commit
+                        && same_git_path(Path::new(&diff.path), Path::new(&path)) =>
+                {
+                    Some(other.id)
+                }
+                _ => None,
+            }
+        });
+        if let Some(existing_id) = existing_diff_id {
+            let was_active = self.active == Some(index);
+            if let Some(existing) = self.documents.iter_mut().find(|doc| doc.id == existing_id)
+                && let DocumentView::Diff(diff) = &mut existing.view
+            {
+                diff.set_result(
+                    result,
+                    self.theme,
+                    self.diff_style,
+                    self.diff_soft_wrap,
+                    true,
+                    cx,
+                );
+            }
+            self.close(index, cx);
+            if was_active
+                && let Some(new_idx) = self.documents.iter().position(|doc| doc.id == existing_id)
+            {
+                self.activate(new_idx, cx);
+            }
+            return;
+        }
+
+        let mut diff = CommitDiff::new(commit.to_owned(), path);
+        diff.set_result(
+            result,
+            self.theme,
+            self.diff_style,
+            self.diff_soft_wrap,
+            true,
+            cx,
+        );
+        self.documents[index].view = DocumentView::Diff(diff);
+        self.documents[index]._task = None;
     }
 
     pub fn reload_open_clean_files(&mut self, cx: &mut Context<Self>) {
@@ -808,11 +957,18 @@ impl ProjectFiles {
                 this.changes_watch_cooldown_until = Some(std::time::Instant::now() + cooldown);
                 match result {
                     Ok(snapshot) => {
+                        let has_resolved_conflict_tab = this.documents.iter().any(|doc| {
+                            matches!(doc.view, DocumentView::Conflict { .. })
+                                && snapshot.conflict_label(&doc.path).is_none()
+                        });
                         this.changes_by_root
                             .entry(root.clone())
                             .or_default()
                             .snapshot = Some(snapshot);
                         this.publish_changes(&root, true, cx);
+                        if has_resolved_conflict_tab {
+                            this.reload_open_live_diffs(cx);
+                        }
                     }
                     Err(error) => changes.update(cx, |changes, cx| changes.set_error(error, cx)),
                 }
@@ -1322,7 +1478,13 @@ impl ProjectFiles {
                         .detach();
                         *editor = Some(view);
                     }
-                    Err(reason) => *error = Some(reason),
+                    Err(reason) => {
+                        if reason.contains("不在冲突列表") {
+                            this.reload_open_live_diffs(cx);
+                        } else {
+                            *error = Some(reason);
+                        }
+                    }
                 }
                 cx.notify();
             });
