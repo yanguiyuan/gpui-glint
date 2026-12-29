@@ -41,12 +41,14 @@ use gpui_glint::components::{
     Select, SelectEvent, SelectOption, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
 };
 use gpui_glint::theme::ThemePreset;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const SIDEBAR_MIN_WIDTH: f32 = 240.;
 const SIDEBAR_MAX_WIDTH: f32 = 400.;
+const AI_MAX_CONCURRENCY: usize = 4;
+const AI_MAX_FILES_PER_RUN: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveTab {
@@ -71,6 +73,8 @@ pub(super) struct ReviewProgress {
     pub(super) ast_findings: usize,
     pub(super) ai_total: usize,
     pub(super) ai_completed: usize,
+    pub(super) ai_cached: usize,
+    pub(super) ai_in_flight: usize,
     pub(super) ai_current_file: Option<String>,
     pub(super) ai_findings: usize,
     pub(super) include_ai: bool,
@@ -734,6 +738,8 @@ impl ReviewWorkspace {
             ast_findings: 0,
             ai_total: 0,
             ai_completed: 0,
+            ai_cached: 0,
+            ai_in_flight: 0,
             ai_current_file: None,
             ai_findings: 0,
             include_ai,
@@ -786,24 +792,31 @@ impl ReviewWorkspace {
                 cx.notify();
             });
 
-            // Step 2: Run deterministic Pattern & AST rules
+            // Step 2: Run deterministic Pattern & AST rules + Hunk AI cache lookup
             let scan_root = root.clone();
             let scan_rules = rules.clone();
             let scan_db_path = db_path.clone();
             let scan_repo_key = repo_key.clone();
+            let scan_model_override = ai_model_override.clone();
+            let scan_thinking = ai_thinking.clone();
             let (
                 applied_pattern,
                 applied_ast,
                 applied_ai,
                 pattern_finding_count,
                 ast_finding_count,
+                ai_cached_files,
+                ai_cached_findings,
+                ai_cached_model,
                 mut findings,
                 ai_jobs,
                 suppressed,
                 ast_notice,
             ) = bg
                 .spawn(async move {
-                    let suppressed: HashSet<String> = ReviewStorage::open(&scan_db_path)
+                    let storage = ReviewStorage::open(&scan_db_path).ok();
+                    let suppressed: HashSet<String> = storage
+                        .as_ref()
                         .map(|db| db.suppressed_fingerprints(&scan_repo_key))
                         .unwrap_or_default();
 
@@ -819,9 +832,12 @@ impl ReviewWorkspace {
                     let mut applied_pattern_ids = HashSet::new();
                     let mut applied_ast_ids = HashSet::new();
                     let mut matched_ast_rules: Vec<ReviewRule> = Vec::new();
-                    let mut ai_jobs: Vec<(FileDiffContext, Vec<ReviewRule>, String, String)> =
+                    let mut ai_jobs: Vec<(FileDiffContext, Vec<ReviewRule>, String, String, String)> =
                         Vec::new();
                     let mut applied_ai_ids = HashSet::new();
+                    let mut ai_cached_files = 0usize;
+                    let mut ai_cached_findings = 0usize;
+                    let mut ai_cached_model: Option<String> = None;
 
                     for file in &files {
                         let (pattern_rules, ast_rules, ai_rules) =
@@ -848,13 +864,36 @@ impl ReviewWorkspace {
                                 &ai_rules,
                                 repo_guidelines.as_deref(),
                             );
-                            let owned_rules: Vec<ReviewRule> =
-                                ai_rules.into_iter().cloned().collect();
-                            ai_jobs.push((file.clone(), owned_rules, sys, usr));
+                            let cache_key = engine::ai_hunk_cache_key(
+                                &scan_repo_key,
+                                file,
+                                filter_mode,
+                                &sys,
+                                &usr,
+                                scan_model_override.as_deref(),
+                                scan_thinking.as_deref(),
+                            );
+                            if let Some((cached_model, cached_items)) = storage
+                                .as_ref()
+                                .and_then(|db| db.get_ai_hunk_cache(&cache_key))
+                            {
+                                ai_cached_files += 1;
+                                ai_cached_model = Some(cached_model);
+                                for f in cached_items {
+                                    if !suppressed.contains(&f.fingerprint) {
+                                        findings.push(f);
+                                        ai_cached_findings += 1;
+                                    }
+                                }
+                            } else {
+                                let owned_rules: Vec<ReviewRule> =
+                                    ai_rules.into_iter().cloned().collect();
+                                ai_jobs.push((file.clone(), owned_rules, sys, usr, cache_key));
+                            }
                         }
                     }
 
-                    let pattern_finding_count = findings.len();
+                    let pattern_finding_count = findings.len().saturating_sub(ai_cached_findings);
                     let mut ast_finding_count = 0usize;
                     let mut ast_notice: Option<String> = None;
                     if !matched_ast_rules.is_empty() {
@@ -880,6 +919,9 @@ impl ReviewWorkspace {
                         applied_ai_ids.len(),
                         pattern_finding_count,
                         ast_finding_count,
+                        ai_cached_files,
+                        ai_cached_findings,
+                        ai_cached_model,
                         findings,
                         ai_jobs,
                         suppressed,
@@ -888,94 +930,207 @@ impl ReviewWorkspace {
                 })
                 .await;
 
-            // Step 3: AI semantic review
-            let mut ai_model_used: Option<String> = None;
+            // Step 3: File-level parallel AI semantic review (sliding window concurrency)
+            let mut ai_model_used: Option<String> = ai_cached_model;
             let mut ai_error: Option<String> = None;
-            let ai_total = if include_ai { ai_jobs.len().min(8) } else { 0 };
-            let mut ai_findings_count = 0usize;
+            let uncached_jobs: Vec<_> = if include_ai {
+                ai_jobs.into_iter().take(AI_MAX_FILES_PER_RUN).collect()
+            } else {
+                Vec::new()
+            };
+            let ai_total = if include_ai {
+                ai_cached_files + uncached_jobs.len()
+            } else {
+                0
+            };
+            let mut ai_completed = ai_cached_files;
+            let mut ai_findings_count = ai_cached_findings;
 
             let _ = weak.update(cx, |this, cx| {
                 if let Some(prog) = &mut this.progress {
                     prog.pattern_findings = pattern_finding_count;
                     prog.ast_findings = ast_finding_count;
                     prog.ai_total = ai_total;
-                    if ai_total > 0 {
+                    prog.ai_completed = ai_completed;
+                    prog.ai_cached = ai_cached_files;
+                    prog.ai_findings = ai_findings_count;
+                    if !uncached_jobs.is_empty() {
                         prog.stage = ReviewStage::AiSemantic;
                     }
                 }
                 cx.notify();
             });
 
-            if include_ai && ai_total > 0 {
-                for (idx, (file, matched_rules, sys, usr)) in
-                    ai_jobs.into_iter().take(ai_total).enumerate()
-                {
-                    let rel_path = file.rel_path.clone();
+            if include_ai && !uncached_jobs.is_empty() {
+                let mut pending: VecDeque<(usize, FileDiffContext, Vec<ReviewRule>, String, String, String)> =
+                    uncached_jobs
+                        .into_iter()
+                        .enumerate()
+                        .map(|(id, (f, rules, sys, usr, key))| (id, f, rules, sys, usr, key))
+                        .collect();
+                let (done_tx, done_rx) = async_channel::unbounded::<(
+                    usize,
+                    Result<crate::bridge::ReviewLlmResponse, String>,
+                )>();
+                let mut in_flight_meta: HashMap<usize, (FileDiffContext, Vec<ReviewRule>, String)> =
+                    HashMap::new();
+                let mut in_flight_tasks: HashMap<usize, Task<()>> = HashMap::new();
+
+                let fill_slots =
+                    |pending: &mut VecDeque<(
+                        usize,
+                        FileDiffContext,
+                        Vec<ReviewRule>,
+                        String,
+                        String,
+                        String,
+                    )>,
+                     in_flight_meta: &mut HashMap<usize, (FileDiffContext, Vec<ReviewRule>, String)>,
+                     in_flight_tasks: &mut HashMap<usize, Task<()>>,
+                     ai_error: &mut Option<String>,
+                     cx: &mut gpui::AsyncApp| {
+                        while in_flight_tasks.len() < AI_MAX_CONCURRENCY {
+                            let Some((job_id, file, matched_rules, sys, usr, cache_key)) =
+                                pending.pop_front()
+                            else {
+                                break;
+                            };
+                            let job_res = weak
+                                .update(cx, |_, cx| {
+                                    bridge.complete_review_prompt(
+                                        ReviewLlmRequest {
+                                            system_prompt: sys,
+                                            user_prompt: usr,
+                                            model_override: ai_model_override.clone(),
+                                            thinking: ai_thinking.clone(),
+                                        },
+                                        cx,
+                                    )
+                                })
+                                .ok();
+                            match job_res {
+                                Some(Ok(job)) => {
+                                    let tx = done_tx.clone();
+                                    let task = bg.spawn(async move {
+                                        let res = job.result().await;
+                                        let _ = tx.send((job_id, res)).await;
+                                    });
+                                    in_flight_meta.insert(job_id, (file, matched_rules, cache_key));
+                                    in_flight_tasks.insert(job_id, task);
+                                }
+                                Some(Err(err)) => {
+                                    *ai_error = Some(err);
+                                    pending.clear();
+                                    break;
+                                }
+                                None => {
+                                    pending.clear();
+                                    break;
+                                }
+                            }
+                        }
+                    };
+
+                fill_slots(
+                    &mut pending,
+                    &mut in_flight_meta,
+                    &mut in_flight_tasks,
+                    &mut ai_error,
+                    cx,
+                );
+
+                while !in_flight_tasks.is_empty() {
+                    let active_paths: Vec<String> = in_flight_meta
+                        .values()
+                        .map(|(f, _, _)| f.rel_path.clone())
+                        .collect();
+                    let active_summary = active_paths.join(" · ");
+                    let in_flight_count = in_flight_tasks.len();
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(prog) = &mut this.progress {
                             prog.stage = ReviewStage::AiSemantic;
-                            prog.ai_completed = idx;
-                            prog.ai_current_file = Some(rel_path.clone());
+                            prog.ai_completed = ai_completed;
+                            prog.ai_cached = ai_cached_files;
+                            prog.ai_in_flight = in_flight_count;
+                            prog.ai_current_file = Some(active_summary.clone());
                             prog.ai_findings = ai_findings_count;
                         }
                         this.status_message = Some(format!(
-                            "步骤 3/4 · AI 语义审查中 ({}/{})：{}",
-                            idx + 1,
-                            ai_total,
-                            rel_path
+                            "步骤 3/4 · AI 并行审查中 ({}/{}，{} 路并发)：{}",
+                            ai_completed, ai_total, in_flight_count, active_summary
                         ));
                         cx.notify();
                     });
 
-                    let job_res = weak
-                        .update(cx, |_, cx| {
-                            bridge.complete_review_prompt(
-                                ReviewLlmRequest {
-                                    system_prompt: sys,
-                                    user_prompt: usr,
-                                    model_override: ai_model_override.clone(),
-                                    thinking: ai_thinking.clone(),
-                                },
-                                cx,
-                            )
-                        })
-                        .ok();
+                    let Ok((job_id, res)) = done_rx.recv().await else {
+                        break;
+                    };
+                    in_flight_tasks.remove(&job_id);
+                    let Some((file, matched_rules, cache_key)) = in_flight_meta.remove(&job_id)
+                    else {
+                        continue;
+                    };
 
-                    match job_res {
-                        Some(Ok(job)) => match job.result().await {
-                            Ok(resp) => {
-                                ai_model_used = Some(resp.model_used);
-                                let rule_refs: Vec<&ReviewRule> = matched_rules.iter().collect();
-                                for f in engine::parse_and_verify_ai_findings(
-                                    &resp.content,
-                                    &file,
-                                    &rule_refs,
-                                    filter_mode,
-                                ) {
-                                    if !suppressed.contains(&f.fingerprint) {
-                                        findings.push(f);
-                                        ai_findings_count += 1;
-                                    }
+                    match res {
+                        Ok(resp) => {
+                            ai_model_used = Some(resp.model_used.clone());
+                            let rule_refs: Vec<&ReviewRule> = matched_rules.iter().collect();
+                            let verified = engine::parse_and_verify_ai_findings(
+                                &resp.content,
+                                &file,
+                                &rule_refs,
+                                filter_mode,
+                            );
+
+                            // Persist verified findings to SQLite Hunk cache asynchronously.
+                            let cache_db = db_path.clone();
+                            let cache_repo = repo_key.clone();
+                            let cache_file = file.rel_path.clone();
+                            let cache_model = resp.model_used;
+                            let cache_findings = verified.clone();
+                            bg.spawn(async move {
+                                if let Ok(db) = ReviewStorage::open(&cache_db) {
+                                    let _ = db.put_ai_hunk_cache(
+                                        &cache_key,
+                                        &cache_repo,
+                                        &cache_file,
+                                        &cache_model,
+                                        &cache_findings,
+                                    );
                                 }
-                                let completed = idx + 1;
-                                let _ = weak.update(cx, |this, cx| {
-                                    if let Some(prog) = &mut this.progress {
-                                        prog.ai_completed = completed;
-                                        prog.ai_findings = ai_findings_count;
-                                    }
-                                    cx.notify();
-                                });
+                            })
+                            .detach();
+
+                            for f in verified {
+                                if !suppressed.contains(&f.fingerprint) {
+                                    findings.push(f);
+                                    ai_findings_count += 1;
+                                }
                             }
-                            Err(err) => {
-                                ai_error = Some(err);
-                                break;
-                            }
-                        },
-                        Some(Err(err)) => {
+                            ai_completed += 1;
+                            let _ = weak.update(cx, |this, cx| {
+                                if let Some(prog) = &mut this.progress {
+                                    prog.ai_completed = ai_completed;
+                                    prog.ai_findings = ai_findings_count;
+                                    prog.ai_in_flight = in_flight_tasks.len();
+                                }
+                                cx.notify();
+                            });
+
+                            fill_slots(
+                                &mut pending,
+                                &mut in_flight_meta,
+                                &mut in_flight_tasks,
+                                &mut ai_error,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
                             ai_error = Some(err);
+                            pending.clear();
+                            in_flight_tasks.clear();
                             break;
                         }
-                        None => break,
                     }
                 }
             }
@@ -985,6 +1140,7 @@ impl ReviewWorkspace {
                 if let Some(prog) = &mut this.progress {
                     prog.stage = ReviewStage::SavingReport;
                     prog.ai_current_file = None;
+                    prog.ai_in_flight = 0;
                     prog.ai_findings = ai_findings_count;
                 }
                 this.status_message = Some("步骤 4/4 · 正在汇总审查结果并写入本地记录...".to_owned());

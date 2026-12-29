@@ -3597,6 +3597,7 @@ dependencies = [
 name = "glint-review"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "chrono",
  "glint-ide",
  "glint-runtime",

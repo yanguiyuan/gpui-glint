@@ -164,30 +164,43 @@ impl RenderOnce for ReviewProgressView {
         };
 
         let (ai_done, ai_active) = step_state(ReviewStage::AiSemantic);
+        let cache_hint = if progress.ai_cached > 0 {
+            format!(" · 缓存命中 {} 个", progress.ai_cached)
+        } else {
+            String::new()
+        };
         let ai_detail = if !progress.include_ai {
             "已关闭 AI 语义审查".to_owned()
         } else if ai_done {
             format!(
-                "已完成 {}/{} 个文件 · AI 命中 {} 项（{}）",
+                "已完成 {}/{} 个文件{} · AI 命中 {} 项（{}）",
                 progress.ai_completed,
                 progress.ai_total,
+                cache_hint,
                 progress.ai_findings,
                 progress.ai_model_label
             )
         } else if ai_active {
-            let cur_idx = (progress.ai_completed + 1).min(progress.ai_total.max(1));
+            let concurrency_hint = if progress.ai_in_flight > 1 {
+                format!("{} 路并行 · ", progress.ai_in_flight)
+            } else {
+                String::new()
+            };
             match &progress.ai_current_file {
                 Some(path) => format!(
-                    "正在分析 ({}/{}) · {}（已发现 {} 项）",
-                    cur_idx, progress.ai_total, path, progress.ai_findings
+                    "{concurrency_hint}已完成 {}/{}{cache_hint} · {path}（已发现 {} 项）",
+                    progress.ai_completed, progress.ai_total, progress.ai_findings
                 ),
                 None => format!(
-                    "准备执行 {} 个文件的 AI 语义审查（{}）…",
+                    "准备执行 {} 个文件的 AI 语义审查{cache_hint}（{}）…",
                     progress.ai_total, progress.ai_model_label
                 ),
             }
         } else {
-            format!("等待确定性扫描完成 · {}", progress.ai_model_label)
+            format!(
+                "等待确定性扫描完成{cache_hint} · {}",
+                progress.ai_model_label
+            )
         };
 
         let (save_done, save_active) = step_state(ReviewStage::SavingReport);

@@ -98,7 +98,7 @@ pub struct GoDefinitions {
     diagnostics_revision: watch::Receiver<u64>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ProcessState {
     Starting,
     Running(u32),

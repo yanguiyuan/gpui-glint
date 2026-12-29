@@ -145,6 +145,8 @@ pub(super) struct RenameModal {
 pub(super) struct LspUiState {
     pub diagnostics: DiagnosticsStore,
     pub last_diag_revisions: std::collections::BTreeMap<String, u64>,
+    pub last_server_states: std::collections::BTreeMap<String, ProcessState>,
+    pub servers_menu_open: bool,
     pub problems_open: bool,
     pub info_popup: Option<LspInfoPopup>,
     pub info_popup_hovered: bool,
@@ -160,6 +162,7 @@ pub(super) struct LspUiState {
 
 impl LspUiState {
     pub fn clear_overlays(&mut self) {
+        self.servers_menu_open = false;
         self.info_popup = None;
         self.info_popup_hovered = false;
         self.hover_debounce_task = None;
@@ -173,6 +176,7 @@ impl LspUiState {
         self.clear_overlays();
         self.diagnostics.clear();
         self.last_diag_revisions.clear();
+        self.last_server_states.clear();
         self.lsp_task = None;
         self.highlight_task = None;
         self.diag_poll_task = None;
@@ -206,6 +210,7 @@ impl ProjectFiles {
                         }
                         this.sync_diagnostics_from_servers(cx);
                         this.sync_lsp_notifications(cx);
+                        this.sync_server_states(cx);
                         true
                     })
                     .unwrap_or(false);
@@ -237,6 +242,17 @@ impl ProjectFiles {
         self.lsp_ui.diagnostics = merged;
         self.push_diagnostics_to_active_editor(cx);
         cx.notify();
+    }
+
+    pub(super) fn sync_server_states(&mut self, cx: &mut Context<Self>) {
+        let mut current = std::collections::BTreeMap::new();
+        for (ext, session) in &self.servers {
+            current.insert(ext.clone(), session.process_state());
+        }
+        if current != self.lsp_ui.last_server_states {
+            self.lsp_ui.last_server_states = current;
+            cx.notify();
+        }
     }
 
     pub(super) fn push_diagnostics_to_active_editor(&self, cx: &mut Context<Self>) {

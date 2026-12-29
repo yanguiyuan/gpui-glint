@@ -1,7 +1,7 @@
 //! SQLite persistence (`~/.glint/review/review.sqlite3`) for review history,
 //! suppressed false-positive fingerprints, and rule health metrics.
 
-use crate::model::{ReviewReport, RuleMetrics};
+use crate::model::{ReviewFinding, ReviewReport, RuleMetrics};
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -41,6 +41,16 @@ impl ReviewStorage {
                 accepted INTEGER NOT NULL DEFAULT 0,
                 dismissed INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS ai_hunk_cache (
+                cache_key TEXT PRIMARY KEY,
+                repo_key TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                model_used TEXT NOT NULL,
+                findings_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_hunk_cache_repo
+                ON ai_hunk_cache (repo_key, created_at DESC);
             ",
         )
         .map_err(|e| format!("初始化 review.sqlite3 表结构失败: {e}"))?;
@@ -179,5 +189,53 @@ impl ReviewStorage {
             return Vec::new();
         };
         rows.flatten().collect()
+    }
+
+    /// Looks up cached AI semantic findings for an unchanged file hunk + rule/model key.
+    pub fn get_ai_hunk_cache(&self, cache_key: &str) -> Option<(String, Vec<ReviewFinding>)> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT model_used, findings_json FROM ai_hunk_cache WHERE cache_key = ?1")
+            .ok()?;
+        let (model_used, findings_json): (String, String) = stmt
+            .query_row(params![cache_key], |row| Ok((row.get(0)?, row.get(1)?)))
+            .ok()?;
+        let findings: Vec<ReviewFinding> = serde_json::from_str(&findings_json).ok()?;
+        Some((model_used, findings))
+    }
+
+    /// Stores verified AI semantic findings for a file hunk + rule/model key, pruning
+    /// oldest entries per repo beyond 500 records.
+    pub fn put_ai_hunk_cache(
+        &self,
+        cache_key: &str,
+        repo_key: &str,
+        file_path: &str,
+        model_used: &str,
+        findings: &[ReviewFinding],
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(findings)
+            .map_err(|e| format!("序列化 AI 增量缓存失败: {e}"))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO ai_hunk_cache
+                 (cache_key, repo_key, file_path, model_used, findings_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![cache_key, repo_key, file_path, model_used, json, now],
+            )
+            .map_err(|e| format!("写入 AI 增量缓存失败: {e}"))?;
+        let _ = self.conn.execute(
+            "DELETE FROM ai_hunk_cache
+             WHERE repo_key = ?1
+               AND cache_key NOT IN (
+                   SELECT cache_key FROM ai_hunk_cache
+                   WHERE repo_key = ?1
+                   ORDER BY created_at DESC
+                   LIMIT 500
+               )",
+            params![repo_key],
+        );
+        Ok(())
     }
 }

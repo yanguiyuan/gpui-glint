@@ -222,7 +222,11 @@ pub fn build_ai_review_prompt(
     extra_repo_guidelines: Option<&str>,
 ) -> (String, String) {
     let system_prompt = "你是一名严谨的代码审查专家（Code Reviewer）。\
-你必须严格依据给定的审查规则与 Git Diff，仅报告真实存在缺陷的新增或变更代码行，绝不虚构行号或编造不存在的问题。\
+你必须严格依据给定的审查规则与 Git Diff，仅报告真实存在缺陷的新增或变更代码行，绝不虚构行号或编造不存在的问题。\n\
+审查要求：\n\
+1. 务必先核对每个变更块顶部的「外层作用域上下文」以及行首显式标注的新文件行号（如 `L876 +`）。\n\
+2. 若某段变更位于较深缩进块内且更外层代码未完整展示，严禁臆测外层缺少条件守卫（如 `if`/`match`）、锁保护、边界校验或资源释放；只有在当前可见上下文中能够明确证实缺失时才可报告。\n\
+3. 报告中的 `line` 必须使用以 `L<行号>` 标注的新文件行号，不要对已删除行（`---- -`）报错。\n\
 输出必须是纯 JSON 数组（不要包含额外解释文字），格式如下：\n\
 [{\"rule_id\":\"...\",\"severity\":\"error|warning|info\",\"line\":12,\"message\":\"简明问题描述\",\"suggestion\":\"具体修复建议\"}]\n\
 如果未发现明确问题，必须返回空数组 `[]`。".to_owned();
@@ -257,12 +261,276 @@ pub fn build_ai_review_prompt(
         user.push_str("\n\n");
     }
 
-    user.push_str("## Git Diff（请基于新文件行号定位）\n```diff\n");
-    let diff_snippet: String = file.raw_unified_diff.chars().take(12_000).collect();
-    user.push_str(&diff_snippet);
+    user.push_str("## 变更详情（含外层作用域与新文件行号）\n```diff\n");
+    user.push_str(&format_ai_diff_context(file));
     user.push_str("\n```\n");
 
     (system_prompt, user)
+}
+
+const AI_DIFF_CHAR_BUDGET: usize = 16_000;
+const HUNK_EXTRA_CONTEXT_LINES: usize = 5;
+const MAX_ENCLOSING_SCOPES: usize = 8;
+
+/// Formats file hunks with enclosing control-flow/function scope chains, expanded
+/// surrounding lines from `file.content`, explicit new-file line numbers (`L<n>`),
+/// and clean hunk-boundary truncation.
+fn format_ai_diff_context(file: &FileDiffContext) -> String {
+    if file.hunks.is_empty() || file.content.is_empty() {
+        return file
+            .raw_unified_diff
+            .chars()
+            .take(AI_DIFF_CHAR_BUDGET)
+            .collect();
+    }
+
+    let file_lines: Vec<&str> = file.content.lines().collect();
+    let total_lines = file_lines.len();
+    let is_indent_lang = matches!(file.language.as_deref(), Some("python" | "yaml"));
+    let mut out = String::new();
+    let mut last_emitted_line = 0usize;
+    let total_hunks = file.hunks.len();
+
+    for (idx, hunk) in file.hunks.iter().enumerate() {
+        let mut block = String::new();
+        let hunk_lines = glint_ide::diff_hunk::unified_diff_lines(&hunk.patch);
+        let first_new_line = hunk_lines
+            .iter()
+            .filter_map(|l| l.new_number)
+            .min()
+            .unwrap_or(hunk.new_start.max(1));
+        let last_new_line = hunk_lines
+            .iter()
+            .filter_map(|l| l.new_number)
+            .max()
+            .unwrap_or(first_new_line);
+
+        let extra_start = first_new_line
+            .saturating_sub(HUNK_EXTRA_CONTEXT_LINES)
+            .max(1)
+            .max(last_emitted_line + 1);
+        let extra_end = (last_new_line + HUNK_EXTRA_CONTEXT_LINES).min(total_lines);
+
+        if idx > 0 {
+            block.push('\n');
+        }
+        block.push_str(&format!("--- Hunk {}/{} ({}) ---\n", idx + 1, total_hunks, hunk.header));
+
+        let scope_anchor = extra_start.min(first_new_line);
+        let scopes = extract_enclosing_scopes(&file_lines, scope_anchor, is_indent_lang);
+        let visible_scopes: Vec<_> = scopes
+            .into_iter()
+            .filter(|(line_no, _)| *line_no < scope_anchor)
+            .collect();
+        if !visible_scopes.is_empty() {
+            block.push_str("// 外层作用域上下文:\n");
+            for (line_no, text) in visible_scopes {
+                block.push_str(&format!("// L{line_no}: {text}\n"));
+            }
+        }
+
+        // Expanded leading context lines before the git -U3 hunk.
+        for line_no in extra_start..first_new_line {
+            if let Some(text) = file_lines.get(line_no - 1) {
+                block.push_str(&format!("L{line_no}   {text}\n"));
+            }
+        }
+
+        for dl in &hunk_lines {
+            match dl.kind {
+                gpui_glint::components::DiffLineKind::Added => {
+                    if let Some(n) = dl.new_number {
+                        block.push_str(&format!("L{n} + {}\n", dl.text));
+                    } else {
+                        block.push_str(&format!("+ {}\n", dl.text));
+                    }
+                }
+                gpui_glint::components::DiffLineKind::Deleted => {
+                    block.push_str(&format!("---- - {}\n", dl.text));
+                }
+                gpui_glint::components::DiffLineKind::Context => {
+                    if let Some(n) = dl.new_number {
+                        block.push_str(&format!("L{n}   {}\n", dl.text));
+                    } else {
+                        block.push_str(&format!("  {}\n", dl.text));
+                    }
+                }
+            }
+        }
+
+        // Expanded trailing context lines after the git -U3 hunk (without overlapping next hunk).
+        let next_hunk_start = file
+            .hunks
+            .get(idx + 1)
+            .map(|h| h.new_start.max(1))
+            .unwrap_or(total_lines + 1);
+        let trail_end = extra_end.min(next_hunk_start.saturating_sub(1));
+        for line_no in (last_new_line + 1)..=trail_end {
+            if let Some(text) = file_lines.get(line_no - 1) {
+                block.push_str(&format!("L{line_no}   {text}\n"));
+            }
+        }
+
+        if !out.is_empty() && out.len() + block.len() > AI_DIFF_CHAR_BUDGET {
+            let omitted = total_hunks - idx;
+            out.push_str(&format!(
+                "\n... (其余 {omitted} 个变更块因长度限制已省略，请仅基于以上完整变更块审查)\n"
+            ));
+            break;
+        }
+        if out.is_empty() && block.len() > AI_DIFF_CHAR_BUDGET {
+            out.push_str(&block.chars().take(AI_DIFF_CHAR_BUDGET).collect::<String>());
+            out.push_str("\n... (单个变更块过长已截断)\n");
+            break;
+        }
+        out.push_str(&block);
+        last_emitted_line = trail_end.max(last_new_line);
+    }
+
+    out.trim_end().to_owned()
+}
+
+/// Walks upward from `target_line` (1-indexed) to collect enclosing scope header lines
+/// (functions, impl blocks, `if`/`match`/`for` guards) in outermost-to-innermost order.
+fn extract_enclosing_scopes(
+    file_lines: &[&str],
+    target_line: usize,
+    is_indent_lang: bool,
+) -> Vec<(usize, String)> {
+    if target_line <= 1 || file_lines.is_empty() {
+        return Vec::new();
+    }
+    let anchor_idx = (target_line - 1).min(file_lines.len() - 1);
+    let mut scopes = Vec::new();
+
+    if is_indent_lang {
+        let mut min_indent = leading_indent(file_lines[anchor_idx]);
+        for row in (0..anchor_idx).rev() {
+            let line = file_lines[row];
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = leading_indent(line);
+            if indent < min_indent {
+                min_indent = indent;
+                if trimmed.ends_with(':') {
+                    scopes.push((row + 1, truncate_scope_line(trimmed)));
+                }
+                if indent == 0 {
+                    break;
+                }
+            }
+        }
+    } else {
+        let mut brace_balance: i32 = 0;
+        for row in (0..anchor_idx).rev() {
+            let (opens, closes) = count_code_braces(file_lines[row]);
+            brace_balance += closes;
+            brace_balance -= opens;
+            if brace_balance < 0 {
+                let (header_row, header_text) = resolve_scope_header(file_lines, row);
+                if scopes.last().is_none_or(|(prev, _)| *prev != header_row + 1) {
+                    scopes.push((header_row + 1, truncate_scope_line(&header_text)));
+                }
+                brace_balance = 0;
+                if leading_indent(file_lines[header_row]) == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    scopes.reverse();
+    if scopes.len() > MAX_ENCLOSING_SCOPES {
+        scopes.drain(0..(scopes.len() - MAX_ENCLOSING_SCOPES));
+    }
+    scopes
+}
+
+fn leading_indent(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ' || b == b'\t').count()
+}
+
+fn count_code_braces(line: &str) -> (i32, i32) {
+    let mut opens = 0i32;
+    let mut closes = 0i32;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            opens += 1;
+        } else if b == b'}' {
+            closes += 1;
+        }
+        i += 1;
+    }
+    (opens, closes)
+}
+
+fn resolve_scope_header(file_lines: &[&str], brace_row: usize) -> (usize, String) {
+    let trimmed = file_lines[brace_row].trim();
+    let looks_like_continuation = trimmed == "{"
+        || trimmed.starts_with(')')
+        || trimmed.starts_with("&&")
+        || trimmed.starts_with("||")
+        || trimmed.starts_with("where ");
+    if !looks_like_continuation {
+        return (brace_row, trimmed.to_owned());
+    }
+    let start = brace_row.saturating_sub(5);
+    for row in (start..brace_row).rev() {
+        let cand = file_lines[row].trim();
+        if cand.is_empty() || cand.starts_with("//") {
+            continue;
+        }
+        if is_scope_header_start(cand) {
+            return (row, format!("{cand} ... {{"));
+        }
+    }
+    (brace_row, trimmed.to_owned())
+}
+
+fn is_scope_header_start(trimmed: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "pub ", "fn ", "async ", "impl", "if ", "else", "for ", "while ", "loop", "match ",
+        "func ", "class ", "struct ", "enum ", "trait ", "mod ", "switch ", "try", "catch",
+        "function ", "export ",
+    ];
+    PREFIXES.iter().any(|p| trimmed.starts_with(p))
+}
+
+fn truncate_scope_line(text: &str) -> String {
+    const MAX_LEN: usize = 120;
+    let count = text.chars().count();
+    if count <= MAX_LEN {
+        text.to_owned()
+    } else {
+        let mut s: String = text.chars().take(MAX_LEN - 1).collect();
+        s.push('…');
+        s
+    }
 }
 
 #[derive(Deserialize)]
@@ -377,6 +645,50 @@ pub fn finding_fingerprint(rule_id: &str, file_path: &str, line_text: &str) -> S
     )
 }
 
+/// Computes a deterministic SHA-256 cache key for an AI file-level review job.
+///
+/// Any change to the file's diff hunks, active AI rules/prompts, repo guidelines,
+/// filter mode, model override, or thinking level invalidates the cache key.
+pub fn ai_hunk_cache_key(
+    repo_key: &str,
+    file: &FileDiffContext,
+    filter_mode: DiffFilterMode,
+    system_prompt: &str,
+    user_prompt: &str,
+    model_override: Option<&str>,
+    thinking: Option<&str>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"glint-review-ai-hunk-cache-v1\0");
+    hasher.update(repo_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(file.rel_path.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(file.raw_unified_diff.as_bytes());
+    hasher.update(b"\0");
+    let mode_tag = match filter_mode {
+        DiffFilterMode::Added => "added",
+        DiffFilterMode::ModifiedFile => "modified_file",
+        DiffFilterMode::Full => "full",
+    };
+    hasher.update(mode_tag.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(model_override.unwrap_or("default").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(thinking.unwrap_or("default").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(system_prompt.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(user_prompt.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +731,43 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 2);
         assert_eq!(findings[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn ai_prompt_includes_enclosing_guard_scope_and_line_numbers() {
+        let mut lines = vec![
+            "fn run_scan(include_ai: bool) {",
+            "    if include_ai && !rules.is_empty() {",
+        ];
+        for _ in 0..16 {
+            lines.push("        do_work();");
+        }
+        lines.push("        query_cache();");
+        lines.push("        finish();");
+        lines.push("    }");
+        lines.push("}");
+        let content = format!("{}\n", lines.join("\n"));
+        let diff = concat!(
+            "--- a/src/scan.rs\n",
+            "+++ b/src/scan.rs\n",
+            "@@ -17,3 +17,4 @@\n",
+            "         do_work();\n",
+            "         do_work();\n",
+            "+        query_cache();\n",
+            "         finish();\n",
+        );
+        let file = FileDiffContext::from_raw_diff(
+            Path::new("/repo"),
+            "src/scan.rs".into(),
+            diff.into(),
+            content,
+        );
+        let rules = builtin_rules();
+        let (_, _, ai_rules) = dispatch_rules_for_file(&file, &rules);
+        let (sys, usr) = build_ai_review_prompt(&file, &ai_rules, None);
+        assert!(sys.contains("外层作用域上下文"));
+        assert!(usr.contains("// L1: fn run_scan(include_ai: bool) {"));
+        assert!(usr.contains("// L2: if include_ai && !rules.is_empty() {"));
+        assert!(usr.contains("L19 +         query_cache();"));
     }
 }

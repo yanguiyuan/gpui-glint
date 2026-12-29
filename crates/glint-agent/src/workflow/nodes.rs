@@ -426,6 +426,18 @@ impl WorkflowNode for CodeReviewNode {
                             ai_model_used = Some(cfg.model.clone());
                             let per_file_timeout =
                                 Duration::from_secs((timeout_seconds / 2).clamp(30, 120));
+                            let model_cache_key = format!("{}::{}", cfg.id, cfg.model);
+                            let thinking_cache_key = match thinking_mode {
+                                provider::Thinking::Off => "off",
+                                provider::Thinking::Low => "low",
+                                provider::Thinking::Medium => "medium",
+                                provider::Thinking::High => "high",
+                                provider::Thinking::Max => "max",
+                                provider::Thinking::Default => "default",
+                            };
+                            let storage = glint_review::storage::ReviewStorage::open(&db_path).ok();
+
+                            let mut uncached = Vec::new();
                             for (file, file_rules) in ai_jobs {
                                 let rule_refs: Vec<&glint_review::ReviewRule> =
                                     file_rules.iter().collect();
@@ -435,48 +447,112 @@ impl WorkflowNode for CodeReviewNode {
                                         &rule_refs,
                                         extra_guidelines.as_deref(),
                                     );
-                                let messages = vec![
-                                    json!({"role": "system", "content": sys_prompt}),
-                                    json!({"role": "user", "content": user_prompt}),
-                                ];
-                                match provider::Request::start_with_tools(
-                                    cfg.clone(),
-                                    key.clone(),
-                                    messages,
-                                    thinking_mode,
-                                    None,
-                                    crate::model::ToolBudgetSettings::default(),
-                                ) {
-                                    Ok(req) => {
-                                        match tokio::time::timeout(per_file_timeout, req.response())
+                                let cache_key = glint_review::engine::ai_hunk_cache_key(
+                                    &repo_key,
+                                    &file,
+                                    filter_mode,
+                                    &sys_prompt,
+                                    &user_prompt,
+                                    Some(&model_cache_key),
+                                    Some(thinking_cache_key),
+                                );
+                                if let Some((cached_model, cached_items)) = storage
+                                    .as_ref()
+                                    .and_then(|db| db.get_ai_hunk_cache(&cache_key))
+                                {
+                                    ai_model_used = Some(cached_model);
+                                    findings.extend(cached_items);
+                                } else {
+                                    uncached.push((
+                                        file,
+                                        file_rules,
+                                        sys_prompt,
+                                        user_prompt,
+                                        cache_key,
+                                    ));
+                                }
+                            }
+                            drop(storage);
+
+                            if !uncached.is_empty() {
+                                let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                                let mut set = tokio::task::JoinSet::new();
+                                for (file, file_rules, sys_prompt, user_prompt, cache_key) in
+                                    uncached
+                                {
+                                    let sem = sem.clone();
+                                    let cfg = cfg.clone();
+                                    let key = key.clone();
+                                    let stage_name = ctx.stage.name.clone();
+                                    set.spawn(async move {
+                                        let _permit = sem
+                                            .acquire_owned()
                                             .await
-                                        {
-                                            Ok(Ok(comp)) => {
-                                                findings.extend(
-                                                    glint_review::engine::parse_and_verify_ai_findings(
-                                                        &comp.text,
-                                                        &file,
-                                                        &rule_refs,
-                                                        filter_mode,
-                                                    ),
+                                            .map_err(|_| "并行调度信号量已关闭".to_owned())?;
+                                        let messages = vec![
+                                            json!({"role": "system", "content": sys_prompt}),
+                                            json!({"role": "user", "content": user_prompt}),
+                                        ];
+                                        let req = provider::Request::start_with_tools(
+                                            cfg.clone(),
+                                            key,
+                                            messages,
+                                            thinking_mode,
+                                            None,
+                                            crate::model::ToolBudgetSettings::default(),
+                                        )?;
+                                        let comp =
+                                            tokio::time::timeout(per_file_timeout, req.response())
+                                                .await
+                                                .map_err(|_| {
+                                                    format!(
+                                                        "AI 审查阶段 `{stage_name}` 文件 `{}` 超时",
+                                                        file.rel_path
+                                                    )
+                                                })??;
+                                        let rule_refs: Vec<&glint_review::ReviewRule> =
+                                            file_rules.iter().collect();
+                                        let verified =
+                                            glint_review::engine::parse_and_verify_ai_findings(
+                                                &comp.text,
+                                                &file,
+                                                &rule_refs,
+                                                filter_mode,
+                                            );
+                                        Ok::<_, String>((
+                                            file.rel_path,
+                                            cache_key,
+                                            cfg.model,
+                                            verified,
+                                        ))
+                                    });
+                                }
+
+                                let cache_db = glint_review::storage::ReviewStorage::open(&db_path).ok();
+                                while let Some(joined) = set.join_next().await {
+                                    match joined {
+                                        Ok(Ok((rel_path, cache_key, model_used, verified))) => {
+                                            if let Some(db) = cache_db.as_ref() {
+                                                let _ = db.put_ai_hunk_cache(
+                                                    &cache_key,
+                                                    &repo_key,
+                                                    &rel_path,
+                                                    &model_used,
+                                                    &verified,
                                                 );
                                             }
-                                            Ok(Err(err)) => {
-                                                ai_error = Some(err);
-                                                break;
-                                            }
-                                            Err(_) => {
-                                                ai_error = Some(format!(
-                                                    "AI 审查阶段 `{}` 文件 `{}` 超时",
-                                                    ctx.stage.name, file.rel_path
-                                                ));
-                                                break;
-                                            }
+                                            findings.extend(verified);
                                         }
-                                    }
-                                    Err(err) => {
-                                        ai_error = Some(err);
-                                        break;
+                                        Ok(Err(err)) => {
+                                            ai_error = Some(err);
+                                            set.abort_all();
+                                            break;
+                                        }
+                                        Err(err) => {
+                                            ai_error = Some(format!("AI 并行审查任务异常：{err}"));
+                                            set.abort_all();
+                                            break;
+                                        }
                                     }
                                 }
                             }

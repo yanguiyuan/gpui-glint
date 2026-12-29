@@ -484,8 +484,15 @@ impl ReviewBottomPanel {
                 format!("Pattern & AST 静态扫描中（{} 个文件）…", progress.scanned_files)
             }
             ReviewStage::AiSemantic => {
-                let current_idx = (progress.ai_completed + 1).min(progress.ai_total.max(1));
-                format!("AI 语义审查中（{}/{}）…", current_idx, progress.ai_total)
+                if progress.ai_in_flight > 1 {
+                    format!(
+                        "AI 并行审查中（{}/{} · {} 路并发）…",
+                        progress.ai_completed, progress.ai_total, progress.ai_in_flight
+                    )
+                } else {
+                    let current_idx = (progress.ai_completed + 1).min(progress.ai_total.max(1));
+                    format!("AI 语义审查中（{}/{}）…", current_idx, progress.ai_total)
+                }
             }
             ReviewStage::SavingReport => "正在汇总审查结果并写入本地记录…".to_owned(),
         };
@@ -569,12 +576,26 @@ impl ReviewBottomPanel {
         let s3_detail = if !progress.include_ai {
             "已关闭".to_owned()
         } else if cur > 2 {
-            format!("{} 处发现", progress.ai_findings)
+            if progress.ai_cached > 0 {
+                format!("{} 处发现 · 缓存 {}", progress.ai_findings, progress.ai_cached)
+            } else {
+                format!("{} 处发现", progress.ai_findings)
+            }
         } else if cur == 2 {
-            format!(
-                "{}/{} · {} 处发现",
-                progress.ai_completed, progress.ai_total, progress.ai_findings
-            )
+            if progress.ai_cached > 0 {
+                format!(
+                    "{}/{} · 缓存 {} · {} 处发现",
+                    progress.ai_completed,
+                    progress.ai_total,
+                    progress.ai_cached,
+                    progress.ai_findings
+                )
+            } else {
+                format!(
+                    "{}/{} · {} 处发现",
+                    progress.ai_completed, progress.ai_total, progress.ai_findings
+                )
+            }
         } else {
             "等待中".to_owned()
         };
