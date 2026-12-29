@@ -175,9 +175,9 @@ pub(crate) struct RequestConfigView {
     pub(super) table_subscriptions: Vec<Subscription>,
     pub(super) oauth: Entity<oauth_ui::OAuthView>,
     pub(super) ws: Entity<websocket_ui::WebSocketView>,
+    pub(super) before_actions: Entity<plugin_ui::BeforeActionsView>,
     pub(super) host: RequestConfigHostContext,
     pub(super) pair_ctx: PairTableContext,
-    pub(super) before_actions_view: Option<gpui::AnyElement>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,6 +188,7 @@ impl RequestConfigView {
         initial_body: String,
         oauth: Entity<oauth_ui::OAuthView>,
         ws: Entity<websocket_ui::WebSocketView>,
+        before_actions: Entity<plugin_ui::BeforeActionsView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let body = cx.new(|cx| CodeCard::new(cx, "json", initial_body));
@@ -314,19 +315,15 @@ impl RequestConfigView {
             table_subscriptions: vec![],
             oauth,
             ws,
+            before_actions,
             host: RequestConfigHostContext::default(),
             pair_ctx: PairTableContext::default(),
-            before_actions_view: None,
             _subscriptions: subscriptions,
         }
     }
 
     pub(crate) fn sync_host_context(&mut self, host: RequestConfigHostContext) {
         self.host = host;
-    }
-
-    pub(crate) fn set_before_actions_view(&mut self, view: Option<gpui::AnyElement>) {
-        self.before_actions_view = view;
     }
 
     pub(crate) fn set_config(&mut self, tab: usize, cx: &mut Context<Self>) {

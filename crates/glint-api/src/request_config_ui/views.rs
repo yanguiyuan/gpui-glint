@@ -512,10 +512,20 @@ impl Render for RequestConfigView {
                 .flex_col()
                 .child(self.oauth.clone())
                 .into_any_element(),
-            5 => self
-                .before_actions_view
-                .take()
-                .unwrap_or_else(|| div().into_any_element()),
+            5 => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_size(px(12.)).child("规则触发器"))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child("条件与动作独立配置，按行顺序执行。变量缺失、为空或过期时触发；动作失败停止发送。目标支持普通 HTTP 请求。"),
+                )
+                .child(self.triggers_table.clone())
+                .child(self.before_actions.clone())
+                .into_any_element(),
             6 => self.render_post_action_configuration(cx).into_any_element(),
             3 => self.render_body_configuration(cx).into_any_element(),
             _ => div()

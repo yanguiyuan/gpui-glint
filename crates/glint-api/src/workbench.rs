@@ -87,6 +87,7 @@ pub struct Workbench {
     pub(super) endpoint: Entity<SelectField>,
     pub(super) environment: Entity<Select>,
     pub(super) saved_environment: usize,
+    pub(super) before_actions: Entity<plugin_ui::BeforeActionsView>,
     pub(super) request_config: Entity<request_config_ui::RequestConfigView>,
     pub(super) response_view: Entity<response_ui::ResponsePanel>,
     pub(super) commands: Entity<CommandPalette>,
@@ -470,11 +471,20 @@ impl Workbench {
                 this.handle_ws_event(event, cx);
             },
         ));
+        let before_actions = cx.new(plugin_ui::BeforeActionsView::new);
+        subscriptions.push(cx.observe(&before_actions, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(
+            &before_actions,
+            |this: &mut Self, _, event: &plugin_ui::BeforeActionsEvent, cx| {
+                this.handle_before_actions_event(event, cx);
+            },
+        ));
         let request_config = cx.new(|cx| {
             request_config_ui::RequestConfigView::new(
                 initial.body.clone(),
                 oauth.clone(),
                 ws.clone(),
+                before_actions.clone(),
                 cx,
             )
         });
@@ -607,6 +617,7 @@ impl Workbench {
             endpoint,
             environment,
             saved_environment: selected_environment,
+            before_actions,
             request_config,
             response_view,
             commands,

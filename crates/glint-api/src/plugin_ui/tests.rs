@@ -20,7 +20,7 @@ fn environment_settings_start_collapsed_and_persist_with_the_request(
         host
     });
     let (panel, field) = host.read_with(window, |host, cx| {
-        let settings = host.plugins.environment_settings.borrow();
+        let settings = &host.before_actions.read(cx).environment_settings;
         let settings = settings.values().next().unwrap();
         assert!(!settings.panel.read(cx).is_expanded());
         (

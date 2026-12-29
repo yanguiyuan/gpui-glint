@@ -4,21 +4,16 @@ use gpui_glint::components::{
 };
 
 pub(super) struct State {
-    pub(super) environment_settings: EnvironmentSettingsCache,
     pub(super) setting_entries: PluginSettingCache,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            environment_settings: Default::default(),
             setting_entries: Default::default(),
         }
     }
 }
-
-pub(super) type EnvironmentSettingsCache =
-    std::cell::RefCell<HashMap<(String, String, String), EnvironmentSettings>>;
 
 pub(super) struct PluginSettingEntry {
     pub(super) entry: Entity<TextEntry>,
@@ -206,7 +201,7 @@ pub(super) fn action_badge(label: &'static str, enabled: bool, theme: ThemePrese
 #[derive(Clone)]
 pub(super) struct ActionDrag {
     pub(super) owner: gpui::EntityId,
-    pub(super) request: usize,
+    pub(super) request_id: String,
     pub(super) id: String,
     pub(super) action_id: String,
     pub(super) title: String,
@@ -224,9 +219,11 @@ impl gpui::Render for ActionDrag {
     }
 }
 
+mod before_actions;
 mod detail_extensions;
-mod request_config;
+mod host;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use before_actions::{BeforeActionsEvent, BeforeActionsHostContext, BeforeActionsView};
 pub(crate) use detail_extensions::build_api_plugin_extensions;

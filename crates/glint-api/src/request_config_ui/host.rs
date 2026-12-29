@@ -166,12 +166,14 @@ impl Workbench {
         if config == 1 {
             let ctx = self.oauth_host_context(cx);
             self.oauth.update(cx, |view, _| view.sync_host_context(ctx));
+        } else if config == 5 {
+            let ctx = self.before_actions_host_context(cx);
+            self.before_actions
+                .update(cx, |view, _| view.sync_host_context(ctx));
         }
-        let before_actions = (config == 5).then(|| self.plugin_configuration(cx).into_any_element());
         let host_context = self.request_config_host_context(cx);
         self.request_config.update(cx, |cfg, _| {
             cfg.sync_host_context(host_context);
-            cfg.set_before_actions_view(before_actions);
         });
         div()
             .id("configuration")

@@ -392,3 +392,162 @@ pub(crate) fn build_api_plugin_extensions(
         host_app_version: updater::VERSION.into(),
     }
 }
+
+impl Workbench {
+    /// Generic installation-level setting editor (used by presigned upload & `plugin.setting`).
+    pub(super) fn custom_setting_entry(
+        &self,
+        key: &str,
+        default: &str,
+        placeholder: &str,
+        label: String,
+        validate: impl Fn(&str) -> Result<(), String> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextEntry> {
+        let mut cache = self.plugins.setting_entries.borrow_mut();
+        if let Some(cached) = cache.get(key) {
+            return cached.entry.clone();
+        }
+        let current = self
+            .plugin_host
+            .read(cx)
+            .settings()
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_owned());
+        let entry = Self::entry(&current, placeholder, cx);
+        let key = key.to_owned();
+        let watched = key.clone();
+        let fallback = default.to_owned();
+        let subscriptions = vec![cx.observe(&entry, move |this, entry, cx| {
+            let typed = entry.read(cx).value().trim().to_owned();
+            let value = if typed.is_empty() || typed == fallback {
+                String::new()
+            } else {
+                typed
+            };
+            let previous = this
+                .plugin_host
+                .read(cx)
+                .settings()
+                .get(&watched)
+                .cloned()
+                .unwrap_or_default();
+            if previous == value {
+                return;
+            }
+            match this
+                .plugin_host
+                .update(cx, |host, cx| host.set_plugin_setting(&watched, &value, cx))
+            {
+                Err(error) => this.notice = error,
+                Ok(()) => {
+                    if let Err(error) = validate(&value) {
+                        this.notice = format!("{label}不可用：{error}");
+                    }
+                }
+            }
+            cx.notify();
+        })];
+        let entry_clone = entry.clone();
+        cache.insert(
+            key,
+            PluginSettingEntry {
+                entry,
+                _subscriptions: subscriptions,
+            },
+        );
+        entry_clone
+    }
+
+    /// One editor per installation-level setting. The entity outlives re-renders, so typing keeps
+    /// focus and every keystroke is persisted after validation.
+    pub(super) fn header_setting_entry(
+        &self,
+        key: &str,
+        default: &str,
+        kind: HeaderSettingKind,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextEntry> {
+        let mut cache = self.plugins.setting_entries.borrow_mut();
+        if let Some(cached) = cache.get(key) {
+            return cached.entry.clone();
+        }
+        let current = self
+            .plugin_host
+            .read(cx)
+            .settings()
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_owned());
+        let entry = Self::entry(&current, default, cx);
+        let key = key.to_owned();
+        // The observer owns its own copy so the cache key stays usable below.
+        let watched = key.clone();
+        let fallback = default.to_owned();
+        let subscriptions = vec![cx.observe(&entry, move |this, entry, cx| {
+            let typed = entry.read(cx).value().trim().to_owned();
+            // Storing the default as an empty value keeps the plugin's own setting authoritative.
+            let value = if typed.is_empty() || typed == fallback {
+                String::new()
+            } else if kind == HeaderSettingKind::Headers {
+                // Store the canonical lowercase list; unusable text is kept so the card can say why.
+                match plugins::HeaderNames::parse_setting(&typed) {
+                    Ok(names) => names.setting_text(),
+                    Err(_) => typed,
+                }
+            } else {
+                typed
+            };
+            let previous = this
+                .plugin_host
+                .read(cx)
+                .settings()
+                .get(&watched)
+                .cloned()
+                .unwrap_or_default();
+            if previous == value {
+                return;
+            }
+            match this
+                .plugin_host
+                .update(cx, |host, cx| host.set_plugin_setting(&watched, &value, cx))
+            {
+                Err(error) => this.notice = error,
+                // An unusable setting hides the menu row, so report why while it is typed.
+                Ok(()) => {
+                    if let Err(error) = kind.validate(&value) {
+                        this.notice = format!("{}不可用：{error}", kind.label());
+                    }
+                }
+            }
+            cx.notify();
+        })];
+        let entry_clone = entry.clone();
+        cache.insert(
+            key,
+            PluginSettingEntry {
+                entry: entry_clone,
+                _subscriptions: subscriptions,
+            },
+        );
+        entry
+    }
+
+    /// Whether a field overrides the plugin default, and why the typed value is unusable.
+    pub(super) fn setting_state(
+        entry: &Entity<TextEntry>,
+        default: &str,
+        kind: HeaderSettingKind,
+        cx: &Context<Self>,
+    ) -> (bool, Option<String>) {
+        let typed = entry.read(cx).value().trim().to_owned();
+        let customized = !typed.is_empty() && typed != default;
+        let error = if customized {
+            kind.validate(&typed).err()
+        } else {
+            None
+        };
+        (customized, error)
+    }
+}
