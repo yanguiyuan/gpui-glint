@@ -241,6 +241,7 @@ impl Workbench {
             }
             Route::Settings => {
                 let settings = self.ensure_settings(cx);
+                self.sync_review_model_options(cx);
                 settings.update(cx, |settings, cx| settings.activate(window, cx));
             }
         }

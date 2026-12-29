@@ -490,8 +490,11 @@ impl Workbench {
         let vault = self.vault.clone();
         let weak_wb = cx.entity().downgrade();
         let on_before_open_review: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
-            let _ = weak_wb.update(cx, |this, cx| {
-                this.sync_review_model_options(cx);
+            let weak_wb = weak_wb.clone();
+            cx.defer(move |cx| {
+                let _ = weak_wb.update(cx, |this, cx| {
+                    this.sync_review_model_options(cx);
+                });
             });
         });
         let settings = cx.new(|cx| {

@@ -317,7 +317,7 @@ impl SettingsWorkspace {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .when(!islands, |el| el.bg(rgb(p.surface)))
+            .when(!islands, |el| el.bg(rgb(p.panel)))
             .child(
                 div()
                     .px_5()
@@ -389,11 +389,20 @@ impl Render for SettingsWorkspace {
 
         if self.pending_select_notify {
             self.pending_select_notify = false;
-            if let Some(owner_idx) = self.active_owner_idx
-                && let Some(owner) = self.registry.contributors().get(owner_idx)
-            {
-                owner.on_select(self.selected_id.as_ref(), window, cx);
-            }
+            let weak = cx.entity().downgrade();
+            let target_id = self.selected_id.clone();
+            let target_owner = self.active_owner_idx;
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.selected_id == target_id
+                        && this.active_owner_idx == target_owner
+                        && let Some(owner_idx) = target_owner
+                        && let Some(owner) = this.registry.contributors().get(owner_idx)
+                    {
+                        owner.on_select(target_id.as_ref(), window, cx);
+                    }
+                });
+            });
         }
 
         let active_title = active_entry
@@ -509,6 +518,8 @@ impl Render for SettingsWorkspace {
         div()
             .relative()
             .size_full()
+            .text_size(px(12.))
+            .text_color(rgb(p.text))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some((start_x, start_w)) = this.sidebar_resize {
                     let delta = f32::from(event.position.x - start_x);
@@ -670,6 +681,88 @@ mod tests {
             assert_eq!(w.selected_id(), "mock.dyn2");
         });
         assert!(window.debug_bounds("mock-page-mock.dyn2").is_some());
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    struct HostHarness {
+        settings: Entity<SettingsWorkspace>,
+        sync_count: usize,
+    }
+
+    impl Render for HostHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) -> impl IntoElement {
+            self.settings.clone()
+        }
+    }
+
+    #[gpui::test]
+    fn reentrant_host_activate_on_review_section_does_not_panic(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!("glint-wb-settings-reentrant-{nanos}"));
+        std::fs::create_dir_all(&temp_root).unwrap();
+        let store = glint_review::rule_store::RuleStore::new(temp_root.clone());
+
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let weak_host: gpui::WeakEntity<HostHarness> = cx.entity().downgrade();
+            let review_view = cx.new(|cx| glint_review::ReviewSettingsView::new(store, cx));
+            let on_before_open: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                let weak_host = weak_host.clone();
+                cx.defer(move |cx| {
+                    let _ = weak_host.update(cx, |this, cx| {
+                        this.sync_count += 1;
+                        cx.notify();
+                    });
+                });
+            });
+            let settings = cx.new(|cx| {
+                let mut ws = SettingsWorkspace::new(None, cx);
+                ws.register(
+                    Box::new(glint_review::ReviewSettingsContributor::new(
+                        review_view,
+                        Some(on_before_open),
+                    )),
+                    cx,
+                );
+                ws
+            });
+            HostHarness {
+                settings,
+                sync_count: 0,
+            }
+        });
+        window.simulate_resize(gpui::size(px(1280.), px(900.)));
+        window.run_until_parked();
+
+        // Activate Settings while the host harness itself is mutably leased.
+        host.update_in(window, |this, window, cx| {
+            this.settings.update(cx, |ws, cx| {
+                ws.select_section(glint_review::REVIEW_SETTINGS_ITEM_ID, None, cx);
+            });
+            this.settings.update(cx, |ws, cx| {
+                ws.activate(window, cx);
+            });
+        });
+        window.run_until_parked();
+
+        host.read_with(window, |this, cx| {
+            assert_eq!(
+                this.settings.read(cx).selected_id(),
+                glint_review::REVIEW_SETTINGS_ITEM_ID
+            );
+            assert!(
+                this.sync_count >= 1,
+                "expected deferred host sync callback to run"
+            );
+        });
         let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
