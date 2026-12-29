@@ -677,3 +677,56 @@
         );
         let _ = graph;
     }
+
+    #[gpui::test]
+    fn narrow_vertical_filter_tabs_stay_inside_sidebar_bounds(cx: &mut gpui::TestAppContext) {
+        let (graph, window) = cx.add_window_view(|_, cx| {
+            let mut graph = GitGraph::new(cx);
+            graph.set_data(
+                GitGraphData {
+                    current_branch: "feature".into(),
+                    branches: vec!["master".into(), "feature".into()],
+                    compare_branch: "master".into(),
+                    comparison: Some(GitComparison {
+                        current_count: 1,
+                        target_count: 1,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            graph
+        });
+        window.simulate_resize(gpui::size(px(240.), px(600.)));
+        window.run_until_parked();
+
+        let container = window
+            .debug_bounds("git-graph")
+            .expect("git-graph container should render");
+        let selectors = [
+            "git-tab-history",
+            "git-tab-comparison",
+            "git-tab-branch-files",
+            "git-tab-files",
+        ];
+        let mut prev_right: Option<gpui::Pixels> = None;
+        for selector in selectors {
+            let bounds = window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} should render"));
+            assert!(
+                bounds.left() >= container.left() && bounds.right() <= container.right(),
+                "{selector} bounds {bounds:?} overflow container {container:?}"
+            );
+            if let Some(prev) = prev_right {
+                assert!(
+                    prev <= bounds.left(),
+                    "{selector} overlaps previous tab: prev_right={prev:?}, left={:?}",
+                    bounds.left()
+                );
+            }
+            prev_right = Some(bounds.right());
+        }
+        let _ = graph;
+    }

@@ -210,7 +210,7 @@ impl GitGraph {
                                 cx.notify();
                             });
                         })
-                        .render(),
+                        .render_with_tooltips(cx),
                     ),
                 )
             })
@@ -526,28 +526,40 @@ impl GitGraph {
             .when(self.data.file_filter.is_none(), |bar| {
                 bar.child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child("对比")
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.text_muted))
+                                .child("对比"),
+                        )
                         .child(self.compare.clone()),
                 )
                 .child(
                     SegmentedControl::new([
-                        SegmentOption::new("提交历史").debug_selector("git-tab-history"),
-                        SegmentOption::new("分支差异")
+                        SegmentOption::new("历史")
+                            .tooltip("提交历史")
+                            .debug_selector("git-tab-history"),
+                        SegmentOption::new("差异")
+                            .tooltip("当前分支与对比分支的独有提交")
                             .debug_selector("git-tab-comparison")
                             .disabled(!self.comparison_available()),
-                        SegmentOption::new("分支改动")
+                        SegmentOption::new("改动")
                             .tooltip("仅显示当前分支自分叉点以来的文件改动，不包含对比分支的新增提交")
                             .debug_selector("git-tab-branch-files")
                             .disabled(!self.comparison_available()),
-                        SegmentOption::new("文件差异")
+                        SegmentOption::new("文件")
                             .tooltip("对比分支最新提交与当前工作区的全量文件差异")
                             .debug_selector("git-tab-files")
                             .disabled(!self.comparison_available()),
                     ])
                     .id("git-graph-tabs")
+                    .compact()
+                    .full_width()
                     .theme(theme)
                     .selected(tab as usize)
                     .on_change(move |index, _, cx| {
@@ -569,7 +581,8 @@ impl GitGraph {
                             this.scroll = ScrollHandle::new();
                             cx.notify();
                         });
-                    }),
+                    })
+                    .render_with_tooltips(cx),
                 )
             })
             .when(history, |row| {

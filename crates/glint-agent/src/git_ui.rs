@@ -289,12 +289,20 @@ impl AgentWorkspace {
         let row_debug_branch = branch.clone();
         let more_debug_branch = branch.clone();
         let toggle_debug_branch = branch.clone();
-        let trigger = IconButton::new(Icon::More, "分支操作")
+        let trigger = div()
             .id(SharedString::from(format!("branch-more-btn:{branch}")))
-            .plain()
-            .theme(self.theme(cx))
-            .render()
             .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(if self.theme(cx).is_liquid_glass() {
+                999.
+            } else {
+                7.
+            }))
+            .text_color(rgb(p.text_muted))
+            .cursor_pointer()
+            .active(|s| s.opacity(0.82))
             .debug_selector(move || format!("branch-more:{more_debug_branch}"))
             .when(actions_open, |button| button.bg(rgb(p.border)))
             .when(!actions_open, |button| {
@@ -304,7 +312,8 @@ impl AgentWorkspace {
                         s.opacity(0.9).text_color(rgb(t.text_on_accent))
                     })
                     .hover(|s| s.opacity(1.).bg(gpui::rgba(0xffffff2e)))
-            });
+            })
+            .child(Icon::More.render(16.));
         let menu = MenuItem::new(
             SharedString::from(format!("toggle-pin-branch:{pin_branch}")),
             if pinned { "取消置顶" } else { "置顶分支" },
@@ -1999,6 +2008,10 @@ mod tests {
         assert!(pinned_after.origin.y < worktree_after.origin.y);
         assert!(worktree_after.origin.y < alpha_after.origin.y);
 
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        window.run_until_parked();
         let reloaded = History::load(&sessions_path).unwrap();
         assert_eq!(
             reloaded.pinned_git_branches.get(&common_dir),

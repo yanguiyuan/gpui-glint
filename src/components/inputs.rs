@@ -579,7 +579,7 @@ impl SegmentedControl {
 
         let mut inner = div().relative().flex().items_center().gap(px(2.));
         if self.full_width {
-            inner = inner.w_full();
+            inner = inner.w_full().min_w_0();
         }
 
         if let Some(tr) = active_transition {
@@ -631,12 +631,16 @@ impl SegmentedControl {
                     format!("glass-segment-{index}").into(),
                 ))
                 .h(px(24.))
-                .px(px(if self.compact { 8. } else { 11. }))
+                .px(px(if self.compact {
+                    if self.full_width { 4. } else { 8. }
+                } else {
+                    11.
+                }))
                 .flex()
                 .items_center()
                 .gap_1()
                 .rounded(px(if liquid { 999. } else { 6. }))
-                .text_size(px(12.5))
+                .text_size(px(if self.compact { 11.5 } else { 12.5 }))
                 .text_color(rgb(color));
             if selected && !disabled && !has_thumb {
                 button = button.bg(thumb_bg).shadow_sm();
@@ -652,7 +656,11 @@ impl SegmentedControl {
                 button = button.child(icon.render(15.).flex_shrink_0());
             }
             if !option.label.is_empty() {
-                button = button.child(option.label);
+                if self.full_width {
+                    button = button.child(div().min_w_0().truncate().child(option.label));
+                } else {
+                    button = button.child(option.label);
+                }
             }
             if let Some(dot_color) = option.status_dot {
                 button = button.relative().child(
@@ -667,9 +675,9 @@ impl SegmentedControl {
             }
             if self.full_width {
                 button = if has_tooltip {
-                    button.w_full().justify_center()
+                    button.w_full().overflow_hidden().justify_center()
                 } else {
-                    button.flex_1().min_w_0().justify_center()
+                    button.flex_1().min_w_0().overflow_hidden().justify_center()
                 };
             }
 
@@ -740,7 +748,7 @@ impl SegmentedControl {
             .bg(track_bg)
             .child(inner);
         if self.full_width {
-            track = track.w_full();
+            track = track.w_full().min_w_0();
         }
         track
     }
