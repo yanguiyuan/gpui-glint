@@ -264,16 +264,6 @@ impl AgentWorkspace {
         external_change
     }
 
-    pub(super) fn stage_checkbox(
-        &self,
-        sources: Vec<crate::workspace_diff::Source>,
-        checked: bool,
-        selector: String,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        self.stage_control(StageTarget::Files(sources), checked, selector, cx)
-    }
-
     pub(super) fn workspace_stage_busy(&self, cx: &App) -> bool {
         self.git_commit.read(cx).is_committing()
             || self.edits_ui.file_action_task.is_some()
@@ -319,14 +309,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let weak = cx.entity().downgrade();
-        let intents = self.edits_ui.staging.intents();
-        let display_checked = match &target {
-            StageTarget::Files(sources) if sources.len() == 1 => intents
-                .get(sources[0].path.to_string_lossy().as_ref())
-                .copied()
-                .unwrap_or(checked),
-            _ => checked,
-        };
+        let display_checked = checked;
         let busy = self.workspace_stage_busy(cx);
         let mut checkbox = gpui_glint::components::Checkbox::new("")
             .checked(display_checked)
@@ -336,7 +319,6 @@ impl AgentWorkspace {
                 cx.stop_propagation();
                 let _ = weak.update(cx, |this, cx| {
                     let sources = match &target {
-                        StageTarget::Files(sources) => sources.clone(),
                         StageTarget::Directory(path, layer) => this
                             .workspace_directory_sources(path, *layer)
                             .cloned()

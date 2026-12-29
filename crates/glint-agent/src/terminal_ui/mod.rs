@@ -185,6 +185,20 @@ pub(crate) struct SendToChat {
     pub content: String,
 }
 impl gpui::EventEmitter<SendToChat> for TerminalView {}
+
+#[derive(Clone, Default)]
+pub(crate) struct TerminalHostContext {
+    pub(crate) quick_commands_enabled: bool,
+    pub(crate) quick_commands: Vec<(String, String)>,
+    pub(crate) ai_provider: Option<provider::Config>,
+}
+
+pub(crate) struct EditQuickCommand {
+    pub root: PathBuf,
+    pub prefill: String,
+    pub window: gpui::AnyWindowHandle,
+}
+impl gpui::EventEmitter<EditQuickCommand> for TerminalView {}
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("ctrl-c", CopyOrInterrupt, Some("ProjectTerminal")),

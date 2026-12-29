@@ -182,7 +182,6 @@ pub(crate) enum GitRow {
 }
 
 pub(super) enum StageTarget {
-    Files(Vec<crate::workspace_diff::Source>),
     Group(bool),
     Directory(String, bool),
 }

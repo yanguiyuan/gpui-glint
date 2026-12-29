@@ -1,6 +1,21 @@
 use super::*;
 
 pub(crate) use glint_ide::conflict_view::ConflictView;
+pub(crate) enum FileDiffEvent {
+    SyncPrefetch,
+    OpenFileMenu {
+        path: PathBuf,
+        label: String,
+        position: gpui::Point<gpui::Pixels>,
+        window: gpui::AnyWindowHandle,
+    },
+    StageFile {
+        source: crate::workspace_diff::Source,
+        staged: bool,
+    },
+    UndoFile(PathBuf),
+}
+
 /// Each file owns its disclosure state. Closed files never construct a diff;
 /// opening another file leaves all existing disclosures and scroll positions intact.
 pub(crate) struct FileDiff {
@@ -15,7 +30,8 @@ pub(crate) struct FileDiff {
     pub(crate) load_error: Option<String>,
     pub(crate) fallback: Option<Entity<gpui_glint::components::FileFallback>>,
     pub(crate) prepared: Option<gpui_glint::components::PreparedDiff>,
-    pub(crate) workspace: Option<gpui::WeakEntity<AgentWorkspace>>,
+    pub(crate) stage_checked: bool,
+    pub(crate) stage_busy: bool,
     pub(crate) undo_visible: bool,
     pub(crate) undo_enabled: bool,
     pub(crate) file: Change,
@@ -26,6 +42,8 @@ pub(crate) struct FileDiff {
     pub(crate) card: Option<Entity<DiffCard>>,
     pub(crate) reveal_revision: u64,
 }
+
+impl gpui::EventEmitter<FileDiffEvent> for FileDiff {}
 
 impl FileDiff {
     fn theme(&self, cx: &App) -> ThemePreset {
@@ -45,7 +63,8 @@ impl FileDiff {
             load_error: None,
             fallback: None,
             prepared: None,
-            workspace: None,
+            stage_checked: false,
+            stage_busy: false,
             undo_visible: false,
             undo_enabled: false,
             file,
@@ -122,12 +141,10 @@ impl FileDiff {
             {
                 self.loaded = Some(change);
                 self.prepared = Some(prepared);
-                if let Some(workspace) = self.workspace.clone() {
-                    cx.defer(move |cx| {
-                        let _ =
-                            workspace.update(cx, |this, cx| this.sync_workspace_diff_prefetch(cx));
-                    });
-                }
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |_, cx| cx.emit(FileDiffEvent::SyncPrefetch));
+                });
                 return;
             }
             if let Some((active, waiter)) = &mut prefetch.active
@@ -214,7 +231,6 @@ impl Render for FileDiff {
         let selector = format!("edit-file:{}", self.file.label);
         let path = self.file.path.clone();
         let undo_selector = format!("undo-file:{}", path.display());
-        let workspace = self.workspace.clone();
         let card = if expanded && self.load_task.is_none() && self.load_error.is_none() {
             Some(
                 self.card
@@ -281,17 +297,12 @@ impl Render for FileDiff {
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                            if let Some(workspace) = &this.workspace {
-                                let _ = workspace.update(cx, |workspace, cx| {
-                                    workspace.open_diff_file_menu(
-                                        this.file.path.clone(),
-                                        this.file.label.clone(),
-                                        event.position,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
+                            cx.emit(FileDiffEvent::OpenFileMenu {
+                                path: this.file.path.clone(),
+                                label: this.file.label.clone(),
+                                position: event.position,
+                                window: window.window_handle(),
+                            });
                         }),
                     )
                     .debug_selector(move || selector.clone())
@@ -386,17 +397,33 @@ impl Render for FileDiff {
                         self.source.clone().filter(|source| source.layer.is_some()),
                         |header, source| {
                             let staged = source.layer.unwrap();
-                            let workspace = self.workspace.clone();
                             let selector =
                                 format!("stage-file:{}:{staged}", self.file.path.display());
-                            let checkbox = workspace.and_then(|workspace| {
-                                workspace
-                                    .update(cx, |workspace, cx| {
-                                        workspace.stage_checkbox(vec![source], staged, selector, cx)
-                                    })
-                                    .ok()
-                            });
-                            header.children(checkbox)
+                            let busy = self.stage_busy;
+                            let weak = cx.entity().downgrade();
+                            let mut checkbox = gpui_glint::components::Checkbox::new("")
+                                .checked(self.stage_checked)
+                                .theme(self.theme(cx));
+                            if !busy {
+                                checkbox = checkbox.on_change(move |next_staged, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = weak.update(cx, |_, cx| {
+                                        cx.emit(FileDiffEvent::StageFile {
+                                            source: source.clone(),
+                                            staged: next_staged,
+                                        });
+                                    });
+                                });
+                            }
+                            let control = div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector.clone())
+                                .flex_shrink_0()
+                                .p_1()
+                                .when(busy, |row| row.opacity(0.4))
+                                .child(checkbox.render())
+                                .on_click(|_, _, cx| cx.stop_propagation());
+                            header.child(control)
                         },
                     )
                     .when(self.undo_visible, |header| {
@@ -407,14 +434,10 @@ impl Render for FileDiff {
                                 .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(move || undo_selector)
-                                .on_click(move |_, _, cx| {
+                                .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
-                                    if let Some(workspace) = &workspace {
-                                        let _ = workspace.update(cx, |this, cx| {
-                                            this.undo_session_edits(Some(path.clone()), cx)
-                                        });
-                                    }
-                                }),
+                                    cx.emit(FileDiffEvent::UndoFile(path.clone()));
+                                })),
                         )
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -574,13 +597,22 @@ pub(crate) fn counts(added: usize, removed: usize, theme: ThemePreset) -> gpui::
         .child(div().text_color(rgb(tokens.danger)).child(format!("-{removed}")))
 }
 
+pub(crate) enum SummaryEvent {
+    ReviewTurnFiles {
+        files: Rc<Vec<Change>>,
+        path: Option<PathBuf>,
+    },
+}
+
 pub(crate) struct Summary {
     pub(crate) key: String,
     pub(crate) files: Rc<Vec<Change>>,
-    pub(crate) workspace: gpui::WeakEntity<AgentWorkspace>,
     pub(crate) expanded: bool,
     pub(crate) expand_generation: u64,
 }
+
+impl gpui::EventEmitter<SummaryEvent> for Summary {}
+
 impl Summary {
     fn theme(&self, cx: &App) -> ThemePreset {
         gpui_glint::theme::active_theme(cx)
@@ -590,8 +622,6 @@ impl Summary {
 impl Render for Summary {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = gpui_glint::theme::active_theme(cx).palette();
-        let weak = self.workspace.clone();
-        let files = self.files.clone();
         let total_add = self.files.iter().map(|file| file.added).sum();
         let total_remove = self.files.iter().map(|file| file.removed).sum();
         let mut panel = div()
@@ -656,12 +686,13 @@ impl Render for Summary {
                                 let key = self.key.clone();
                                 move || format!("review-turn-files-{key}")
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.review_turn_files(files.clone(), None, cx)
+                                cx.emit(SummaryEvent::ReviewTurnFiles {
+                                    files: this.files.clone(),
+                                    path: None,
                                 });
-                            }),
+                            })),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expanded = !this.expanded;
@@ -675,8 +706,6 @@ impl Render for Summary {
             use gpui::AnimationExt as _;
             let mut list = div().overflow_hidden().flex().flex_col();
             for file in self.files.iter() {
-                let weak = self.workspace.clone();
-                let files = self.files.clone();
                 let path = file.path.clone();
                 list = list.child(
                     div()
@@ -702,11 +731,12 @@ impl Render for Summary {
                                 .child(file.label.clone()),
                         )
                         .child(counts(file.added, file.removed, self.theme(cx)))
-                        .on_click(move |_, _, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.review_turn_files(files.clone(), Some(path.clone()), cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.emit(SummaryEvent::ReviewTurnFiles {
+                                files: this.files.clone(),
+                                path: Some(path.clone()),
                             });
-                        }),
+                        })),
                 );
             }
             panel = panel.child(list.with_animation(

@@ -105,13 +105,11 @@
 
 - [ ] **P2-AGENT-1 剩余整页与大型面板实体化**（接续已完成的 `WorkflowView`、`ExternalAgentView`、`McpView`、`MemoryView`、`SkillsView`）：
   - `provider_ui/`、`partner_ui.rs`（1,643 行）、`schedule_ui.rs`、`channels/ui.rs`、`ssh_ui.rs`、`git_ui.rs`（1,712 行）、`project_ui.rs`（1,775 行）、`edits_ui/`、`subagent_ui.rs`。
-- [ ] **P2-AGENT-2 消除子视图反向持有 `WeakEntity<AgentWorkspace>`**（共 9 处）：
-  - `edits_ui/file_diff.rs`（2 处）
-  - `project_files/bridge_adapter.rs`（2 处）
-  - `project_files.rs`（1 处）
-  - `subagent_ui.rs`（1 处）
-  - `terminal_ui/view.rs`（3 处）
-  - 统一改为 `EventEmitter` + 宿主订阅。
+- [x] **P2-AGENT-2 消除子视图反向持有 `WeakEntity<AgentWorkspace>`**：
+  - `edits_ui/file_diff.rs`（`FileDiff` + `Summary`）：全部改为 `FileDiffEvent` / `SummaryEvent` + 宿主订阅与 `stage_checked`/`stage_busy` 下推，并消除 `FileDiff::render` 内重入 `workspace.update(...)`。
+  - `subagent_ui.rs`（`Summary`）：改为 `SubagentSummaryEvent::Open` + 宿主订阅，并顺带迁移至全局 `ActiveTheme`。
+  - `terminal_ui/view.rs`（`TerminalView`）：改为 `TerminalHostContext` 下推 + `EditQuickCommand` 事件，统一收拢 `open_project_terminal` / `new_terminal_tab` / `project_actions.rs` 重复订阅到 `subscribe_terminal`。
+  - **保留边界**：`project_files/bridge_adapter.rs`（`WorkspaceAgentBridge`，2 处，由 `project_files.rs` 注释提及）是 L1 跨 crate `glint_ide::bridge::AgentBridge`  trait 适配器（非子视图实体），刻意保留。
 - [ ] **P2-AGENT-3 平铺目录治理**：`crates/glint-agent/src/` 现有 168 个文件高度平铺，逐步按子域归档为目录模块（如 `session/`、`tools/`、`partners/`、`projects/` 等）。
 
 ### 4.4 `crates/glint-ide`（`ProjectFiles` 92 字段，17 个 `impl` 文件共 10,465 行）

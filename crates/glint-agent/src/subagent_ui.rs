@@ -71,6 +71,21 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    fn open_subagent_in_window(
+        &mut self,
+        id: Uuid,
+        handle: gpui::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.subagent_ui.selected = Some((self.history.active, id));
+        self.subagent_ui.todos_expanded = false;
+        self.subagent_ui.picker_open = false;
+        cx.notify();
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle, |_, window, _| window.blur());
+        });
+    }
+
     pub fn trace_for_record(&self, record: &tools::ToolRecord) -> Option<Trace> {
         record.subagent.clone().or_else(|| {
             if record.call.name != "subagent" || record.result != "执行中…" {
@@ -250,15 +265,14 @@ impl AgentWorkspace {
     }
 
     pub fn subagent_summary(&self, trace: &Trace, cx: &mut Context<Self>) -> gpui::AnyView {
-        let workspace = cx.entity().downgrade();
         let trace = trace.clone();
-        let theme = self.theme(cx);
-        cx.new(|_| Summary {
-            workspace,
-            trace,
-            theme,
+        let summary = cx.new(|_| Summary { trace });
+        cx.subscribe(&summary, |this, _, event: &SubagentSummaryEvent, cx| {
+            let SubagentSummaryEvent::Open { id, window } = event;
+            this.open_subagent_in_window(*id, *window, cx);
         })
-        .into()
+        .detach();
+        summary.into()
     }
 
     fn subagent_task_panel(
@@ -512,16 +526,23 @@ fn page_layout(
         .child(footer)
 }
 
-struct Summary {
-    workspace: gpui::WeakEntity<AgentWorkspace>,
-    trace: Trace,
-    theme: ThemePreset,
+enum SubagentSummaryEvent {
+    Open {
+        id: Uuid,
+        window: gpui::AnyWindowHandle,
+    },
 }
 
+struct Summary {
+    trace: Trace,
+}
+
+impl gpui::EventEmitter<SubagentSummaryEvent> for Summary {}
+
 impl Render for Summary {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let workspace = self.workspace.clone();
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = gpui_glint::theme::active_theme(cx);
+        let p = theme.palette();
         let id = self.trace.id;
         div()
             .id(SharedString::from(format!("subagent-summary:{id}")))
@@ -544,13 +565,16 @@ impl Render for Summary {
             )
             .child(
                 div()
-                    .text_color(rgb(self.trace.status.tone().color(self.theme)))
+                    .text_color(rgb(self.trace.status.tone().color(theme)))
                     .child(trace_caption(&self.trace)),
             )
             .child(Icon::ChevronRight.render(12.).text_color(rgb(p.text_muted)))
-            .on_click(move |_, window, cx| {
-                let _ = workspace.update(cx, |this, cx| this.open_subagent(id, window, cx));
-            })
+            .on_click(cx.listener(move |_, _, window, cx| {
+                cx.emit(SubagentSummaryEvent::Open {
+                    id,
+                    window: window.window_handle(),
+                });
+            }))
     }
 }
 

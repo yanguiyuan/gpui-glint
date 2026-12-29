@@ -1,6 +1,37 @@
 use super::*;
 
 impl AgentWorkspace {
+    fn handle_file_diff_event(&mut self, event: &FileDiffEvent, cx: &mut Context<Self>) {
+        match event {
+            FileDiffEvent::SyncPrefetch => self.sync_workspace_diff_prefetch(cx),
+            FileDiffEvent::OpenFileMenu {
+                path,
+                label,
+                position,
+                window,
+            } => {
+                let path = path.clone();
+                let label = label.clone();
+                let position = *position;
+                let handle = *window;
+                let weak = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.open_diff_file_menu(path, label, position, window, cx);
+                        });
+                    });
+                });
+            }
+            FileDiffEvent::StageFile { source, staged } => {
+                self.stage_workspace_files(vec![source.clone()], *staged, cx);
+            }
+            FileDiffEvent::UndoFile(path) => {
+                self.undo_session_edits(Some(path.clone()), cx);
+            }
+        }
+    }
+
     pub(super) fn file_row(
         &self,
         file: &Change,
@@ -13,16 +44,25 @@ impl AgentWorkspace {
     ) -> Entity<FileDiff> {
         let key = format!("{scope}:{}", file.path.display());
         let mut views = self.edits_ui.file_views.borrow_mut();
+        let mut created = false;
         let view = views
             .entry(key)
             .or_insert_with(|| {
+                created = true;
                 let view = cx.new(|_| FileDiff::new(file.clone()));
                 watch_row(&view, view.read(cx).list_link.clone(), cx);
                 view
             })
             .clone();
         drop(views);
-        let workspace = cx.entity().downgrade();
+        if created {
+            cx.subscribe(&view, |this, _, event: &FileDiffEvent, cx| {
+                this.handle_file_diff_event(event, cx);
+            })
+            .detach();
+        }
+        let stage_busy = self.workspace_stage_busy(cx);
+        let intents = self.edits_ui.staging.intents();
         view.update(cx, |view, cx| {
             *view.list_link.borrow_mut() = link;
             let mut display_file = file.clone();
@@ -79,7 +119,23 @@ impl AgentWorkspace {
                 }
                 cx.notify();
             }
-            view.workspace = Some(workspace);
+            let stage_checked = view
+                .source
+                .as_ref()
+                .and_then(|source| {
+                    source.layer.map(|staged| {
+                        intents
+                            .get(source.path.to_string_lossy().as_ref())
+                            .copied()
+                            .unwrap_or(staged)
+                    })
+                })
+                .unwrap_or(false);
+            if view.stage_checked != stage_checked || view.stage_busy != stage_busy {
+                view.stage_checked = stage_checked;
+                view.stage_busy = stage_busy;
+                cx.notify();
+            }
             view.prefetch = view
                 .source
                 .as_ref()

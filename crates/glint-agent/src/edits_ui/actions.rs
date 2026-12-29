@@ -754,27 +754,38 @@ impl AgentWorkspace {
         }
         let ids = files.iter().map(|file| file.id).collect::<Vec<_>>();
         let mut cache = self.edits_ui.summaries.borrow_mut();
-        let workspace = cx.entity().downgrade();
+        let mut created = None;
         let entry = cache.entry(key.into()).or_insert_with(|| {
-            (
-                Vec::new(),
-                cx.new(|_| Summary {
-                    key: key.to_owned(),
-                    files: Rc::new(Vec::new()),
-                    workspace,
-                    expanded: false,
-                    expand_generation: 0,
-                }),
-            )
+            let summary = cx.new(|_| Summary {
+                key: key.to_owned(),
+                files: Rc::new(Vec::new()),
+                expanded: false,
+                expand_generation: 0,
+            });
+            created = Some(summary.clone());
+            (Vec::new(), summary)
         });
-        if entry.0 != ids {
-            entry.1.update(cx, |summary, cx| {
+        let changed = entry.0 != ids;
+        let summary_entity = entry.1.clone();
+        if changed {
+            entry.0 = ids;
+        }
+        drop(cache);
+        if let Some(summary) = created {
+            cx.subscribe(&summary, |this, _, event: &SummaryEvent, cx| match event {
+                SummaryEvent::ReviewTurnFiles { files, path } => {
+                    this.review_turn_files(files.clone(), path.clone(), cx);
+                }
+            })
+            .detach();
+        }
+        if changed {
+            summary_entity.update(cx, |summary, cx| {
                 summary.files = files;
                 cx.notify();
             });
-            entry.0 = ids;
         }
-        div().w_full().child(entry.1.clone())
+        div().w_full().child(summary_entity)
     }
 
     pub fn edits_button(&self, cx: &mut Context<Self>) -> gpui::Div {

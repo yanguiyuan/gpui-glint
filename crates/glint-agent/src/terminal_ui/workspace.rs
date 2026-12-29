@@ -1,6 +1,58 @@
 use super::*;
 
 impl AgentWorkspace {
+    pub(crate) fn terminal_host_context(&self, root: &Path) -> TerminalHostContext {
+        TerminalHostContext {
+            quick_commands_enabled: true,
+            quick_commands: self.quick_commands_for_project(root),
+            ai_provider: Some(self.catalog.terminal_current()),
+        }
+    }
+
+    pub(crate) fn subscribe_terminal(
+        &self,
+        root: PathBuf,
+        terminal: &Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(terminal, |_, _, _: &StatusChanged, cx| cx.notify())
+            .detach();
+        let project = root.clone();
+        cx.subscribe(terminal, move |this, _, _: &WorkspaceActivity, cx| {
+            this.workspace_terminal_activity(&project, cx)
+        })
+        .detach();
+        let project = root.clone();
+        cx.subscribe(terminal, move |this, _, event: &OpenFile, cx| {
+            this.open_terminal_output(&project, event, cx)
+        })
+        .detach();
+        let project = root;
+        cx.subscribe(terminal, move |this, _, event: &SendToChat, cx| {
+            this.send_context_to_chat_for(
+                Some(&project),
+                event.label.clone(),
+                event.content.clone(),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(terminal, |_, _, event: &EditQuickCommand, cx| {
+            let root = event.root.clone();
+            let prefill = event.prefill.clone();
+            let handle = event.window;
+            let weak = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = weak.update(cx, |host, cx| {
+                        host.edit_project_action_with_command(root, prefill, window, cx);
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn running_terminal_tasks(&self, cx: &App) -> Vec<(PathBuf, String)> {
         let roots: std::collections::HashSet<_> = self
             .terminal_ui
@@ -166,34 +218,13 @@ impl AgentWorkspace {
                 cx.notify();
                 return;
             }
-            let owner = cx.entity().downgrade();
-        let terminal = cx.new(|cx| {
-            let mut view = TerminalView::new(root.clone(), cx);
-            view.set_owner(owner);
-            view
-        });
-            cx.subscribe(&terminal, |_, _, _: &StatusChanged, cx| cx.notify())
-                .detach();
-            let project = root.clone();
-            cx.subscribe(&terminal, move |this, _, _: &WorkspaceActivity, cx| {
-                this.workspace_terminal_activity(&project, cx)
-            })
-            .detach();
-            let project = root.clone();
-            cx.subscribe(&terminal, move |this, _, event: &OpenFile, cx| {
-                this.open_terminal_output(&project, event, cx)
-            })
-            .detach();
-            let project = root.clone();
-            cx.subscribe(&terminal, move |this, _, event: &SendToChat, cx| {
-                this.send_context_to_chat_for(
-                    Some(&project),
-                    event.label.clone(),
-                    event.content.clone(),
-                    cx,
-                );
-            })
-            .detach();
+            let host_context = self.terminal_host_context(&root);
+            let terminal = cx.new(|cx| {
+                let mut view = TerminalView::new(root.clone(), cx);
+                view.sync_host_context(host_context);
+                view
+            });
+            self.subscribe_terminal(root.clone(), &terminal, cx);
             self.terminal_ui.terminals.insert(root.clone(), terminal);
             self.background_tasks(cx);
         }
@@ -278,34 +309,13 @@ impl AgentWorkspace {
             });
             return;
         }
-        let owner = cx.entity().downgrade();
+        let host_context = self.terminal_host_context(&root);
         let terminal = cx.new(|cx| {
             let mut view = TerminalView::new(root.clone(), cx);
-            view.set_owner(owner);
+            view.sync_host_context(host_context);
             view
         });
-        cx.subscribe(&terminal, |_, _, _: &StatusChanged, cx| cx.notify())
-            .detach();
-        let project = root.clone();
-        cx.subscribe(&terminal, move |this, _, _: &WorkspaceActivity, cx| {
-            this.workspace_terminal_activity(&project, cx)
-        })
-        .detach();
-        let project = root.clone();
-        cx.subscribe(&terminal, move |this, _, event: &OpenFile, cx| {
-            this.open_terminal_output(&project, event, cx)
-        })
-        .detach();
-        let project = root.clone();
-        cx.subscribe(&terminal, move |this, _, event: &SendToChat, cx| {
-            this.send_context_to_chat_for(
-                Some(&project),
-                event.label.clone(),
-                event.content.clone(),
-                cx,
-            );
-        })
-        .detach();
+        self.subscribe_terminal(root.clone(), &terminal, cx);
         if self.terminal_ui.terminals.contains_key(&root) {
             self.terminal_ui.next_number = self.terminal_ui.next_number.max(1) + 1;
             self.terminal_ui
@@ -454,6 +464,8 @@ impl AgentWorkspace {
                 });
             });
         if let Some(view) = &terminal {
+            let host_context = self.terminal_host_context(&view.read(cx).root);
+            view.update(cx, |terminal, _| terminal.sync_host_context(host_context));
             tab_bar = tab_bar.content(view.entity_id().as_u64(), view.clone());
         }
         let copy_terminal = terminal.clone();

@@ -163,45 +163,13 @@ impl AgentWorkspace {
             return;
         }
         let command = action_command(&action);
-        let owner = cx.entity().downgrade();
+        let host_context = self.terminal_host_context(&root);
         let terminal = cx.new(|cx| {
             let mut view = terminal_ui::TerminalView::new_action(root.clone(), command, cx);
-            view.set_owner(owner);
+            view.sync_host_context(host_context);
             view
         });
-        cx.subscribe(&terminal, |_, _, _: &terminal_ui::StatusChanged, cx| {
-            cx.notify()
-        })
-        .detach();
-        let project = root.clone();
-        cx.subscribe(
-            &terminal,
-            move |this, _, _: &terminal_ui::WorkspaceActivity, cx| {
-                this.workspace_terminal_activity(&project, cx)
-            },
-        )
-        .detach();
-        let project = root.clone();
-        cx.subscribe(
-            &terminal,
-            move |this, _, event: &terminal_ui::OpenFile, cx| {
-                this.open_terminal_output(&project, event, cx)
-            },
-        )
-        .detach();
-        let project = root.clone();
-        cx.subscribe(
-            &terminal,
-            move |this, _, event: &terminal_ui::SendToChat, cx| {
-                this.send_context_to_chat_for(
-                    Some(&project),
-                    event.label.clone(),
-                    event.content.clone(),
-                    cx,
-                );
-            },
-        )
-        .detach();
+        self.subscribe_terminal(root.clone(), &terminal, cx);
         window.focus(&terminal.read(cx).focus_handle(cx), cx);
         self.select_terminal_tab(root.clone(), terminal.entity_id());
         self.project_actions

@@ -28,7 +28,7 @@ pub(crate) struct TerminalView {
     pub(super) hover_cells: HashSet<(i32, usize)>,
     pub(super) hover_revision: u64,
     pub(super) hover_task: Option<Task<()>>,
-    pub(super) owner: Option<gpui::WeakEntity<AgentWorkspace>>,
+    pub(super) host: TerminalHostContext,
     pub(super) context_menu: Option<TerminalContextMenu>,
     pub(super) ai_command: Option<AiCommandState>,
     pub(super) ai_command_revision: u64,
@@ -142,15 +142,15 @@ impl TerminalView {
             hover_cells: HashSet::new(),
             hover_revision: 0,
             hover_task: None,
-            owner: None,
+            host: TerminalHostContext::default(),
             context_menu: None,
             ai_command: None,
             ai_command_revision: 0,
             ai_command_task: None,
         }
     }
-    pub(crate) fn set_owner(&mut self, owner: gpui::WeakEntity<AgentWorkspace>) {
-        self.owner = Some(owner);
+    pub(crate) fn sync_host_context(&mut self, host: TerminalHostContext) {
+        self.host = host;
     }
     pub(super) fn run_command(&mut self, command: &str, cx: &mut Context<Self>) {
         let Some(session) = &self.session else {
@@ -357,11 +357,7 @@ impl TerminalView {
             cx.notify();
             return;
         }
-        let Some(config) = self.owner.as_ref().and_then(|owner| {
-            owner
-                .read_with(cx, |host, _| host.catalog.terminal_current())
-                .ok()
-        }) else {
+        let Some(config) = self.host.ai_provider.clone() else {
             self.ai_command = Some(AiCommandState::Error {
                 message: "无法读取当前 AI 供应商配置".into(),
             });
@@ -554,7 +550,7 @@ impl TerminalView {
     pub(super) fn build_context_menu_entries(
         weak: gpui::WeakEntity<Self>,
         root: &Path,
-        owner: Option<gpui::WeakEntity<AgentWorkspace>>,
+        quick_commands_enabled: bool,
         resolved: Option<OutputLink>,
         selected: Option<String>,
         saved: Vec<(String, String)>,
@@ -689,7 +685,7 @@ impl TerminalView {
             })
             .into(),
         );
-        if let Some(owner) = owner {
+        if quick_commands_enabled {
             items.push(PopupMenuEntry::Separator);
             items.push(PopupMenuEntry::Heading("快捷指令".into()));
             for (idx, (name, command)) in saved.into_iter().take(12).enumerate() {
@@ -726,14 +722,14 @@ impl TerminalView {
             let entity = weak.clone();
             items.push(
                 PopupMenuAction::new("terminal-ctx-quick-save", save_label, move |window, cx| {
-                    close(&entity, cx);
-                    let _ = owner.update(cx, |host, cx| {
-                        host.edit_project_action_with_command(
-                            action_root.clone(),
-                            prefill.clone(),
-                            window,
-                            cx,
-                        );
+                    let _ = entity.update(cx, |this, cx| {
+                        this.context_menu = None;
+                        cx.emit(EditQuickCommand {
+                            root: action_root.clone(),
+                            prefill: prefill.clone(),
+                            window: window.window_handle(),
+                        });
+                        cx.notify();
                     });
                 })
                 .into(),
@@ -765,15 +761,8 @@ impl TerminalView {
             (line_snapshot, selected)
         };
         let root = self.root.clone();
-        let owner = self.owner.clone();
-        let saved = owner
-            .as_ref()
-            .and_then(|owner| {
-                owner
-                    .read_with(cx, |host, _| host.quick_commands_for_project(&root))
-                    .ok()
-            })
-            .unwrap_or_default();
+        let quick_commands_enabled = self.host.quick_commands_enabled;
+        let saved = self.host.quick_commands.clone();
         let handle = window.window_handle();
         let resolve_root = root.clone();
         let work = cx.background_executor().spawn(async move {
@@ -786,7 +775,7 @@ impl TerminalView {
                 let items = Self::build_context_menu_entries(
                     weak.clone(),
                     &root,
-                    owner.clone(),
+                    quick_commands_enabled,
                     resolved.clone(),
                     selected.clone(),
                     saved.clone(),
@@ -821,7 +810,7 @@ impl TerminalView {
         let items = Self::build_context_menu_entries(
             cx.weak_entity(),
             &self.root,
-            self.owner.clone(),
+            self.host.quick_commands_enabled,
             state.resolved.clone(),
             state.selected.clone(),
             state.saved.clone(),

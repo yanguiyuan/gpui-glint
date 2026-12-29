@@ -1823,7 +1823,6 @@ use glint_ide::conflict_view::conflict_submission;
         let (summary, window) = cx.add_window_view(|_, _| Summary {
             key: "test".into(),
             files: Rc::new(vec![first, second]),
-            workspace: gpui::WeakEntity::new_invalid(),
             expanded: false,
             expand_generation: 0,
         });
