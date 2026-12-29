@@ -20,7 +20,8 @@ fn websocket_draft_messages_validation_and_switch_cleanup(cx: &mut gpui::TestApp
             },
             cx,
         );
-        host.config = 3;
+        host.request_config
+            .update(cx, |cfg, cx| cfg.set_config(3, cx));
         host
     });
     window.update(|window, _| window.refresh());
@@ -319,7 +320,8 @@ fn websocket_preferences_persist_and_history_selection_only_pauses_follow(
         );
         host.ws_push(MessageKind::Received, "first".into(), cx);
         host.ws_push(MessageKind::Received, "second".into(), cx);
-        host.config = 4;
+        host.request_config
+            .update(cx, |cfg, cx| cfg.set_config(4, cx));
         host
     });
     let first = window.debug_bounds("websocket-event-1").unwrap();
@@ -526,7 +528,7 @@ fn decrypted_tab_preserves_original_ignores_stale_results_and_persists_plugin(
     );
     host.update(window, |host, cx| {
         assert!(host.snapshot(cx).event_decoder.is_none());
-        assert!(host.config == 4);
+        assert!(host.request_config.read(cx).config == 4);
     });
     let decoder = window.debug_bounds("websocket-event-decoder").unwrap();
     window.simulate_click(decoder.center(), gpui::Modifiers::default());

@@ -571,7 +571,8 @@ impl Workbench {
             }
         };
         self.capture_draft(cx);
-        self.config = 3;
+        self.request_config
+            .update(cx, |cfg, cx| cfg.set_config(3, cx));
         let entry = &mut self.workspace.entries[self.active];
         entry.sent_curl = None;
         entry.sent_request = Some(request.preview.clone());

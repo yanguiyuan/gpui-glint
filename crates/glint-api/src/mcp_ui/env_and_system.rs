@@ -479,10 +479,12 @@ impl Workbench {
                     }
                 }
                 if let Some(tab) = args["config_tab"].as_u64() {
-                    self.config = tab as usize;
+                    self.request_config
+                        .update(cx, |cfg, cx| cfg.set_config(tab as usize, cx));
                 }
                 if let Some(tab) = args["response_tab"].as_u64() {
-                    self.response_tab = tab as usize;
+                    self.response_view
+                        .update(cx, |panel, cx| panel.set_tab(tab as usize, cx));
                 }
                 if let Some(show) = args["show_activity"].as_bool() {
                     self.show_activity = show;
@@ -491,8 +493,8 @@ impl Workbench {
                     self.activity = activity as usize;
                 }
                 if let Some(filter) = args["filter"].as_str() {
-                    self.filter
-                        .update(cx, |input, cx| input.set_value(filter, cx));
+                    self.collection_tree
+                        .update(cx, |tree, cx| tree.set_filter(filter, cx));
                 }
                 json!({"updated":true})
             }

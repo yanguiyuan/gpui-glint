@@ -41,16 +41,24 @@ impl Workbench {
             .await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(meta)) => {
-                    let existing = this.body.read(cx).content();
+                    let existing = this
+                        .request_config
+                        .read(cx)
+                        .body
+                        .read(cx)
+                        .content()
+                        .to_owned();
                     match presigned_upload::merge_request_body(
                         &existing,
                         &entry.spec.request_fields,
                         &meta,
                     ) {
                         Ok(merged) => {
-                            this.body_format = BodyFormat::Raw;
-                            this.body
-                                .update(cx, |editor, cx| editor.set_content(merged, cx));
+                            this.request_config.update(cx, |cfg, cx| {
+                                cfg.body_format = BodyFormat::Raw;
+                                cfg.body
+                                    .update(cx, |editor, cx| editor.set_content(merged, cx));
+                            });
                             this.presigned_upload_status = Some(presigned_upload::UploadStatus {
                                 request_id: this.workspace.entries[this.active].request.id.clone(),
                                 title: entry.title.clone(),
@@ -163,10 +171,8 @@ impl Workbench {
             format!("准备 {} 请求 · {}", draft.method, environment_name),
             cx,
         );
-        self.cancel_json_pick(cx);
-        self.json_menu = None;
-        self.response_header_menu = None;
-        self.json_nodes.clear();
+        self.response_view
+            .update(cx, |panel, cx| panel.clear_for_send(cx));
         self.response_json = None;
         self.sync_extractor_cells(cx);
         self.response_data = None;
@@ -188,6 +194,8 @@ impl Workbench {
                 .cloned()
                 .unwrap_or_default();
             let requests = self
+                .request_config
+                .read(cx)
                 .trigger_requests
                 .clone()
                 .unwrap_or_else(|| self.workspace.requests_vec())
@@ -952,10 +960,9 @@ impl Workbench {
             self.push_trace("收到 SSE 响应，开始持续接收事件", cx);
             self.update_response(cx);
         } else {
-            let content = self.response_content();
-            self.response
-                .update(cx, |editor, cx| editor.set_content(content, cx));
-            self.sync_response_search(true, cx);
+            let content = self.response_content(cx);
+            self.response_view
+                .update(cx, |panel, cx| panel.update_stream_content(content, cx));
         }
         self.notice = "SSE 接收中 · 点击取消可断开 · 显示最近 1 MiB".into();
         cx.notify();

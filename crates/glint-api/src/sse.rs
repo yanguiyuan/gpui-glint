@@ -96,15 +96,36 @@ mod tests {
         assert!(window.debug_bounds("response-body-toolbar").is_some());
         host.update(window, |host, cx| {
             assert!(host.sending.is_some());
-            assert_eq!(host.response.read(cx).content(), "data: first\n\n");
-            let header_id = host.response_header_entries[0][0].entity_id();
+            assert_eq!(
+                host.response_view.read(cx).response.read(cx).content(),
+                "data: first\n\n"
+            );
+            let header_id = host
+                .response_view
+                .read(cx)
+                .response_header_entries[0][0]
+                .entity_id();
             let mut response = host.response_data.clone().unwrap();
             response.text.push_str("data: second\n\n");
             response.bytes = response.text.len();
             host.apply_stream_response(0, response, cx);
-            assert_eq!(host.response_header_entries[0][0].entity_id(), header_id);
-            assert!(host.response.read(cx).content().contains("data: second"));
-            host.response_tab = 1;
+            assert_eq!(
+                host.response_view
+                    .read(cx)
+                    .response_header_entries[0][0]
+                    .entity_id(),
+                header_id
+            );
+            assert!(
+                host.response_view
+                    .read(cx)
+                    .response
+                    .read(cx)
+                    .content()
+                    .contains("data: second")
+            );
+            host.response_view
+                .update(cx, |panel, cx| panel.set_tab(1, cx));
             cx.notify();
         });
         window.update(|window, _| window.refresh());

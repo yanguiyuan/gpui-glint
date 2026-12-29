@@ -19,12 +19,12 @@ pub(super) enum TabCloseMode {
     Right,
 }
 pub(super) use crate::workspace_service::TraceEntry;
-pub(super) struct PairInput {
-    pub(super) enabled: bool,
-    pub(super) key: Entity<TextEntry>,
-    pub(super) value: Entity<TextEntry>,
-    pub(super) note: Entity<TextEntry>,
-    pub(super) expires_in: Entity<TextEntry>,
+pub(crate) struct PairInput {
+    pub(crate) enabled: bool,
+    pub(crate) key: Entity<TextEntry>,
+    pub(crate) value: Entity<TextEntry>,
+    pub(crate) note: Entity<TextEntry>,
+    pub(crate) expires_in: Entity<TextEntry>,
 }
 pub struct Workbench {
     pub(super) workspace: crate::workspace_service::ApiWorkspace,
@@ -51,19 +51,12 @@ pub struct Workbench {
     pub(super) vault: Entity<glint_vault::VaultPage>,
     pub(super) host_owns_vault: bool,
     pub(super) current_collection: usize,
-    pub(super) show_collection_menu: bool,
     pub(super) current_directory: String,
     pub(super) sidebar_width: f32,
     pub(super) sidebar_resize_start: Option<(gpui::Pixels, f32)>,
     pub(super) request_config_height: Option<f32>,
     pub(super) request_resize_start: Option<(gpui::Pixels, f32)>,
-    pub(super) collapsed_directories: HashSet<(usize, String)>,
-    pub(super) hovered_tree_row: Option<String>,
-    pub(super) tree_drop: Option<(model::TreeNode, model::Placement)>,
-    pub(super) tree_menu: Option<(usize, String)>,
-    pub(super) tree_context_menu: Option<(gpui::Point<gpui::Pixels>, Option<model::TreeNode>)>,
-    pub(super) request_menu: Option<usize>,
-    pub(super) tree_delete: Option<model::TreeNode>,
+    pub(super) collection_tree: Entity<collection_ui::CollectionTreeSidebar>,
     pub(super) group_edit: Option<GroupEdit>,
     pub(super) group_dialog_open: bool,
     pub(super) group_name: Entity<TextEntry>,
@@ -75,11 +68,8 @@ pub struct Workbench {
     pub(super) tabs: Vec<usize>,
     /// 标签页右键菜单：(请求下标, 鼠标位置)
     pub(super) tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
-    pub(super) config: usize,
     pub(super) plugins: plugin_ui::State,
-    pub(super) response_tab: usize,
     pub(super) curl: Entity<curl_ui::CurlImportDialog>,
-    pub(super) request_preview: Entity<CodeCard>,
     pub(super) trace_started: Option<Instant>,
     pub(super) activity: usize,
     pub(super) show_activity: bool,
@@ -90,70 +80,21 @@ pub struct Workbench {
     pub(super) selected_history: Option<(usize, usize)>,
     pub(super) current_versions: Vec<usize>,
     pub(super) duplicate_version: Option<version_history::DuplicateVersion>,
-    pub(super) filter: Entity<TextEntry>,
     pub(super) authentication: Entity<SelectField>,
     pub(super) oauth: Entity<oauth_ui::OAuthView>,
     pub(super) oauth_namespace: String,
     pub(super) oauth_browser_opener: Option<super::oauth_ui::OAuthBrowserOpener>,
-    pub(super) skip_tls_verification: bool,
     pub(super) endpoint: Entity<SelectField>,
     pub(super) environment: Entity<Select>,
     pub(super) saved_environment: usize,
-    pub(super) pair_delete: Option<(usize, gpui::EntityId)>,
-    pub(super) params: Vec<PairInput>,
-    pub(super) headers: Vec<PairInput>,
-    pub(super) cookies: Vec<PairInput>,
-    pub(super) extractors: Vec<PairInput>,
-    pub(super) extractor_cells: Vec<Entity<json_picker_ui::ExtractorCell>>,
-    pub(super) extractors_table: Entity<DataTable>,
-    pub(super) trigger_rows: Vec<PairInput>,
-    pub(super) trigger_requests: Option<Vec<model::Request>>,
-    pub(super) triggers_table: Entity<DataTable>,
-    pub(super) params_table: Entity<DataTable>,
-    pub(super) headers_table: Entity<DataTable>,
-    pub(super) response_headers_table: Entity<DataTable>,
-    pub(super) response_headers_scroll: gpui::ScrollHandle,
-    pub(super) response_header_entries: Vec<[Entity<TextEntry>; 2]>,
-    pub(super) cookies_table: Entity<DataTable>,
-    pub(super) body: Entity<CodeCard>,
-    pub(super) body_format: BodyFormat,
-    pub(super) binary_body: Option<model::BinaryBody>,
-    pub(super) binary_file_variable: Option<String>,
-    pub(super) form: Vec<PairInput>,
-    pub(super) form_table: Entity<DataTable>,
-    pub(super) response: Entity<CodeCard>,
-    pub(super) response_search: Entity<TextEntry>,
-    pub(super) show_response_search: bool,
-    pub(super) response_search_index: Option<usize>,
-    pub(super) response_search_count: usize,
+    pub(super) request_config: Entity<request_config_ui::RequestConfigView>,
+    pub(super) response_view: Entity<response_ui::ResponsePanel>,
     pub(super) commands: Entity<CommandPalette>,
     pub(super) response_json: Option<serde_json::Value>,
-    pub(super) json_nodes: Vec<json_path::JsonNode>,
-    pub(super) json_pick: Option<usize>,
-    pub(super) json_hover: Option<usize>,
-    pub(super) json_menu: Option<(json_path::JsonNode, gpui::Point<gpui::Pixels>)>,
-    /// Response header context menu: the header row index and the right-click position.
-    pub(super) response_header_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     /// One plugin header action at a time; dropping the task cancels its worker.
     pub(super) response_header_task: Option<gpui::Task<()>>,
     pub(super) response_data: Option<HttpResponse>,
     pub(super) status: Option<u16>,
-    pub(super) pretty: bool,
-    pub(super) html_preview: bool,
-    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-    pub(super) html_webview: Option<Entity<gpui_glint::components::WebView>>,
-    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-    pub(super) html_webview_source: Option<String>,
-    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-    pub(super) html_window: Option<gpui::WindowId>,
-    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-    pub(super) html_windows: HashMap<
-        gpui::WindowId,
-        (
-            Option<Entity<gpui_glint::components::WebView>>,
-            Option<String>,
-        ),
-    >,
 
     pub(super) mcp_history: Entity<mcp_history_ui::McpHistoryView>,
     pub(super) mcp_history_sidebar: Entity<mcp_history_ui::McpHistorySidebar>,
@@ -162,18 +103,14 @@ pub struct Workbench {
     pub(super) ws: Entity<websocket_ui::WebSocketView>,
     pub(super) sending: Option<Task<()>>,
     pub(super) presigned_upload_status: Option<presigned_upload::UploadStatus>,
-    /// Request-local enable/disable override for `request.presigned-upload` plugins:
-    /// `(request_id, plugin_entry_key) -> enabled`. Absent entries follow `request_match`.
-    pub(super) presigned_upload_overrides: HashMap<(String, String), bool>,
     pub(super) notice: String,
     pub(super) error: Option<String>,
     pub(super) subscriptions: Vec<Subscription>,
-    pub(super) row_subscriptions: Vec<Subscription>,
 }
 impl Workbench {
     pub(super) fn open_curl_import(&mut self, cx: &mut Context<Self>) {
-        self.show_collection_menu = false;
-        self.tree_menu = None;
+        self.collection_tree
+            .update(cx, |tree, cx| tree.clear_menus(cx));
         let destination = self
             .workspace
             .collections
@@ -210,11 +147,13 @@ impl Workbench {
         request.versions[0].detail = "从 cURL 导入".into();
         // Imported fields replace directory defaults; no implicit inherited auth/actions.
         self.load(&draft, cx);
-        self.config = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
+        let tab = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
             3
         } else {
             0
         };
+        self.request_config
+            .update(cx, |cfg, cx| cfg.set_config(tab, cx));
         self.sync_groups(cx);
         self.sync_commands(cx);
         self.workspace.storage_dirty = true;
@@ -238,8 +177,8 @@ impl Workbench {
     }
     pub(super) fn open_mcp_history(&mut self, cx: &mut Context<Self>) {
         self.page = crate::Page::Mcp;
-        self.show_collection_menu = false;
-        self.tree_menu = None;
+        self.collection_tree
+            .update(cx, |tree, cx| tree.clear_menus(cx));
         self.directory_settings = None;
         self.mcp_history
             .update(cx, |view, cx| view.open_with(&self.workspace.storage, cx));
@@ -376,7 +315,7 @@ impl Workbench {
             )
             .select_width(112., cx)
         });
-        let filter = Self::entry("", "筛选集合、目录或请求…", cx);
+        let collection_tree = cx.new(collection_ui::CollectionTreeSidebar::new);
         let endpoint = cx.new(|cx| {
             SelectField::new(
                 [
@@ -398,19 +337,7 @@ impl Workbench {
             .selected(selected_environment.to_string())
             .width(150.)
         });
-        let body = cx.new(|cx| CodeCard::new(cx, "json", initial.body.clone()));
-        let response = cx.new(|cx| {
-            CodeCard::new(cx, "json", "")
-                .read_only(true)
-                .show_header(false)
-                .viewport()
-        });
-        let request_preview = cx.new(|cx| {
-            CodeCard::new(cx, "http", "")
-                .read_only(true)
-                .show_header(false)
-                .viewport()
-        });
+        let response_view = cx.new(response_ui::ResponsePanel::new);
         let commands = cx.new(|cx| {
             CommandPalette::with_placeholder(
                 Self::command_items(&data.requests),
@@ -418,19 +345,27 @@ impl Workbench {
                 cx,
             )
         });
-        let response_search = Self::entry("", "搜索响应体…", cx);
         let mut subscriptions = Vec::new();
-        subscriptions.push(cx.observe(&response_search, |this: &mut Self, _, cx| {
-            this.sync_response_search(false, cx);
-        }));
-        subscriptions.push(cx.observe(&filter, |this, _, cx| {
+        subscriptions.push(cx.observe(&response_view, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(
+            &response_view,
+            |this: &mut Self, _, event: &response_ui::ResponsePanelEvent, cx| {
+                this.handle_response_panel_event(event, cx);
+            },
+        ));
+        subscriptions.push(cx.observe(&collection_tree, |this, _, cx| {
             this.sync_groups(cx);
             cx.notify();
         }));
+        subscriptions.push(cx.subscribe(
+            &collection_tree,
+            |this: &mut Self, _, event: &collection_ui::CollectionTreeEvent, cx| {
+                this.handle_collection_tree_event(event, cx);
+            },
+        ));
         for entry in [&group_name, &request_name] {
             subscriptions.push(cx.observe(entry, |_, _, cx| cx.notify()));
         }
-        subscriptions.push(cx.observe(&body, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&commands, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&endpoint, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&oauth, |_, _, cx| cx.notify()));
@@ -508,113 +443,6 @@ impl Workbench {
                 }
             },
         ));
-        let make_table = |cx: &mut Context<DataTable>| {
-            DataTable::new(
-                cx,
-                [
-                    TableColumn::new("", 48.),
-                    TableColumn::new("键", 120.).flexible(),
-                    TableColumn::new("值", 120.).flexible(),
-                    TableColumn::new("说明", 140.),
-                    TableColumn::new("", 36.),
-                ],
-                [],
-            )
-            .document()
-            .compact()
-            .add_row("添加空行")
-        };
-        let params_table = cx.new(|cx| make_table(cx).empty_row("暂无请求参数。"));
-        let headers_table = cx.new(|cx| make_table(cx).empty_row("暂无请求头。"));
-        let cookies_table = cx.new(|cx| {
-            make_table(cx)
-                .empty_row("暂无 Cookie 字段覆盖。")
-                .add_row("添加 Cookie 字段覆盖")
-        });
-        let form_table = cx.new(|cx| {
-            make_table(cx)
-                .empty_row("暂无表单字段。")
-                .add_row("添加表单字段")
-        });
-        let triggers_table = cx.new(|cx| {
-            DataTable::new(
-                cx,
-                [
-                    TableColumn::new("启用", 48.),
-                    TableColumn::new("条件", 130.),
-                    TableColumn::new("变量名", 140.).flexible(),
-                    TableColumn::new("动作", 110.),
-                    TableColumn::new("目标请求（同集合）", 220.).flexible(),
-                    TableColumn::new("", 36.),
-                ],
-                [],
-            )
-            .document()
-            .compact()
-            .empty_row("暂无规则触发器。")
-            .add_row("添加规则触发器")
-        });
-        let extractors_table = cx.new(|cx| {
-            DataTable::new(
-                cx,
-                [
-                    TableColumn::new("", 48.),
-                    TableColumn::new("环境变量名", 160.).flexible(),
-                    TableColumn::new("JSONPath", 240.).flexible(),
-                    TableColumn::new("有效期 JSONPath（秒）", 180.),
-                    TableColumn::new("", 36.),
-                ],
-                [],
-            )
-            .document()
-            .compact()
-            .empty_row("暂无提取规则。")
-            .add_row("添加提取规则")
-        });
-        let response_headers_table = cx.new(|cx| {
-            DataTable::new(
-                cx,
-                [
-                    TableColumn::new("名称", 180.),
-                    TableColumn::new("值", 240.).flexible(),
-                ],
-                [],
-            )
-            .document()
-            .compact()
-            .empty_row("暂无响应头。")
-        });
-        for (kind, table) in [
-            (0, &params_table),
-            (1, &headers_table),
-            (2, &cookies_table),
-            (3, &extractors_table),
-            (4, &form_table),
-            (5, &triggers_table),
-        ] {
-            subscriptions.push(cx.subscribe(
-                table,
-                move |this: &mut Self, _, event: &TableEvent, cx| {
-                    if let TableEvent::AddRow = event {
-                        let row = if kind == 3 {
-                            this.extractor_input(&Pair::new("", "", ""), cx)
-                        } else {
-                            this.pair(&Pair::new("", "", ""), cx)
-                        };
-                        match kind {
-                            1 => this.headers.push(row),
-                            2 => this.cookies.push(row),
-                            3 => this.extractors.push(row),
-                            4 => this.form.push(row),
-                            5 => this.trigger_rows.push(row),
-                            _ => this.params.push(row),
-                        }
-                        this.sync_pair_tables(cx);
-                        cx.notify();
-                    }
-                },
-            ));
-        }
         let tabs = if data.requests.is_empty() {
             vec![]
         } else {
@@ -640,6 +468,21 @@ impl Workbench {
             &ws,
             |this: &mut Workbench, _, event: &websocket_ui::WebSocketEvent, cx| {
                 this.handle_ws_event(event, cx);
+            },
+        ));
+        let request_config = cx.new(|cx| {
+            request_config_ui::RequestConfigView::new(
+                initial.body.clone(),
+                oauth.clone(),
+                ws.clone(),
+                cx,
+            )
+        });
+        subscriptions.push(cx.observe(&request_config, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(
+            &request_config,
+            |this: &mut Self, _, event: &request_config_ui::RequestConfigEvent, cx| {
+                this.handle_request_config_event(event, cx);
             },
         ));
         subscriptions.push(cx.observe(&plugin_host, |this, _, cx| {
@@ -726,7 +569,6 @@ impl Workbench {
             host_owns_vault,
             vault,
             current_collection: 0,
-            show_collection_menu: false,
             directory_settings: None,
             directory_subscription: None,
             activity_panel: cx.new(activity_ui::ActivityPanel::new),
@@ -735,13 +577,7 @@ impl Workbench {
             sidebar_resize_start: None,
             request_config_height: None,
             request_resize_start: None,
-            collapsed_directories: HashSet::new(),
-            hovered_tree_row: None,
-            tree_drop: None,
-            tree_menu: None,
-            tree_context_menu: None,
-            request_menu: None,
-            tree_delete: None,
+            collection_tree,
             group_name,
             group_edit: None,
             group_dialog_open: false,
@@ -752,11 +588,8 @@ impl Workbench {
             active: 0,
             tabs,
             tab_menu: None,
-            config: 0,
             plugins,
-            response_tab: 0,
             curl: cx.new(curl_ui::CurlImportDialog::new),
-            request_preview,
             trace_started: None,
             activity: 0,
             show_activity: false,
@@ -767,62 +600,20 @@ impl Workbench {
             selected_history: None,
             current_versions,
             duplicate_version: None,
-            filter,
             authentication,
             oauth,
             oauth_namespace,
             oauth_browser_opener: None,
-            skip_tls_verification: false,
             endpoint,
             environment,
             saved_environment: selected_environment,
-            pair_delete: None,
-            params: vec![],
-            headers: vec![],
-            cookies: vec![],
-            extractors: vec![],
-            extractor_cells: vec![],
-            extractors_table,
-            trigger_rows: vec![],
-            trigger_requests: None,
-            triggers_table,
-            params_table,
-            headers_table,
-            response_headers_table,
-            response_headers_scroll: gpui::ScrollHandle::new(),
-            response_header_entries: vec![],
-            cookies_table,
-            body,
-            body_format: BodyFormat::Raw,
-            binary_body: None,
-            binary_file_variable: None,
-            form: vec![],
-            form_table,
-            response,
-            response_search,
-            show_response_search: false,
-            response_search_index: None,
-            response_search_count: 0,
+            request_config,
+            response_view,
             commands,
             response_json: None,
-            json_nodes: vec![],
-            json_pick: None,
-            json_hover: None,
-            json_menu: None,
-            response_header_menu: None,
             response_header_task: None,
             response_data: None,
             status: None,
-            pretty: true,
-            html_preview: false,
-            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-            html_webview: None,
-            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-            html_webview_source: None,
-            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-            html_window: None,
-            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-            html_windows: HashMap::new(),
 
             mcp_history,
             mcp_history_sidebar,
@@ -831,11 +622,9 @@ impl Workbench {
             ws,
             sending: None,
             presigned_upload_status: None,
-            presigned_upload_overrides: HashMap::new(),
             notice: "HTTP / WebSocket · 请求与版本自动保存到 SQLite".into(),
             error: None,
             subscriptions,
-            row_subscriptions: vec![],
         };
         let curl_entity = this.curl.clone();
         this.subscriptions.push(cx.subscribe(

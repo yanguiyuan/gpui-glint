@@ -201,7 +201,8 @@ impl Workbench {
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Requests;
-                        this.show_collection_menu = false;
+                        this.collection_tree
+                            .update(cx, |tree, cx| tree.clear_menus(cx));
                         cx.notify();
                     })),
             )
@@ -215,7 +216,8 @@ impl Workbench {
                         this.variables.update(cx, |view, cx| {
                             view.select_editing_environment(selected, true, cx);
                         });
-                        this.show_collection_menu = false;
+                        this.collection_tree
+                            .update(cx, |tree, cx| tree.clear_menus(cx));
                         cx.notify();
                     })),
             )
@@ -352,8 +354,8 @@ impl Workbench {
         .on_context(move |id, position, window, app| {
             context_owner.update(app, |this, cx| {
                 this.tab_menu = Some((id as usize, position));
-                this.show_collection_menu = false;
-                this.tree_menu = None;
+                this.collection_tree
+                    .update(cx, |tree, cx| tree.clear_menus(cx));
                 window.focus(&this.focus, cx);
                 cx.notify();
             });
@@ -442,6 +444,7 @@ impl Workbench {
             .gap_5()
             .border_b_1()
             .border_color(rgb(p.border));
+        let active_config = self.request_config.read(cx).config;
         for (i, label) in [
             "参数",
             "身份验证",
@@ -455,14 +458,14 @@ impl Workbench {
         .enumerate()
         {
             config_tabs = config_tabs.child(
-                tab_button(label, self.config == i, self.theme(cx))
+                tab_button(label, active_config == i, self.theme(cx))
                     .debug_selector(move || format!("request-config-{i}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.config = i;
+                        this.request_config
+                            .update(cx, |cfg, cx| cfg.set_config(i, cx));
                         if i == 4 {
                             this.ws_refresh_decoder_select(cx);
                         }
-                        this.pair_delete = None;
                         this.sync_pair_tables(cx);
                         cx.notify();
                     })),
@@ -635,18 +638,6 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-        {
-            self.activate_html_window(window, cx);
-            if self.html_preview
-                && self.response_data.as_ref().is_some_and(|response| {
-                    response.language() == "html"
-                        && self.html_webview_source.as_deref() != Some(response.text.as_str())
-                })
-            {
-                self.preview_html(window, cx);
-            }
-        }
         if let Some(pending) = &self.duplicate_version {
             if !pending.focus.is_focused(window) {
                 window.focus(&pending.focus, cx);
@@ -661,9 +652,13 @@ impl Render for Workbench {
         }
         self.group_dialog_open = self.group_edit.is_some();
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-        if let Some(view) = &self.html_webview {
-            let visible = self.html_preview
-                && self.sending.is_none()
+        {
+            let html_text = self
+                .response_data
+                .as_ref()
+                .filter(|r| r.language() == "html")
+                .map(|r| r.text.clone());
+            let visible_base = self.sending.is_none()
                 && self.error.is_none()
                 && self.response_data.is_some()
                 && self.page != crate::Page::Proxies
@@ -676,10 +671,12 @@ impl Render for Workbench {
                 && self.group_edit.is_none()
                 && self.duplicate_version.is_none()
                 && self.directory_settings.is_none()
-                && self.response_tab == 0
                 && !self.commands.read(cx).is_open();
-            if let Err(error) = view.update(cx, |view, cx| view.set_visible(visible, cx)) {
-                self.notice = format!("WebView 显隐失败：{error}");
+            let notice = self.response_view.update(cx, |panel, cx| {
+                panel.sync_webview(html_text.as_deref(), visible_base, window, cx)
+            });
+            if let Some(notice) = notice {
+                self.notice = notice;
             }
         }
         let _ = &self.subscriptions;
@@ -921,12 +918,8 @@ impl Render for Workbench {
                     && this.page != crate::Page::Environments
                     && this.response_data.is_some()
                 {
-                    this.response_tab = 0;
-                    if !this.show_response_search {
-                        this.toggle_response_search(window, cx);
-                    } else {
-                        window.focus(&this.response_search.focus_handle(cx), cx);
-                    }
+                    this.response_view
+                        .update(cx, |panel, cx| panel.open_or_focus_search(window, cx));
                     cx.notify();
                 }
             }))
@@ -994,9 +987,11 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if event.keystroke.key == "escape" && this.pair_delete.is_some() {
-                    this.pair_delete = None;
-                    this.sync_pair_tables(cx);
+                if event.keystroke.key == "escape"
+                    && this
+                        .request_config
+                        .update(cx, |cfg, cx| cfg.dismiss_pair_delete(cx))
+                {
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -1010,13 +1005,10 @@ impl Render for Workbench {
                     return;
                 }
                 if event.keystroke.key == "escape"
-                    && (this.json_pick.is_some()
-                        || this.json_menu.is_some()
-                        || this.response_header_menu.is_some())
+                    && this
+                        .response_view
+                        .update(cx, |panel, cx| panel.dismiss_escape(cx))
                 {
-                    this.cancel_json_pick(cx);
-                    this.json_menu = None;
-                    this.response_header_menu = None;
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -1028,26 +1020,11 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if event.keystroke.key == "escape" && this.request_menu.is_some() {
-                    this.request_menu = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if event.keystroke.key == "escape" && this.tree_delete.is_some() {
-                    this.tree_delete = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if event.keystroke.key == "escape" && this.tree_menu.is_some() {
-                    this.tree_menu = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if event.keystroke.key == "escape" && this.tree_context_menu.is_some() {
-                    this.tree_context_menu = None;
+                if event.keystroke.key == "escape"
+                    && this
+                        .collection_tree
+                        .update(cx, |tree, cx| tree.dismiss_escape(cx))
+                {
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -1059,19 +1036,11 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if this.show_collection_menu {
-                    match event.keystroke.key.as_str() {
-                        "escape" => {
-                            this.show_collection_menu = false;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                        "enter" => {
-                            this.edit_collection(window, cx);
-                            cx.stop_propagation();
-                        }
-                        _ => {}
-                    }
+                if this.collection_tree.read(cx).show_collection_menu
+                    && event.keystroke.key == "enter"
+                {
+                    this.edit_collection(window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .child(shell)

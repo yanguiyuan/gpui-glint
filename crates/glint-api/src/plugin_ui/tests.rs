@@ -12,7 +12,7 @@ fn environment_settings_start_collapsed_and_persist_with_the_request(
             .update(cx, |entry, cx| entry.set_value("API", cx));
         host.save_group(cx);
         host.add_request(cx);
-        host.config = 5;
+        host.request_config.update(cx, |cfg, cx| cfg.set_config(5, cx));
         host.plugin_host.update(cx, |ph, cx| {
             ph.catalog_mut().truncate(1);
             cx.notify();
@@ -78,7 +78,7 @@ fn enabled_plugins_persist_per_request_and_restore_from_versions(
             .update(cx, |entry, cx| entry.set_value("API", cx));
         host.save_group(cx);
         host.add_request(cx);
-        host.config = 5;
+        host.request_config.update(cx, |cfg, cx| cfg.set_config(5, cx));
         host.plugin_host.update(cx, |ph, cx| {
             ph.catalog_mut().truncate(1);
             cx.notify();
@@ -153,7 +153,7 @@ mod action_tests {
                 .update(cx, |entry, cx| entry.set_value("API", cx));
             host.save_group(cx);
             host.add_request(cx);
-            host.config = 5;
+            host.request_config.update(cx, |cfg, cx| cfg.set_config(5, cx));
             let mut plugin = plugins::catalog().0.remove(0);
             plugin.manifest.capabilities.clear();
             plugin
@@ -250,7 +250,7 @@ mod remote_tests {
                 .update(cx, |entry, cx| entry.set_value("API", cx));
             host.save_group(cx);
             host.add_request(cx);
-            host.config = 5;
+            host.request_config.update(cx, |cfg, cx| cfg.set_config(5, cx));
             let mut first = plugins::catalog().0.remove(0);
             first.origin = Some(gpui_glint::plugins::Origin {
                 source_id: "a".repeat(64),

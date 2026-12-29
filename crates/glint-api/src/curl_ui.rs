@@ -218,7 +218,7 @@ mod tests {
             assert_eq!(h.workspace.entries[1].request.group, "Folder");
             assert_eq!(h.snapshot(cx), curl::parse(second).unwrap());
             assert!(!h.snapshot(cx).auth);
-            assert_eq!(h.config, 3);
+            assert_eq!(h.request_config.read(cx).config, 3);
             assert_eq!(h.selected_environment(cx), 0);
             let mut old_request =
                 PreparedRequest::new(&h.snapshot(cx), &EnvironmentVariables::default().values())

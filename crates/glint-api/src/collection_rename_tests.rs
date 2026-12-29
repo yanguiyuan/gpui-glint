@@ -46,7 +46,8 @@ fn collection_rename_menu_validates_preserves_requests_defaults_and_reopens(
         host.current_directory.clear();
         host.add_request(cx);
         host.choose(0, cx);
-        host.body.update(cx, |editor, cx| {
+        let body = host.request_config.read(cx).body.clone();
+        body.update(cx, |editor, cx| {
             editor.set_content("unsaved body survives", cx)
         });
         host

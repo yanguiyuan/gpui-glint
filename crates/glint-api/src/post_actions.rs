@@ -242,18 +242,17 @@ mod tests {
         let bounds = window.debug_bounds("request-config-6").unwrap();
         window.simulate_click(bounds.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert_eq!(host.config, 6);
-            host.extractors_table
-                .update(cx, |_, cx| cx.emit(TableEvent::AddRow));
+            assert_eq!(host.request_config.read(cx).config, 6);
+            let table = host.request_config.read(cx).extractors_table.clone();
+            table.update(cx, |_, cx| cx.emit(TableEvent::AddRow));
         });
         host.update(window, |host, cx| {
-            assert_eq!(host.extractors.len(), 1);
-            host.extractors[0]
-                .key
-                .update(cx, |entry, cx| entry.set_value("token", cx));
-            host.extractors[0]
-                .value
-                .update(cx, |entry, cx| entry.set_value("$.token", cx));
+            let extractors = host.request_config.read(cx).extractors.as_slice();
+            assert_eq!(extractors.len(), 1);
+            let key = extractors[0].key.clone();
+            let value = extractors[0].value.clone();
+            key.update(cx, |entry, cx| entry.set_value("token", cx));
+            value.update(cx, |entry, cx| entry.set_value("$.token", cx));
             host.save(cx);
             let draft = host.snapshot(cx);
             let response = HttpResponse {

@@ -75,7 +75,10 @@ fn mcp_crud_uses_live_gui_and_stable_ids_across_save_and_reopen(cx: &mut gpui::T
         call(host,"record_tag",json!({"request_id":id,"record_id":version_id,"tag":"baseline"}),cx);
         call(host,"request_update",json!({"request_id":id,"draft":{"body":"changed"}}),cx);
         call(host,"record_restore",json!({"request_id":id,"record_id":version_id}),cx);
-        assert_eq!(host.body.read(cx).content(),"{\"hello\":true}");
+        assert_eq!(
+            host.request_config.read(cx).body.read(cx).content(),
+            "{\"hello\":true}"
+        );
         let other=call(host,"request_create",json!({"collection":"API","path":"A/B","name":"Other"}),cx)["request_id"].as_str().unwrap().to_owned();
         call(host,"tree_move",json!({"source":{"request_id":id},"target":{"collection":"API","path":"A/B"},"placement":"inside"}),cx);
         call(host,"directory_rename",json!({"collection":"API","path":"A","name":"Renamed"}),cx);

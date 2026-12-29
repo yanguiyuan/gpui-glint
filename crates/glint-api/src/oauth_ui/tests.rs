@@ -61,7 +61,8 @@ mod auth_profile_tests {
                 ..host.snapshot(cx)
             };
             host.load(&draft, cx);
-            host.config = 1;
+            host.request_config
+                .update(cx, |cfg, cx| cfg.set_config(1, cx));
             host
         });
         let client = window.debug_bounds("oauth-client-id").unwrap();
@@ -148,7 +149,8 @@ mod auth_profile_tests {
             );
             host.workspace.collections.push(groups);
             host.add_request(cx);
-            host.config = 1;
+            host.request_config
+                .update(cx, |cfg, cx| cfg.set_config(1, cx));
             host.change_auth_mode(1, false, cx);
             host
         });
@@ -352,7 +354,8 @@ mod core_tests {
                 .collections
                 .push(RequestGroups::create_collection("OAuth", &[]).unwrap());
             host.add_request(cx);
-            host.config = 1;
+            host.request_config
+                .update(cx, |cfg, cx| cfg.set_config(1, cx));
             host.authentication.update(cx, |field, cx| {
                 field.set_selected(Some("oauth2".into()), cx)
             });
@@ -424,7 +427,8 @@ mod core_tests {
                 .collections
                 .push(RequestGroups::create_collection("OAuth", &[]).unwrap());
             host.add_request(cx);
-            host.config = 1;
+            host.request_config
+                .update(cx, |cfg, cx| cfg.set_config(1, cx));
             host.authentication.update(cx, |field, cx| {
                 field.set_selected(Some("oauth2".into()), cx)
             });
@@ -526,7 +530,8 @@ mod preset_tests {
                 .collections
                 .push(RequestGroups::create_collection("OAuth", &[]).unwrap());
             host.add_request(cx);
-            host.config = 1;
+            host.request_config
+                .update(cx, |cfg, cx| cfg.set_config(1, cx));
             host.authentication.update(cx, |field, cx| {
                 field.set_selected(Some("oauth2".into()), cx)
             });

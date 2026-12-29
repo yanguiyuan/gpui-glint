@@ -20,7 +20,7 @@
 | --- | ---: | ---: | --- | --- | ---: | --- |
 | `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；2 个返回 `Stateful<Div>` 的 `IntoElement`（`Button` / `IconButton`） | 0 | P4 |
 | `glint-agent` | 106,965 | 168 | **0 / 0（已迁移）** | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P2 / P3 |
-| `glint-api` | 60,856 | 96 | **0 / 0（已迁移）** | `Workbench`（零 `WeakEntity<Workbench>`；已抽出 `ActivityPanel`、`ExtractorCell`、`OAuthView`、`WebSocketView`） | 11 | P2-API-1 后续波次 |
+| `glint-api` | 60,856 | 96 | **0 / 0（已迁移）** | `Workbench`（零 `WeakEntity<Workbench>`；已抽出 `ActivityPanel`、`ExtractorCell`、`OAuthView`、`WebSocketView`、`CollectionTreeSidebar`、`ResponsePanel`、`RequestConfigView`） | 11 | P2-API-1 后续波次 |
 | `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
 | `glint-app` | 11,647 | 21 | **0 / 0（已迁移）** | `Applications`（9 个 `impl` 文件） | 9 | P2 |
 | `glint-db` | 7,981 | 21 | **0 / 0（已迁移）** | `DbWorkbench`（薄 L1 协调器，零 `park/restore`，独立 `TableTabView`/`SqlTabView`/`SchemaSidebar`/Dialog 实体） | **0（标杆完成）** | 完成 |
@@ -88,14 +88,16 @@
 - [x] **P2-DB-3 Tab 实体化**：抽出 `TableTabView`（`table_tab_ui/{mod,views}.rs`）与 `SqlTabView`（`sql_tab_ui.rs`），彻底删除 `park_active_tab` / `restore_tab` / `OpenTableState` / `OpenSqlState`，实现多 SQL Tab 并发查询（含新增单测 `multiple_sql_tabs_maintain_independent_state_and_results`）。
 - [x] **P2-DB-4 侧边栏与宿主瘦身**：抽出 `SchemaSidebar`（`sidebar_ui.rs`），将 `DbWorkspace` 收敛为薄协调器 `DbWorkbench`（`workbench.rs` + `shell_ui.rs`，保留 `pub use workbench::DbWorkbench as DbWorkspace;` 兼容 `glint-workbench`）。
 
-### 4.2 `crates/glint-api`（P2-API-2 已完成；P2-API-1 第一波 `ActivityPanel`、第二波 `OAuthView` 与第三波 `WebSocketView` 已完成）
+### 4.2 `crates/glint-api`（P2-API-2 已完成；P2-API-1 第一至五波 B 已完成）
 
-- [ ] **P2-API-1 独立大页迁移为 `Entity + EventEmitter`**（参照标杆：`proxy_ui/`、`environment_ui/`、`mcp_history_ui/`、`curl_ui.rs`、`activity_ui.rs`、`oauth_ui/`、`websocket_ui/`）：
+- [ ] **P2-API-1 独立大页迁移为 `Entity + EventEmitter`**（参照标杆：`proxy_ui/`、`environment_ui/`、`mcp_history_ui/`、`curl_ui.rs`、`activity_ui.rs`、`oauth_ui/`、`websocket_ui/`、`collection_ui/`、`response_ui/`、`request_config_ui/`）：
   - [x] **第一波**：`activity_ui.rs` + `history_ui.rs` + `version_tags.rs` → 独立 `ActivityPanel` + `ActivityPanelEvent`（删除 2 个分散文件与 5 个宿主字段）
   - [x] **第二波**：`oauth_ui.rs`（1,853 行）→ `oauth_ui/{mod,views,host,tests}.rs`（独立 `OAuthView` + `OAuthEvent` + `OAuthHostContext`，零反向引用）
   - [x] **第三波**：`websocket_ui.rs`（1,797 行）→ `websocket_ui/{mod,views,host,tests}.rs`（独立 `WebSocketView` + `WebSocketEvent` + `WebSocketHostContext`，保留 `swap_session` 兼容后台会话与独立窗口，零反向引用）
-  - [ ] `collection_ui.rs` + `collection_tree_ui.rs`（1,532 行）→ `CollectionView` / `CollectionTreeSidebar`
-  - [ ] `request_editor.rs` + `request_config_ui.rs` + `response_ui.rs` + `request_window.rs` → `RequestWorkspaceView` / `ResponsePanel`
+  - [x] **第四波**：`collection_ui.rs` + `collection_tree_ui.rs` + `tree_delete_ui.rs`（1,922 行）→ `collection_ui/{mod,views,host,tests}.rs`（独立 `CollectionTreeSidebar` + `CollectionTreeEvent` + `CollectionTreeHostContext`，移除 9 个分散宿主字段，零反向引用）
+  - [x] **第五波 A**：`response_ui.rs`（1,042 行）+ `json_picker_ui.rs` 响应选取视图方法 → `response_ui/{mod,views,host,tests}.rs`（独立 `ResponsePanel` + `ResponsePanelEvent` + `ResponsePanelHostContext`，移除 21 个分散宿主字段，零反向引用）
+  - [x] **第五波 B**：`request_config_ui.rs`（675 行）+ `pair_ui.rs` 表格状态与单测 → `request_config_ui/{mod,pairs,views,host,tests}.rs`（独立 `RequestConfigView` + `RequestConfigEvent` + `RequestConfigHostContext` + `PairTableContext`，移除 23 个分散宿主字段，分离 `row_subscriptions`/`table_subscriptions`，零反向引用）
+  - [ ] `request_editor.rs` + `request_window.rs` → `RequestWorkspaceView`
   - [ ] `mcp_ui/`、`background_tasks_ui.rs`、`plugin_ui/`
 - [x] **P2-API-2 清理反向耦合与补齐事件协议**：已将 `json_picker.rs` 拆分为纯 L3 `json_path.rs`（零 `use gpui`）与单向 L2 `json_picker_ui.rs`（`ExtractorCell` + `ExtractorCellEvent`），实现全 crate **0 处 `WeakEntity<Workbench>`**；并已确认 `directory_ui.rs`、`proxy_capture_ui.rs`、`request_preview_ui.rs`、`tool_history_sidebar.rs`、`version_diff.rs` 均为无反向引用的独立实体。
 

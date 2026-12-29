@@ -274,20 +274,9 @@ impl Workbench {
                 "读取请求 Cookie",
             ));
         }
-        for row in self
-            .params
-            .iter()
-            .chain(self.headers.iter())
-            .chain(self.cookies.iter())
-            .chain(self.form.iter())
-        {
-            for entry in [&row.key, &row.value] {
-                entry.update(cx, |entry, cx| {
-                    entry.set_reference_resolver(Some(resolver.clone()), cx);
-                    entry.set_completions(completions.clone(), cx)
-                });
-            }
-        }
+        self.request_config.update(cx, |cfg, cx| {
+            cfg.set_reference_inputs(resolver.clone(), completions.clone(), cx);
+        });
         let oauth_resolver = template::TemplateResolver::new(&self.active_environment_values(cx));
         let oauth_resolver: TextReferenceResolver =
             std::rc::Rc::new(move |expression| oauth_resolver.resolve(expression));
@@ -300,10 +289,6 @@ impl Workbench {
                 field.set_completions(completions.clone(), cx)
             });
         }
-        self.body.update(cx, |body, cx| {
-            body.set_reference_resolver(Some(resolver.clone()), cx);
-            body.set_completions(completions.clone(), cx);
-        });
         self.sync_extractor_cells(cx);
         if let Some(editor) = &self.directory_settings {
             let collection = self

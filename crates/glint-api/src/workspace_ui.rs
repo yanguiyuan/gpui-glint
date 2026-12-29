@@ -436,8 +436,8 @@ mod tests {
                 .update(cx, |e, cx| e.set_value("原项目", cx));
             host.save_group(cx);
             host.add_request(cx);
-            host.body
-                .update(cx, |e, cx| e.set_content("unsaved body", cx));
+            let body = host.request_config.read(cx).body.clone();
+            body.update(cx, |e, cx| e.set_content("unsaved body", cx));
             host
         });
         let trigger = window.debug_bounds("workspace-switcher").unwrap();
@@ -460,7 +460,8 @@ mod tests {
                 .update(cx, |e, cx| e.set_value("另一个项目", cx));
             host.save_group(cx);
             host.add_request(cx);
-            host.body.update(cx, |e, cx| e.set_content("B body", cx));
+            let body = host.request_config.read(cx).body.clone();
+            body.update(cx, |e, cx| e.set_content("B body", cx));
             (
                 host.workspace.storage.workspace_id.clone(),
                 host.oauth_namespace.clone(),

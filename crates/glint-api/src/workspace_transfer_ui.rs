@@ -378,8 +378,8 @@ mod tests {
             row.name.update(cx, |e, cx| e.set_value("secret", cx));
             row.value
                 .update(cx, |e, cx| e.set_value("unsaved environment value", cx));
-            host.body
-                .update(cx, |e, cx| e.set_content("unsaved migration body", cx));
+            let body = host.request_config.read(cx).body.clone();
+            body.update(cx, |e, cx| e.set_content("unsaved migration body", cx));
             host
         });
         click(window, "workspace-switcher");

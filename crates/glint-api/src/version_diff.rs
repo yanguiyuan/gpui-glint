@@ -227,8 +227,8 @@ mod tests {
             h.add_request(cx);
             h.endpoint
                 .update(cx, |e, cx| e.set_text("https://example.test/v2", cx));
-            h.body
-                .update(cx, |e, cx| e.set_content("first line\nsecond line", cx));
+            let body = h.request_config.read(cx).body.clone();
+            body.update(cx, |e, cx| e.set_content("first line\nsecond line", cx));
             h.save(cx);
             h.endpoint
                 .update(cx, |e, cx| e.set_text("https://example.test/unsaved", cx));

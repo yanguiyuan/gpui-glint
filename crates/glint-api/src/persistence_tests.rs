@@ -41,13 +41,18 @@ fn template_suggestions_follow_global_environment_and_extraction(cx: &mut gpui::
             host.environment.update(cx, |_, cx| {
                 cx.emit(SelectEvent::Changed(index.to_string().into()))
             });
-            host.params[0].value.update(cx, |entry, cx| {
+            let value = host.request_config.read(cx).params[0].value.clone();
+            value.update(cx, |entry, cx| {
                 entry.set_value(if index == 0 { "{{uu" } else { "{{tok" }, cx)
             });
         });
         window.update(|window, cx| {
             host.update(cx, |host, cx| {
-                window.focus(&host.params[0].value.read(cx).focus_handle(cx), cx)
+                let focus = host.request_config.read(cx).params[0]
+                    .value
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus, cx)
             });
         });
         window.update(|window, _| window.refresh());
@@ -57,7 +62,10 @@ fn template_suggestions_follow_global_environment_and_extraction(cx: &mut gpui::
         );
         window.simulate_keystrokes("tab");
         host.update(window, |host, cx| {
-            assert_eq!(host.params[0].value.read(cx).value(), expected)
+            assert_eq!(
+                host.request_config.read(cx).params[0].value.read(cx).value(),
+                expected
+            )
         });
     }
     window.update(|window, cx| {
@@ -86,15 +94,18 @@ fn template_suggestions_follow_global_environment_and_extraction(cx: &mut gpui::
                 cx,
             )
             .unwrap();
-            host.params[0]
-                .value
-                .update(cx, |entry, cx| entry.set_value("{{new_", cx));
-            window.focus(&host.params[0].value.read(cx).focus_handle(cx), cx);
+            let value = host.request_config.read(cx).params[0].value.clone();
+            value.update(cx, |entry, cx| entry.set_value("{{new_", cx));
+            let focus = value.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
         });
     });
     window.simulate_keystrokes("enter");
     host.update(window, |host, cx| {
-        assert_eq!(host.params[0].value.read(cx).value(), "{{new_token}}")
+        assert_eq!(
+            host.request_config.read(cx).params[0].value.read(cx).value(),
+            "{{new_token}}"
+        )
     });
 }
 
@@ -337,8 +348,10 @@ fn native_tree_drag_reorders_moves_and_persists(cx: &mut gpui::TestAppContext) {
         assert!(host.workspace.collections[1].contains("Folder"));
     });
     host.update(window, |host, cx| {
-        host.collapsed_directories.insert((1, "Folder".into()));
-        cx.notify();
+        host.collection_tree.update(cx, |tree, cx| {
+            tree.collapsed_directories.insert((1, "Folder".into()));
+            cx.notify();
+        });
     });
     let source = window.debug_bounds("request-directory:1:").unwrap();
     let target = window.debug_bounds("request-directory:0:").unwrap();
@@ -347,9 +360,14 @@ fn native_tree_drag_reorders_moves_and_persists(cx: &mut gpui::TestAppContext) {
         source.center(),
         point(target.center().x, target.top() + px(2.)),
     );
-    host.update(window, |host, _| {
+    host.read_with(window, |host, cx| {
         assert_eq!(host.workspace.collections[0].collection, "Other");
-        assert!(host.collapsed_directories.contains(&(0, "Folder".into())));
+        assert!(
+            host.collection_tree
+                .read(cx)
+                .collapsed_directories
+                .contains(&(0, "Folder".into()))
+        );
     });
     let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, _| {
@@ -424,10 +442,11 @@ fn history_click_restores_matching_response_headers_and_preview(cx: &mut gpui::T
         host.update(window, |host, cx| {
             assert_eq!(host.status, Some(status));
             assert_eq!(host.response_data.as_ref().unwrap().text, text);
-            assert_eq!(host.response.read(cx).content(), text);
-            assert_eq!(host.response_header_entries[0][1].read(cx).value(), text);
+            let panel = host.response_view.read(cx);
+            assert_eq!(panel.response.read(cx).content(), text);
+            assert_eq!(panel.response_header_entries[0][1].read(cx).value(), text);
             assert_eq!(
-                host.request_preview.read(cx).content(),
+                panel.request_preview.read(cx).content(),
                 format!("GET /{text}")
             );
             assert_eq!(host.workspace.entries[0].traces[0].message, text);
@@ -435,11 +454,11 @@ fn history_click_restores_matching_response_headers_and_preview(cx: &mut gpui::T
     }
     let bounds = window.debug_bounds("history-record-2").unwrap();
     window.simulate_click(bounds.center(), gpui::Modifiers::default());
-    host.update(window, |host, _| {
+    host.update(window, |host, cx| {
         assert!(
             host.response_data.is_none()
                 && host.status.is_none()
-                && host.response_header_entries.is_empty()
+                && host.response_view.read(cx).response_header_entries.is_empty()
         );
         assert!(host.notice.contains("未保存响应"));
     });
@@ -476,7 +495,8 @@ fn tls_setting_click_persists_and_restores_per_request(cx: &mut gpui::TestAppCon
             .update(cx, |entry, cx| entry.set_value("API", cx));
         host.save_group(cx);
         host.add_request(cx);
-        host.config = 4;
+        host.request_config
+            .update(cx, |cfg, cx| cfg.set_config(4, cx));
         host
     });
     let bounds = window.debug_bounds("skip-tls-verification").unwrap();
@@ -557,25 +577,28 @@ fn request_tree_menus_create_root_and_nested_requests_without_toggling_folders(
         .debug_bounds("directory-menu:0:")
         .expect("hover reveals a single menu trigger");
     window.simulate_click(more.center(), gpui::Modifiers::default());
-    host.update(window, |host, _| {
-        assert_eq!(host.tree_menu, Some((0, String::new())));
-        assert!(!host.collapsed_directories.contains(&(0, String::new())));
+    host.read_with(window, |host, cx| {
+        let tree = host.collection_tree.read(cx);
+        assert_eq!(tree.tree_menu, Some((0, String::new())));
+        assert!(!tree.collapsed_directories.contains(&(0, String::new())));
     });
     assert!(window.debug_bounds("directory-menu-action:0::2").is_some());
     let new_request = window.debug_bounds("directory-menu-action:0::0").unwrap();
     window.simulate_click(new_request.center(), gpui::Modifiers::default());
-    host.update(window, |host, _| {
+    host.read_with(window, |host, cx| {
         assert_eq!(host.workspace.len(), 3);
         assert!(host.workspace.entries[2].request.group.is_empty());
-        assert!(host.tree_menu.is_none());
+        assert!(host.collection_tree.read(cx).tree_menu.is_none());
     });
     let folder = window
         .debug_bounds("request-directory:0:目录/子目录")
         .unwrap();
     window.simulate_click(folder.center(), gpui::Modifiers::default());
-    host.update(window, |host, _| {
+    host.read_with(window, |host, cx| {
         assert!(
-            host.collapsed_directories
+            host.collection_tree
+                .read(cx)
+                .collapsed_directories
                 .contains(&(0, "目录/子目录".into()))
         )
     });
@@ -585,14 +608,18 @@ fn request_tree_menus_create_root_and_nested_requests_without_toggling_folders(
     });
     let more = window.debug_bounds("directory-menu:0:目录/子目录").unwrap();
     window.simulate_click(more.center(), gpui::Modifiers::default());
-    host.update(window, |host, _| {
+    host.read_with(window, |host, cx| {
         assert!(
-            host.collapsed_directories
+            host.collection_tree
+                .read(cx)
+                .collapsed_directories
                 .contains(&(0, "目录/子目录".into()))
         )
     });
     window.simulate_keystrokes("escape");
-    host.update(window, |host, _| assert!(host.tree_menu.is_none()));
+    host.read_with(window, |host, cx| {
+        assert!(host.collection_tree.read(cx).tree_menu.is_none())
+    });
     window.simulate_click(more.center(), gpui::Modifiers::default());
     let create_folder = window
         .debug_bounds("directory-menu-action:0:目录/子目录:1")
@@ -632,9 +659,10 @@ fn form_body_mode_edits_switches_versions_and_survives_restart(cx: &mut gpui::Te
             .update(cx, |entry, cx| entry.set_value("API", cx));
         host.save_group(cx);
         host.add_request(cx);
-        host.body
-            .update(cx, |body, cx| body.set_content(r#"{"raw":true}"#, cx));
-        host.config = 3;
+        let body = host.request_config.read(cx).body.clone();
+        body.update(cx, |body, cx| body.set_content(r#"{"raw":true}"#, cx));
+        host.request_config
+            .update(cx, |cfg, cx| cfg.set_config(3, cx));
         host.show_activity = false;
         host
     });
@@ -644,18 +672,20 @@ fn form_body_mode_edits_switches_versions_and_survives_restart(cx: &mut gpui::Te
         gpui::Modifiers::default(),
     );
     host.update(window, |host, cx| {
-        assert_eq!(host.body_format, BodyFormat::UrlEncoded);
-        host.form_table
-            .update(cx, |_, cx| cx.emit(TableEvent::AddRow));
+        let (body_format, form_table) = {
+            let cfg = host.request_config.read(cx);
+            (cfg.body_format, cfg.form_table.clone())
+        };
+        assert_eq!(body_format, BodyFormat::UrlEncoded);
+        form_table.update(cx, |_, cx| cx.emit(TableEvent::AddRow));
     });
     host.update(window, |host, cx| {
-        assert_eq!(host.form.len(), 1);
-        host.form[0]
-            .key
-            .update(cx, |entry, cx| entry.set_value("token", cx));
-        host.form[0]
-            .value
-            .update(cx, |entry, cx| entry.set_value("{{api_token}}", cx));
+        let form = &host.request_config.read(cx).form;
+        assert_eq!(form.len(), 1);
+        let key = form[0].key.clone();
+        let value = form[0].value.clone();
+        key.update(cx, |entry, cx| entry.set_value("token", cx));
+        value.update(cx, |entry, cx| entry.set_value("{{api_token}}", cx));
         host.save(cx);
     });
     let format = window.debug_bounds("request-body-format").unwrap();
@@ -664,17 +694,21 @@ fn form_body_mode_edits_switches_versions_and_survives_restart(cx: &mut gpui::Te
         gpui::Modifiers::default(),
     );
     host.update(window, |host, cx| {
-        assert_eq!(host.body_format, BodyFormat::Raw);
-        assert_eq!(host.body.read(cx).content(), r#"{"raw":true}"#);
+        let cfg = host.request_config.read(cx);
+        assert_eq!(cfg.body_format, BodyFormat::Raw);
+        assert_eq!(cfg.body.read(cx).content(), r#"{"raw":true}"#);
         let saved = host.workspace.entries[0].request.versions[0].draft.clone();
         host.load(&saved, cx);
         assert_eq!(host.snapshot(cx).body_format, BodyFormat::UrlEncoded);
         assert_eq!(host.snapshot(cx).form[0].value, "{{api_token}}");
         host.add_request(cx);
-        assert_eq!(host.body_format, BodyFormat::Raw);
-        assert!(host.form.is_empty());
+        assert_eq!(host.request_config.read(cx).body_format, BodyFormat::Raw);
+        assert!(host.request_config.read(cx).form.is_empty());
         host.choose(0, cx);
-        assert_eq!(host.body_format, BodyFormat::UrlEncoded);
+        assert_eq!(
+            host.request_config.read(cx).body_format,
+            BodyFormat::UrlEncoded
+        );
         host.persist(cx);
     });
     let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
@@ -785,7 +819,8 @@ fn request_body_card_scrolls_fully_above_response_panel(cx: &mut gpui::TestAppCo
             draft.method = method.into();
             draft.body = (0..40).map(|i| format!("line {i}\n")).collect();
             host.load(&draft, cx);
-            host.config = 3;
+            host.request_config
+                .update(cx, |cfg, cx| cfg.set_config(3, cx));
             host
         });
         let scroll = gpui::ScrollHandle::new();
@@ -856,15 +891,20 @@ fn response_search_shortcuts_open_and_focus_inline_controls(cx: &mut gpui::TestA
         });
         window.simulate_keystrokes(shortcut);
         let focus = host.update(window, |host, cx| {
-            assert!(host.show_response_search);
-            assert_eq!(host.response_tab, 0);
-            host.response_search.focus_handle(cx)
+            let panel = host.response_view.read(cx);
+            assert!(panel.show_response_search);
+            assert_eq!(panel.response_tab, 0);
+            panel.response_search.focus_handle(cx)
         });
         window.update(|window, _| assert!(focus.is_focused(window)));
         window.simulate_keystrokes(shortcut);
-        host.update(window, |host, _| assert!(host.show_response_search));
+        host.update(window, |host, cx| {
+            assert!(host.response_view.read(cx).show_response_search)
+        });
         window.simulate_keystrokes("escape");
-        host.update(window, |host, _| assert!(!host.show_response_search));
+        host.update(window, |host, cx| {
+            assert!(!host.response_view.read(cx).show_response_search)
+        });
     }
 }
 
@@ -927,43 +967,48 @@ fn response_search_opens_cycles_refreshes_and_closes(cx: &mut gpui::TestAppConte
             <= toolbar.right()
     );
     let focus = host.update(window, |host, cx| {
-        assert!(host.show_response_search);
-        host.response_search.focus_handle(cx)
+        let panel = host.response_view.read(cx);
+        assert!(panel.show_response_search);
+        panel.response_search.focus_handle(cx)
     });
     window.update(|window, _| assert!(focus.is_focused(window)));
     window.simulate_input("rust");
-    host.update(window, |host, _| {
-        assert_eq!(host.response_search_count, 2);
-        assert_eq!(host.response_search_index, Some(0));
+    host.update(window, |host, cx| {
+        let panel = host.response_view.read(cx);
+        assert_eq!(panel.response_search_count, 2);
+        assert_eq!(panel.response_search_index, Some(0));
     });
     window.simulate_keystrokes("enter");
-    host.update(window, |host, _| {
-        assert_eq!(host.response_search_index, Some(1))
+    host.update(window, |host, cx| {
+        assert_eq!(host.response_view.read(cx).response_search_index, Some(1))
     });
     window.simulate_keystrokes("enter");
-    host.update(window, |host, _| {
-        assert_eq!(host.response_search_index, Some(0))
+    host.update(window, |host, cx| {
+        assert_eq!(host.response_view.read(cx).response_search_index, Some(0))
     });
     window.simulate_keystrokes("shift-enter");
     host.update(window, |host, cx| {
-        assert_eq!(host.response_search_index, Some(1));
+        assert_eq!(host.response_view.read(cx).response_search_index, Some(1));
         host.response_data.as_mut().unwrap().text = "RUST 新响应".into();
         host.update_response(cx);
-        assert_eq!(host.response_search_count, 1);
-        assert_eq!(host.response_search_index, Some(0));
-        host.response_search
-            .update(cx, |entry, cx| entry.set_value("不存在", cx));
+        let panel = host.response_view.read(cx);
+        assert_eq!(panel.response_search_count, 1);
+        assert_eq!(panel.response_search_index, Some(0));
+        let search = panel.response_search.clone();
+        search.update(cx, |entry, cx| entry.set_value("不存在", cx));
     });
     window.run_until_parked();
-    host.update(window, |host, _| {
-        assert_eq!(host.response_search_count, 0);
-        assert_eq!(host.response_search_index, None);
+    host.update(window, |host, cx| {
+        let panel = host.response_view.read(cx);
+        assert_eq!(panel.response_search_count, 0);
+        assert_eq!(panel.response_search_index, None);
     });
     window.simulate_keystrokes("escape");
     host.update(window, |host, cx| {
-        assert!(!host.show_response_search);
-        assert_eq!(host.response.read(cx).search_query(), "");
-        assert_eq!(host.response_content(), "RUST 新响应");
+        let panel = host.response_view.read(cx);
+        assert!(!panel.show_response_search);
+        assert_eq!(panel.response.read(cx).search_query(), "");
+        assert_eq!(host.response_content(cx), "RUST 新响应");
     });
     drop(host);
     std::fs::remove_file(path).unwrap();
@@ -996,7 +1041,8 @@ fn many_response_headers_scroll_within_the_panel(cx: &mut gpui::TestAppContext) 
         let store = storage::Store::open(&path).unwrap();
         let mut host = Workbench::with_store(store, cx);
         host.add_request(cx);
-        host.response_tab = 1;
+        host.response_view
+            .update(cx, |panel, cx| panel.set_tab(1, cx));
         host.response_data = Some(HttpResponse {
             status: 200,
             headers: (0..60)
@@ -1015,7 +1061,9 @@ fn many_response_headers_scroll_within_the_panel(cx: &mut gpui::TestAppContext) 
         host
     });
     let (_, window) = cx.add_window_view(|_, _| ResponsePanel(host.clone()));
-    let scroll = host.update(window, |host, _| host.response_headers_scroll.clone());
+    let scroll = host.update(window, |host, cx| {
+        host.response_view.read(cx).response_headers_scroll.clone()
+    });
     assert!(scroll.bounds().bottom() <= px(215.));
     assert!(scroll.bounds().size.width <= px(480.));
     // Every repeated header remains a row, well beyond the viewport.
@@ -1030,7 +1078,11 @@ fn many_response_headers_scroll_within_the_panel(cx: &mut gpui::TestAppContext) 
     window.simulate_keystrokes("backspace");
     host.update(window, |host, cx| {
         assert_eq!(
-            host.response_header_entries[0][1].read(cx).value(),
+            host.response_view
+                .read(cx)
+                .response_header_entries[0][1]
+                .read(cx)
+                .value(),
             format!("cookie-0={}", "x".repeat(600))
         )
     });
@@ -1253,7 +1305,8 @@ fn edits_and_environment_save_survive_workbench_restart(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     let serializations = host.update(cx, |host, _| host.workspace.storage.serializations);
     host.update(cx, |host, cx| {
-        host.response_tab = 1;
+        host.response_view
+            .update(cx, |panel, cx| panel.set_tab(1, cx));
         host.show_activity = false;
         cx.notify();
     });

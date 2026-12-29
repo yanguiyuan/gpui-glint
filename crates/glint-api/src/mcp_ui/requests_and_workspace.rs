@@ -138,11 +138,10 @@ impl Workbench {
                 self.selected_history = None;
                 self.directory_settings = None;
                 self.group_edit = None;
-                self.tree_menu = None;
-                self.tree_delete = None;
+                self.collection_tree
+                    .update(cx, |tree, cx| tree.clear_all_state(cx));
                 self.activity_panel
                     .update(cx, |panel, _| panel.clear_popovers());
-                self.collapsed_directories.clear();
                 self.mcp_environment_options(selected_environment, cx);
                 let snapshot = self.environment_snapshot(cx);
                 self.variables
@@ -202,7 +201,8 @@ impl Workbench {
                         .update(cx, |view, cx| view.reset_all(snapshot, true, false, cx));
                 }
                 self.directory_settings = None;
-                self.collapsed_directories.clear();
+                self.collection_tree
+                    .update(cx, |tree, cx| tree.expand_all(cx));
                 self.current_collection = 0;
                 self.current_directory.clear();
                 json!({"deleted":old})
@@ -224,14 +224,16 @@ impl Workbench {
                         self.workspace
                             .rename_directory(c, old, text(&args, "name")?)?;
                         self.current_directory.clear();
-                        self.collapsed_directories.clear();
+                        self.collection_tree
+                            .update(cx, |tree, cx| tree.expand_all(cx));
                         json!({"renamed":true})
                     }
                     _ => {
                         let path = text(&args, "path")?;
                         self.workspace.delete_directory(c, path)?;
                         self.current_directory.clear();
-                        self.collapsed_directories.clear();
+                        self.collection_tree
+                            .update(cx, |tree, cx| tree.expand_all(cx));
                         json!({"deleted":path,"requests_preserved":true})
                     }
                 }

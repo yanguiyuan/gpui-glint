@@ -264,7 +264,10 @@ mod tests {
         let editor = open(&host, 1, window);
         editor.update(window, |editor, cx| {
             assert_eq!(editor.snapshot(cx).triggers.len(), 1);
-            assert_eq!(editor.trigger_requests.as_ref().unwrap().len(), 2);
+            assert_eq!(
+                editor.request_config.read(cx).trigger_requests.as_ref().unwrap().len(),
+                2
+            );
             editor.send(cx);
         });
         wait_for(window, |window| {
@@ -306,12 +309,14 @@ mod tests {
         let (host, window) = cx.add_window_view(|_, cx| setup(&path, cx));
         let editor = open(&host, 0, window);
         editor.update(window, |editor, cx| {
-            editor.config = 3;
+            editor
+                .request_config
+                .update(cx, |cfg, cx| cfg.set_config(3, cx));
             cx.notify();
         });
         let child = child_for(&editor, window);
         assert_eq!(open(&host, 0, window).entity_id(), editor.entity_id());
-        let body = editor.read_with(window, |editor, _| editor.body.clone());
+        let body = editor.read_with(window, |editor, cx| editor.request_config.read(cx).body.clone());
         window.update(|window, cx| window.focus(&body.focus_handle(cx), cx));
         window.simulate_input("from main");
         window.run_until_parked();
@@ -449,8 +454,8 @@ mod tests {
         let http_window = child_for(&http, window);
         host.update(window, |h, cx| {
             h.add_request(cx);
-            h.body
-                .update(cx, |body, cx| body.set_content("main stays here", cx));
+            let body = h.request_config.read(cx).body.clone();
+            body.update(cx, |body, cx| body.set_content("main stays here", cx));
         });
         let mut http_context = gpui::VisualTestContext::from_window(http_window.into(), window);
         for event in 1..=2 {
@@ -702,7 +707,8 @@ impl Workbench {
         } else {
             self.capture_draft(cx);
             if index == self.active {
-                self.html_preview = false;
+                self.response_view
+                    .update(cx, |panel, _| panel.html_preview = false);
             }
             let record = &self.workspace.entries[index];
             let data = storage::Workspace {
@@ -739,7 +745,7 @@ impl Workbench {
             let namespace = self.oauth_namespace.clone();
             let owner = cx.entity();
             let config = if index == self.active {
-                self.config
+                self.request_config.read(cx).config
             } else if matches!(
                 record.request.draft.method.as_str(),
                 "POST" | "PUT" | "PATCH" | "WS"
@@ -793,7 +799,9 @@ impl Workbench {
                     None,
                     cx,
                 );
-                editor.trigger_requests = Some(requests_snapshot);
+                editor
+                    .request_config
+                    .update(cx, |cfg, _| cfg.trigger_requests = Some(requests_snapshot));
                 editor.sync_pair_tables(cx);
                 editor.request_binding = Some(Binding {
                     namespace: namespace.clone(),
@@ -810,7 +818,9 @@ impl Workbench {
                             })
                             .map_err(|_| "工作区已关闭，无法打开代理授权浏览器".to_owned())?
                     }));
-                editor.config = config;
+                editor
+                    .request_config
+                    .update(cx, |cfg, cx| cfg.set_config(config, cx));
                 editor.current_versions[0] = selected_version;
                 editor.trace_started = trace_started;
                 editor.error = error;
@@ -1088,7 +1098,9 @@ impl Workbench {
                 let environment_changed = editor.workspace.environments
                     != self.workspace.environments
                     || editor.selected_environment(cx) != selected;
-                editor.trigger_requests = Some(requests_snapshot.clone());
+                editor
+                    .request_config
+                    .update(cx, |cfg, _| cfg.trigger_requests = Some(requests_snapshot.clone()));
                 editor.sync_pair_tables(cx);
                 editor.workspace.collections = self.workspace.collections.clone();
                 editor.sync_inherited_auth(cx);

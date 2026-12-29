@@ -245,17 +245,7 @@ impl Workbench {
         if let Some(editor) = self.shared_request_editor(self.active) {
             return editor.read(cx).snapshot(cx);
         }
-        let pairs = |rows: &[PairInput]| {
-            rows.iter()
-                .map(|r| Pair {
-                    enabled: r.enabled,
-                    key: r.key.read(cx).value().into(),
-                    value: r.value.read(cx).value().into(),
-                    note: r.note.read(cx).value().into(),
-                    expires_in: r.expires_in.read(cx).value().into(),
-                })
-                .collect()
-        };
+        let fields = self.request_config.read(cx).snapshot_fields(cx);
         let (websocket_follow_latest, websocket_raw) = {
             let ws = self.ws.read(cx);
             (ws.follow_latest, ws.raw)
@@ -281,28 +271,16 @@ impl Workbench {
                 .map(|s| s.to_string())
                 .unwrap_or("GET".into()),
             url: self.endpoint.read(cx).value().text.to_string(),
-            body: self.body.read(cx).content().into(),
-            body_format: self.body_format,
-            binary_body: self.binary_body.clone(),
-            binary_file_variable: self.binary_file_variable.clone(),
-            form: pairs(&self.form),
-            params: pairs(&self.params),
-            headers: pairs(&self.headers),
-            cookies: pairs(&self.cookies),
-            extractors: pairs(&self.extractors),
-            triggers: self
-                .trigger_rows
-                .iter()
-                .map(|row| model::Trigger {
-                    enabled: row.enabled,
-                    condition: model::TriggerCondition::VariableExpired {
-                        variable: row.key.read(cx).value().to_owned(),
-                    },
-                    action: model::TriggerAction::RunRequest {
-                        request_id: row.value.read(cx).value().to_owned(),
-                    },
-                })
-                .collect(),
+            body: fields.body,
+            body_format: fields.body_format,
+            binary_body: fields.binary_body,
+            binary_file_variable: fields.binary_file_variable,
+            form: fields.form,
+            params: fields.params,
+            headers: fields.headers,
+            cookies: fields.cookies,
+            extractors: fields.extractors,
+            triggers: fields.triggers,
             oauth: (self.authentication.read(cx).value().selected.as_deref() == Some("oauth2"))
                 .then(|| self.oauth.read(cx).snapshot(cx)),
             auth_profile: self
@@ -315,12 +293,11 @@ impl Workbench {
                 .map(str::to_owned),
             token: self.authentication.read(cx).value().text.to_string(),
             auth: self.authentication.read(cx).value().selected.as_deref() == Some("bearer"),
-            skip_tls_verification: self.skip_tls_verification,
+            skip_tls_verification: fields.skip_tls_verification,
         }
     }
 
     pub(super) fn load(&mut self, draft: &Draft, cx: &mut Context<Self>) {
-        self.pair_delete = None;
         let was_active = {
             let ws = self.ws.read(cx);
             ws.active || ws.commands.is_some()
@@ -358,7 +335,6 @@ impl Workbench {
             view.load(resolved.oauth.clone().unwrap_or_default(), cx);
             view.set_inherited_mode(if resolved.oauth.is_some() { 2 } else { 1 });
         });
-        self.skip_tls_verification = draft.skip_tls_verification;
         let options = self.request_auth_options();
         self.authentication.update(cx, |field, cx| {
             field.set_options(options, cx);
@@ -385,45 +361,23 @@ impl Workbench {
             field.set_selected(Some(draft.method.clone().into()), cx);
             field.set_text(draft.url.clone(), cx);
         });
-        self.body
-            .update(cx, |editor, cx| editor.set_content(draft.body.clone(), cx));
-        self.row_subscriptions.clear();
-        self.params = draft.params.iter().map(|p| self.pair(p, cx)).collect();
-        self.headers = draft.headers.iter().map(|p| self.pair(p, cx)).collect();
-        self.cookies = draft.cookies.iter().map(|p| self.pair(p, cx)).collect();
-        self.body_format = draft.body_format;
-        self.binary_body = draft.binary_body.clone();
-        self.binary_file_variable = draft.binary_file_variable.clone();
-        self.form = draft.form.iter().map(|pair| self.pair(pair, cx)).collect();
-        self.trigger_rows = draft
-            .triggers
-            .iter()
-            .map(|trigger| {
-                let model::TriggerCondition::VariableExpired { variable } = &trigger.condition;
-                let model::TriggerAction::RunRequest { request_id } = &trigger.action;
-                let mut pair = Pair::new(variable, request_id, "");
-                pair.enabled = trigger.enabled;
-                self.pair(&pair, cx)
-            })
-            .collect();
-        self.extractors = draft
-            .extractors
-            .iter()
-            .map(|p| self.extractor_input(p, cx))
-            .collect();
-        self.sync_pair_tables(cx);
+        let resolver = self.reference_resolver(cx);
+        let pair_ctx = self.pair_table_context(cx);
+        self.request_config.update(cx, |cfg, cx| {
+            cfg.load_draft(draft, &resolver, pair_ctx, cx);
+        });
         self.sync_reference_inputs(cx);
         cx.notify();
     }
 
     pub(super) fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.request_menu = None;
+        self.collection_tree
+            .update(cx, |tree, cx| tree.clear_menus(cx));
         self.duplicate_version = None;
         self.activity_panel
             .update(cx, |panel, _| panel.clear_popovers());
         self.tab_menu = None;
         self.directory_settings = None;
-        self.tree_delete = None;
         if matches!(
             self.page,
             crate::Page::Proxies
@@ -444,7 +398,6 @@ impl Workbench {
             self.push_trace("切换请求，已取消等待中的请求", cx);
         }
         self.trace_started = None;
-        self.tree_menu = None;
         self.cancel_request_name(cx);
         self.active = index;
         if let Some(collection) = self.workspace.collections.iter().position(|collection| {
@@ -455,16 +408,10 @@ impl Workbench {
                 self.group_error = None;
             }
             self.current_collection = collection;
-            self.current_directory = self.workspace.entries[index].request.group.clone();
-            let mut path = self.current_directory.as_str();
-            loop {
-                self.collapsed_directories
-                    .remove(&(collection, path.to_owned()));
-                if path.is_empty() {
-                    break;
-                }
-                path = RequestGroups::parent(path);
-            }
+            let directory = self.workspace.entries[index].request.group.clone();
+            self.current_directory = directory.clone();
+            self.collection_tree
+                .update(cx, |tree, cx| tree.expand_ancestors(collection, &directory, cx));
         }
         self.sync_request_preview(cx);
         self.sync_groups(cx);
@@ -472,11 +419,13 @@ impl Workbench {
             self.tabs.push(index);
         }
         let draft = self.workspace.entries[index].request.draft.clone();
-        self.config = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "WS") {
+        let tab = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "WS") {
             3
         } else {
             0
         };
+        self.request_config
+            .update(cx, |cfg, cx| cfg.set_config(tab, cx));
         self.load(&draft, cx);
         self.restore_response(cx);
         self.error = None;
@@ -558,7 +507,8 @@ impl Workbench {
     }
 
     pub(super) fn delete_request(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.request_menu = None;
+        self.collection_tree
+            .update(cx, |tree, cx| tree.clear_menus(cx));
         if let Some(request) = self.workspace.request(index) {
             if let Some(shared) = self.request_editors.remove(&request.id) {
                 shared
@@ -569,7 +519,6 @@ impl Workbench {
         self.duplicate_version = None;
         self.activity_panel
             .update(cx, |panel, _| panel.clear_popovers());
-        self.tree_delete = None;
         if index >= self.workspace.len() {
             return;
         }
@@ -622,7 +571,8 @@ impl Workbench {
                 &self.workspace.entries[self.active].request.draft.clone(),
                 cx,
             );
-            self.config = 0;
+            self.request_config
+                .update(cx, |cfg, cx| cfg.set_config(0, cx));
         } else if self.active > index {
             self.active -= 1;
         }

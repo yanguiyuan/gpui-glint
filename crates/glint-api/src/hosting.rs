@@ -215,8 +215,8 @@ impl Workbench {
 
     pub fn open_plugin_manager(&mut self, cx: &mut Context<Self>) {
         self.page = crate::Page::Plugins;
-        self.show_collection_menu = false;
-        self.tree_menu = None;
+        self.collection_tree
+            .update(cx, |tree, cx| tree.clear_menus(cx));
         self.plugin_workspace.update(cx, |ws, cx| ws.open(cx));
         cx.notify();
     }
@@ -260,8 +260,8 @@ impl Workbench {
 
     pub fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
-        self.show_collection_menu = false;
-        self.tree_menu = None;
+        self.collection_tree
+            .update(cx, |tree, cx| tree.clear_menus(cx));
         self.tab_menu = None;
         self.directory_settings = None;
         match page {
@@ -295,12 +295,8 @@ impl Workbench {
         self.vault
             .update(cx, |vault, cx| vault.set_visible(false, cx));
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-        {
-            self.activate_html_window(window, cx);
-            if let Some(view) = &self.html_webview {
-                let _ = view.update(cx, |view, cx| view.set_visible(false, cx));
-            }
-        }
+        self.response_view
+            .update(cx, |panel, cx| panel.hide_webview(window, cx));
         if let Some(editor) = self.shared_request_editor(self.active) {
             editor.update(cx, |editor, cx| editor.deactivate(window, cx));
         }

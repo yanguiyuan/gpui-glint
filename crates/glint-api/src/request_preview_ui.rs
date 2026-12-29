@@ -617,8 +617,8 @@ mod tests {
             })
             .unwrap();
         host.update(window, |host, cx| {
-            host.body
-                .update(cx, |body, cx| body.set_content("changed", cx));
+            let body = host.request_config.read(cx).body.clone();
+            body.update(cx, |body, cx| body.set_content("changed", cx));
             host.response_data = None;
             host.workspace.entries[active].request.draft.body = "changed stored draft".into();
         });
