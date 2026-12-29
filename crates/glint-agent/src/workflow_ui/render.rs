@@ -21,11 +21,13 @@ impl gpui::Render for WorkflowView {
             StageStatus::Failed | StageStatus::Rejected => StatusTone::Danger,
             StageStatus::Pending => StatusTone::Neutral,
         };
-        let stage_type_color = |kind: StageType| match kind {
-            StageType::Agent => p.accent,
-            StageType::Approval => theme.tokens().warning,
-            StageType::Command => p.text,
-            StageType::Script => theme.tokens().success,
+        let node_tone_color = |tone: crate::workflow::NodeColorTone| match tone {
+            crate::workflow::NodeColorTone::Blue => p.accent,
+            crate::workflow::NodeColorTone::Purple => 0x8B5CF6,
+            crate::workflow::NodeColorTone::Amber => theme.tokens().warning,
+            crate::workflow::NodeColorTone::Teal => p.text,
+            crate::workflow::NodeColorTone::Green => theme.tokens().success,
+            crate::workflow::NodeColorTone::Neutral => p.text_muted,
         };
         let status_pill = |label: &'static str, tone: StatusTone| {
             let color = match tone {
@@ -362,7 +364,7 @@ impl gpui::Render for WorkflowView {
         });
 
         let main_content = match self.view {
-            ViewMode::Workflow => self.render_blueprint_editor(dark, p, theme, stage_type_color, cx),
+            ViewMode::Workflow => self.render_blueprint_editor(dark, p, theme, node_tone_color, cx),
             ViewMode::Run => self.render_run_inspector(dark, p, theme, status_tone, stage_tone, status_pill, cx),
         };
 
@@ -385,7 +387,7 @@ impl WorkflowView {
         dark: bool,
         p: gpui_glint::theme::ThemePalette,
         theme: ThemePreset,
-        stage_type_color: impl Fn(StageType) -> u32,
+        node_tone_color: impl Fn(crate::workflow::NodeColorTone) -> u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_selected = self.selected_workflow.is_some();
@@ -531,7 +533,7 @@ impl WorkflowView {
 
         let body = match self.editor_mode {
             EditorMode::Visual => {
-                let inspector = self.render_details_inspector(dark, p, theme, stage_type_color, cx);
+                let inspector = self.render_details_inspector(dark, p, theme, node_tone_color, cx);
                 div()
                     .flex_1()
                     .min_h_0()
@@ -591,7 +593,7 @@ impl WorkflowView {
         dark: bool,
         p: gpui_glint::theme::ThemePalette,
         theme: ThemePreset,
-        stage_type_color: impl Fn(StageType) -> u32,
+        node_tone_color: impl Fn(crate::workflow::NodeColorTone) -> u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let field_box = |label: &'static str, content: AnyElement| {
@@ -649,26 +651,36 @@ impl WorkflowView {
                 .map(|d| d.id.read(cx).value().trim().to_owned())
                 .collect();
             let draft = &self.stage_drafts[idx];
-            let st = draft.stage_type;
-            let type_color = stage_type_color(st);
+            let current_kind = draft.kind_id.clone();
+            let descriptors = list_node_descriptors();
+            let current_desc = descriptors
+                .iter()
+                .find(|d| d.kind_id == current_kind)
+                .cloned();
+            let type_color = current_desc
+                .as_ref()
+                .map(|d| node_tone_color(d.tone))
+                .unwrap_or(p.accent);
 
             let mut type_bar = div()
                 .p(px(2.))
                 .rounded(px(7.))
                 .bg(rgb(p.surface_subtle))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(2.));
-            for candidate in StageType::all() {
-                let selected = candidate == st;
+            for desc in &descriptors {
+                let selected = desc.kind_id == current_kind;
+                let kind_for_click = desc.kind_id;
+                let color = node_tone_color(desc.tone);
                 type_bar = type_bar.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "wf-insp-type-{}",
-                            candidate.label()
-                        )))
+                        .id(SharedString::from(format!("wf-insp-type-{}", desc.kind_id)))
                         .flex_1()
+                        .min_w(px(54.))
                         .h(px(24.))
+                        .px_1()
                         .rounded(px(5.))
                         .flex()
                         .items_center()
@@ -678,15 +690,15 @@ impl WorkflowView {
                         .when(selected, |el| {
                             el.bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(stage_type_color(candidate)))
+                                .text_color(rgb(color))
                         })
                         .when(!selected, |el| {
                             el.text_color(rgb(p.text_muted))
                                 .hover(|s| s.text_color(rgb(p.text)))
                         })
-                        .child(candidate.label())
+                        .child(desc.label)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_stage_draft_type(idx, candidate, cx);
+                            this.set_stage_draft_kind(idx, kind_for_click, cx);
                         })),
                 );
             }
@@ -794,62 +806,8 @@ impl WorkflowView {
                 )
                 .child(type_bar)
                 .child(field_box("阶段名称", input_shell(draft.name.clone().into_any_element())))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(field_box(
-                            "阶段 ID",
-                            div()
-                                .px_2()
-                                .py_1()
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .bg(rgb(p.workspace))
-                                .font_family(gpui_glint::code_font::family())
-                                .child(draft.id.clone())
-                                .into_any_element(),
-                        )))
-                        .when(st != StageType::Approval, |row| {
-                            row.child(div().w(px(84.)).child(field_box(
-                                "超时(秒)",
-                                input_shell(draft.timeout.clone().into_any_element()),
-                            )))
-                        }),
-                );
-
-            if st == StageType::Agent {
-                panel = panel
-                    .child(field_box(
-                        "外部代理 ID（可选）",
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.workspace))
-                            .font_family(gpui_glint::code_font::family())
-                            .child(draft.external_agent.clone())
-                            .into_any_element(),
-                    ))
-                    .child(field_box(
-                        "指定模型（可选）",
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.workspace))
-                            .font_family(gpui_glint::code_font::family())
-                            .child(draft.model.clone())
-                            .into_any_element(),
-                    ));
-            } else if st == StageType::Command {
-                panel = panel.child(field_box(
-                    "工作目录（可选）",
+                .child(field_box(
+                    "阶段 ID",
                     div()
                         .px_2()
                         .py_1()
@@ -858,28 +816,174 @@ impl WorkflowView {
                         .border_color(rgb(p.border))
                         .bg(rgb(p.workspace))
                         .font_family(gpui_glint::code_font::family())
-                        .child(draft.cwd.clone())
+                        .child(draft.id.clone())
                         .into_any_element(),
                 ));
+
+            // Schema-driven dynamic fields rendered from NodeDescriptor::fields.
+            let mut has_token_prompt = false;
+            if let Some(desc) = &current_desc {
+                for field in &desc.fields {
+                    let Some((_, ctrl)) = draft.fields.iter().find(|(k, _)| k == field.key) else {
+                        continue;
+                    };
+                    match (&field.widget, ctrl) {
+                        (FieldWidget::Text { monospace, .. }, FieldControl::Text(entry)) => {
+                            let shell = div()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.workspace))
+                                .when(*monospace, |el| {
+                                    el.font_family(gpui_glint::code_font::family())
+                                })
+                                .child(entry.clone())
+                                .into_any_element();
+                            panel = panel.child(field_box(field.label, shell));
+                        }
+                        (FieldWidget::Number { .. }, FieldControl::Text(entry)) => {
+                            panel = panel.child(field_box(
+                                field.label,
+                                input_shell(entry.clone().into_any_element()),
+                            ));
+                        }
+                        (FieldWidget::Segmented { options }, FieldControl::StringVal(current)) => {
+                            let mut seg_bar = div()
+                                .p(px(2.))
+                                .rounded(px(7.))
+                                .bg(rgb(p.surface_subtle))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.));
+                            let field_key = field.key.to_owned();
+                            for (val, label) in options {
+                                let active = current == val;
+                                let val_owned = (*val).to_owned();
+                                let fk = field_key.clone();
+                                seg_bar = seg_bar.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "wf-fld-{idx}-{}-{val}",
+                                            field.key
+                                        )))
+                                        .flex_1()
+                                        .h(px(24.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .when(active, |el| {
+                                            el.bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(p.accent))
+                                        })
+                                        .when(!active, |el| {
+                                            el.text_color(rgb(p.text_muted))
+                                                .hover(|s| s.text_color(rgb(p.text)))
+                                        })
+                                        .child(*label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(d) = this.stage_drafts.get_mut(idx)
+                                                && let Some((_, FieldControl::StringVal(s))) =
+                                                    d.fields.iter_mut().find(|(k, _)| k == &fk)
+                                            {
+                                                *s = val_owned.clone();
+                                                this.sync_editor_blueprint(false, cx);
+                                                cx.notify();
+                                            }
+                                        })),
+                                );
+                            }
+                            panel = panel.child(field_box(field.label, seg_bar.into_any_element()));
+                        }
+                        (
+                            FieldWidget::Toggle {
+                                active_label,
+                                inactive_label,
+                                danger_accent,
+                            },
+                            FieldControl::BoolVal(checked),
+                        ) => {
+                            let is_on = *checked;
+                            let accent = if *danger_accent {
+                                theme.tokens().danger
+                            } else {
+                                p.accent
+                            };
+                            let fk = field.key.to_owned();
+                            let pill = div()
+                                .id(SharedString::from(format!("wf-tgl-{idx}-{}", field.key)))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(rgb(if is_on { accent } else { p.border }))
+                                .bg(rgb(if is_on && !*danger_accent {
+                                    p.accent_tint
+                                } else {
+                                    p.workspace
+                                }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(rgb(if is_on { accent } else { p.text_muted }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(d) = this.stage_drafts.get_mut(idx)
+                                        && let Some((_, FieldControl::BoolVal(b))) =
+                                            d.fields.iter_mut().find(|(k, _)| k == &fk)
+                                    {
+                                        *b = !*b;
+                                        this.sync_editor_blueprint(false, cx);
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(if is_on { *active_label } else { *inactive_label })
+                                .into_any_element();
+                            panel = panel.child(field_box(field.label, pill));
+                        }
+                        (
+                            FieldWidget::Prompt {
+                                monospace,
+                                allow_tokens,
+                                ..
+                            },
+                            FieldControl::Prompt(editor),
+                        ) => {
+                            if *allow_tokens {
+                                has_token_prompt = true;
+                            }
+                            panel = panel.child(field_box(
+                                field.label,
+                                div()
+                                    .p_2()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .bg(rgb(p.workspace))
+                                    .when(*monospace, |el| {
+                                        el.font_family(gpui_glint::code_font::family())
+                                    })
+                                    .child(editor.clone())
+                                    .into_any_element(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
             }
 
-            panel = panel
-                .child(field_box(
-                    st.body_label(),
-                    div()
-                        .p_2()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.workspace))
-                        .when(
-                            matches!(st, StageType::Command | StageType::Script),
-                            |el| el.font_family(gpui_glint::code_font::family()),
-                        )
-                        .child(draft.body.clone())
-                        .into_any_element(),
-                ))
-                .child(field_box("插入变量（自动连接数据线）", token_chips.into_any_element()));
+            if has_token_prompt {
+                panel = panel.child(field_box(
+                    "插入变量（自动连接数据线）",
+                    token_chips.into_any_element(),
+                ));
+            }
         } else {
             let project_label = self
                 .active_project
@@ -949,14 +1053,15 @@ impl WorkflowView {
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
-                        .children(StageType::all().into_iter().map(|st| {
-                            Button::new(format!("＋ {}", st.label()))
+                        .children(list_node_descriptors().into_iter().map(|desc| {
+                            let kind_id = desc.kind_id;
+                            Button::new(format!("＋ {}", desc.label))
                                 .size(ButtonSize::Mini)
                                 .kind(ButtonKind::Glass)
                                 .theme(theme)
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.add_workflow_stage(st, cx);
+                                    this.add_workflow_stage(kind_id, cx);
                                 }))
                         })),
                 ),

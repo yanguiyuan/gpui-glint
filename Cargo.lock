@@ -3338,6 +3338,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "glint-ide",
+ "glint-review",
  "glint-runtime",
  "glint-vault",
  "gpui-ce",

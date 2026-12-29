@@ -2,10 +2,28 @@ use super::Icon;
 use crate::theme::ThemePreset;
 use gpui::StatefulInteractiveElement;
 use gpui::{
-    Animation, AnimationExt as _, Context, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Task, Window, deferred, div, px, rgb,
+    Animation, AnimationExt as _, App, Context, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, deferred, div, px, rgb,
 };
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+type ToastActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Optional clickable action link displayed below a toast's message.
+#[derive(Clone)]
+pub struct ToastAction {
+    pub label: SharedString,
+    pub on_click: ToastActionHandler,
+}
+
+impl std::fmt::Debug for ToastAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToastAction")
+            .field("label", &self.label)
+            .finish()
+    }
+}
 
 const LEAVE_DURATION: Duration = Duration::from_millis(160);
 
@@ -33,6 +51,8 @@ pub struct Toast {
     pub kind: ToastKind,
     /// None keeps the notification visible until explicitly dismissed.
     pub duration: Option<Duration>,
+    /// Optional clickable action link (auto-dismisses the toast when clicked).
+    pub action: Option<ToastAction>,
 }
 impl Toast {
     pub fn new(message: impl Into<SharedString>) -> Self {
@@ -41,6 +61,7 @@ impl Toast {
             description: None,
             kind: ToastKind::Info,
             duration: Some(Duration::from_secs(4)),
+            action: None,
         }
     }
     pub fn kind(mut self, kind: ToastKind) -> Self {
@@ -53,6 +74,17 @@ impl Toast {
     }
     pub fn duration(mut self, duration: Option<Duration>) -> Self {
         self.duration = duration;
+        self
+    }
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(ToastAction {
+            label: label.into(),
+            on_click: Rc::new(on_click),
+        });
         self
     }
 }
@@ -237,6 +269,31 @@ impl Render for ToastHost {
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
                         .child(description.clone()),
+                );
+            }
+            if let Some(action) = &e.toast.action {
+                let handler = action.on_click.clone();
+                text = text.child(
+                    div().mt_1p5().flex().child(
+                        div()
+                            .id(("toast-action", id.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.accent))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.dismiss(id, ToastDismissReason::Closed, cx);
+                                let handler = handler.clone();
+                                window.defer(cx, move |window, cx| {
+                                    handler(window, cx);
+                                });
+                            }))
+                            .child(action.label.clone()),
+                    ),
                 );
             }
             let leaving = e.leaving;

@@ -182,6 +182,25 @@ struct ChangeContextMenu {
     focused: std::cell::Cell<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewMarkerSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffReviewMarker {
+    pub id: String,
+    pub rule_id: String,
+    pub title: String,
+    pub message: String,
+    pub suggestion: Option<String>,
+    pub file_path: String,
+    pub line: usize,
+    pub severity: ReviewMarkerSeverity,
+}
+
 pub struct ProjectFiles {
     pub(super) root: Option<PathBuf>,
     tree: Entity<FilePreview>,
@@ -276,6 +295,8 @@ pub struct ProjectFiles {
     git_log_height: f32,
     git_log_resize: Option<(gpui::Pixels, f32)>,
     bottom_panel: Option<gpui::AnyElement>,
+    review_markers: std::collections::HashMap<String, Vec<DiffReviewMarker>>,
+    pending_review_reveal: Option<(String, usize)>,
     external_status_bar: bool,
     extra_context_actions: Vec<gpui_glint::components::EditorContextAction>,
     next_document_id: u64,
@@ -539,6 +560,8 @@ impl ProjectFiles {
             git_log_height: GIT_LOG_DEFAULT_HEIGHT,
             git_log_resize: None,
             bottom_panel: None,
+            review_markers: Default::default(),
+            pending_review_reveal: None,
             external_status_bar: false,
             next_document_id: 0,
             notifications: NotificationCenterState::default(),
@@ -589,6 +612,116 @@ impl ProjectFiles {
     /// whenever that state changes.
     pub fn set_bottom_panel(&mut self, panel: Option<gpui::AnyElement>) {
         self.bottom_panel = panel;
+    }
+
+    pub fn set_review_markers(
+        &mut self,
+        markers: Vec<DiffReviewMarker>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut grouped: std::collections::HashMap<String, Vec<DiffReviewMarker>> =
+            Default::default();
+        for marker in markers {
+            let key = marker.file_path.replace('\\', "/");
+            grouped.entry(key).or_default().push(marker);
+        }
+        self.review_markers = grouped;
+        self.sync_review_annotations_to_open_diffs(cx);
+        cx.notify();
+    }
+
+    pub(super) fn review_annotations_for_diff_path(
+        &self,
+        diff_path: &str,
+    ) -> Vec<gpui_glint::components::DiffLineAnnotation> {
+        let rel_key = gpui_glint::paths::display_relative_path(diff_path, self.root.as_deref())
+            .replace('\\', "/");
+        let norm_path = diff_path.replace('\\', "/");
+        let Some(markers) = self
+            .review_markers
+            .get(&rel_key)
+            .or_else(|| self.review_markers.get(&norm_path))
+        else {
+            return Vec::new();
+        };
+        markers
+            .iter()
+            .map(|m| gpui_glint::components::DiffLineAnnotation {
+                id: m.id.clone().into(),
+                rule_id: m.rule_id.clone().into(),
+                title: m.title.clone().into(),
+                message: m.message.clone().into(),
+                suggestion: m.suggestion.clone().map(Into::into),
+                line: m.line,
+                severity: match m.severity {
+                    ReviewMarkerSeverity::Error => {
+                        gpui_glint::components::DiffAnnotationSeverity::Error
+                    }
+                    ReviewMarkerSeverity::Warning => {
+                        gpui_glint::components::DiffAnnotationSeverity::Warning
+                    }
+                    ReviewMarkerSeverity::Info => {
+                        gpui_glint::components::DiffAnnotationSeverity::Info
+                    }
+                },
+            })
+            .collect()
+    }
+
+    pub(super) fn sync_review_annotations_to_open_diffs(&self, cx: &mut Context<Self>) {
+        for doc in &self.documents {
+            if let DocumentView::Diff(diff) = &doc.view
+                && let Some(card) = &diff.card
+            {
+                let annotations = self.review_annotations_for_diff_path(&diff.path);
+                card.update(cx, |c, cx| c.set_line_annotations(annotations, cx));
+            }
+        }
+    }
+
+    pub fn open_worktree_diff_for_review(
+        &mut self,
+        rel_path: String,
+        staged: bool,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = rel_path.replace('\\', "/");
+        let root_ref = self.root.as_deref();
+        let find_in_layer = |layer_staged: bool| -> Option<String> {
+            self.root
+                .as_ref()
+                .and_then(|root| self.changes_by_root.get(root))
+                .and_then(|state| state.snapshot.as_ref())
+                .and_then(|snapshot| {
+                    snapshot.layer_file_paths(layer_staged).into_iter().find(|p| {
+                        let rel = gpui_glint::paths::display_relative_path(p, root_ref)
+                            .replace('\\', "/");
+                        rel == normalized || p.replace('\\', "/") == normalized
+                    })
+                })
+        };
+        let matched = find_in_layer(staged)
+            .map(|p| (p, staged))
+            .or_else(|| find_in_layer(!staged).map(|p| (p, !staged)));
+        if let Some((exact, matched_staged)) = matched {
+            self.pending_review_reveal = Some((normalized.clone(), line));
+            self.open_worktree_diff(exact, matched_staged, cx);
+            // If the DiffCard is already loaded (tab already open), sync annotations & reveal now.
+            if let Some(doc) = self.active.and_then(|i| self.documents.get(i))
+                && let DocumentView::Diff(diff) = &doc.view
+                && let Some(card) = diff.card.clone()
+            {
+                let annotations = self.review_annotations_for_diff_path(&diff.path);
+                card.update(cx, |c, cx| {
+                    c.set_line_annotations(annotations, cx);
+                    c.reveal_new_line(line, true, cx);
+                });
+                self.pending_review_reveal = None;
+            }
+        } else {
+            self.open_file_at_line(rel_path, line, cx);
+        }
     }
 
     pub fn is_git_log_bottom_open(&self) -> bool {

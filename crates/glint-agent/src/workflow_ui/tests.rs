@@ -7,12 +7,15 @@ use crate::workflow_ui::blueprint_bridge::{
 use gpui_glint::components::{BlueprintEdge, NodeExecutionState};
 
 #[test]
-fn stage_type_metadata_is_consistent() {
-    assert_eq!(StageType::all().len(), 4);
-    for kind in StageType::all() {
-        assert!(!kind.label().is_empty());
-        assert!(!kind.body_label().is_empty());
-        assert!(!kind.body_placeholder().is_empty());
+fn registered_node_descriptors_are_complete() {
+    let descriptors = list_node_descriptors();
+    assert!(descriptors.len() >= 5);
+    for desc in descriptors {
+        assert!(!desc.kind_id.is_empty());
+        assert!(!desc.label.is_empty());
+        assert!(!desc.template_name.is_empty());
+        assert!(!desc.description.is_empty());
+        assert!(!desc.fields.is_empty());
     }
 }
 
@@ -32,7 +35,7 @@ fn blueprint_bridge_derives_exec_and_template_data_wires() {
             title: "排查".into(),
             summary: "{{input}}".into(),
             body: "分析 {{input}}".into(),
-            stage_type: StageType::Agent,
+            kind_id: "agent".into(),
             position: (360.0, 120.0),
         },
         DraftSnapshot {
@@ -41,7 +44,7 @@ fn blueprint_bridge_derives_exec_and_template_data_wires() {
             title: "审批".into(),
             summary: "{{prev}}".into(),
             body: "确认 {{prev}}".into(),
-            stage_type: StageType::Approval,
+            kind_id: "approval".into(),
             position: (660.0, 120.0),
         },
         DraftSnapshot {
@@ -50,7 +53,7 @@ fn blueprint_bridge_derives_exec_and_template_data_wires() {
             title: "修复".into(),
             summary: "{{stages.triage}}".into(),
             body: "根据 {{stages.triage}} 与 {{approval_comment}} 修复".into(),
-            stage_type: StageType::Agent,
+            kind_id: "agent".into(),
             position: (960.0, 120.0),
         },
     ];

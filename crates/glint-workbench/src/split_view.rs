@@ -431,6 +431,28 @@ impl Workbench {
                 });
             }
             self.popouts.insert(module, handle);
+            // If the main window was displaying the module that just popped out, switch
+            // the main window to a recent non-popped route so it never lands on a dead-end
+            // placeholder without navigation chrome.
+            if self.route.module() == module {
+                let fallback = self
+                    .route_back
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|r| r.module() != module && !self.popouts.contains_key(&r.module()))
+                    .unwrap_or_else(|| {
+                        if module == ModuleKind::Agent {
+                            Route::Api(glint_api::Page::Requests)
+                        } else {
+                            Route::Agent(glint_agent::Page::Chat)
+                        }
+                    });
+                if !self.popouts.contains_key(&fallback.module()) {
+                    self.activate_route_entity(fallback, window, cx);
+                    self.set_route_and_persist(fallback, false, cx);
+                }
+            }
             self.sync_shell_modes(cx);
             self.persist_layout_state();
             self.sync_navigation(cx);

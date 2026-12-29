@@ -153,6 +153,10 @@ pub struct ReviewRule {
     pub exclude_pattern: Option<String>,
     /// Optional replacement template for `RuleEngine::Pattern`.
     pub fix_replace: Option<String>,
+    /// Optional deterministic maximum line count threshold for `RuleEngine::Pattern`
+    /// (zero LLM cost: fires when a touched file exceeds `max_lines` lines).
+    #[serde(default)]
+    pub max_lines: Option<usize>,
     /// Raw `ast-grep` YAML document for `RuleEngine::Ast`.
     pub ast_yaml: Option<String>,
     /// Markdown body for `RuleEngine::Ai` (checklist, bad/good examples, false-positive guards).
@@ -207,6 +211,71 @@ impl ReviewReport {
             .filter(|f| f.severity == severity)
             .count()
     }
+}
+
+/// Formats a list of review findings into a structured Markdown checklist
+/// ready to paste directly into an AI assistant or pass to downstream workflow stages.
+pub fn format_findings_markdown(
+    repo_name: Option<&str>,
+    target_label: &str,
+    findings: &[&ReviewFinding],
+) -> String {
+    let err_cnt = findings
+        .iter()
+        .filter(|f| f.severity == Severity::Error)
+        .count();
+    let warn_cnt = findings
+        .iter()
+        .filter(|f| f.severity == Severity::Warning)
+        .count();
+    let info_cnt = findings
+        .iter()
+        .filter(|f| f.severity == Severity::Info)
+        .count();
+
+    let mut out = String::new();
+    out.push_str(&format!("# 代码审查问题清单（共 {} 项）\n", findings.len()));
+    if let Some(repo) = repo_name.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("- 仓库：`{repo}`\n"));
+    }
+    out.push_str(&format!(
+        "- 范围：{target_label}（Error {err_cnt} / Warning {warn_cnt} / Info {info_cnt}）\n"
+    ));
+
+    if findings.is_empty() {
+        out.push_str("\n未发现代码审查问题。\n");
+        return out;
+    }
+
+    out.push_str("\n请逐项检查并修复以下问题：\n");
+    for (idx, f) in findings.iter().enumerate() {
+        let loc = match f.end_line {
+            Some(end) if end > f.line => format!("{}:{}-{}", f.file_path, f.line, end),
+            _ => format!("{}:{}", f.file_path, f.line),
+        };
+        out.push_str(&format!(
+            "\n## {}. [{}] {}\n",
+            idx + 1,
+            f.severity.label(),
+            f.rule_title
+        ));
+        out.push_str(&format!("- **位置**：`{loc}`\n"));
+        out.push_str(&format!(
+            "- **规则**：`{}` ({})\n",
+            f.rule_id,
+            f.engine.label()
+        ));
+        out.push_str(&format!("- **说明**：{}\n", f.message.trim()));
+        if let Some(sugg) = f.suggestion.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("- **建议**：{}\n", sugg.trim()));
+        }
+        if let Some(snippet) = f.code_snippet.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str("- **代码片段**：\n```\n");
+            out.push_str(snippet.trim_end());
+            out.push_str("\n```\n");
+        }
+    }
+    out
 }
 
 /// Persisted health metrics for a rule.

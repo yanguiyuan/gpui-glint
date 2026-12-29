@@ -315,7 +315,13 @@ impl ProjectFiles {
         line: usize,
         cx: &mut Context<Self>,
     ) {
-        self.jump_from(self.location(cx), path.into(), Some(line.max(1)), cx);
+        let raw = path.into();
+        let resolved = if Path::new(&raw).is_absolute() || raw.starts_with("ssh://") {
+            raw
+        } else {
+            self.resolve_preview_path(&raw)
+        };
+        self.jump_from(self.location(cx), resolved, Some(line.max(1)), cx);
     }
 
     pub(super) fn jump_from(

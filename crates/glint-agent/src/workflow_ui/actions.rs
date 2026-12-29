@@ -16,10 +16,23 @@ impl WorkflowView {
             .push(cx.observe(&draft.id, |this, _, cx| {
                 this.sync_editor_blueprint(false, cx);
             }));
-        self._blueprint_subscriptions
-            .push(cx.observe(&draft.body, |this, _, cx| {
-                this.sync_editor_blueprint(false, cx);
-            }));
+        for (_, ctrl) in &draft.fields {
+            match ctrl {
+                FieldControl::Text(entry) => {
+                    self._blueprint_subscriptions
+                        .push(cx.observe(entry, |this, _, cx| {
+                            this.sync_editor_blueprint(false, cx);
+                        }));
+                }
+                FieldControl::Prompt(editor) => {
+                    self._blueprint_subscriptions
+                        .push(cx.observe(editor, |this, _, cx| {
+                            this.sync_editor_blueprint(false, cx);
+                        }));
+                }
+                FieldControl::StringVal(_) | FieldControl::BoolVal(_) => {}
+            }
+        }
     }
 
     pub(super) fn sync_editor_blueprint(&mut self, fit: bool, cx: &mut Context<Self>) {
@@ -84,8 +97,7 @@ impl WorkflowView {
                 template_kind,
                 position,
             } => {
-                let stage_type = blueprint_bridge::stage_type_from_template(&template_kind);
-                self.add_workflow_stage_at(stage_type, Some(position), cx);
+                self.add_workflow_stage_at(&template_kind, Some(position), cx);
             }
             BlueprintEvent::NodeRemoved(node_id) => {
                 if let Some(idx) = self.stage_drafts.iter().position(|d| d.key == node_id) {
@@ -129,9 +141,7 @@ impl WorkflowView {
                         self.stage_drafts.iter().position(|d| d.key == edge.to_node),
                     ) {
                         let already_present = self.stage_drafts[target_idx]
-                            .body
-                            .read(cx)
-                            .value()
+                            .primary_body_text(cx)
                             .contains(&token);
                         if !already_present {
                             self.insert_stage_token(target_idx, &token, cx);
@@ -301,25 +311,25 @@ impl WorkflowView {
         cx.notify();
     }
 
-    pub(super) fn add_workflow_stage(&mut self, stage_type: StageType, cx: &mut Context<Self>) {
+    pub(super) fn add_workflow_stage(&mut self, kind_id: &str, cx: &mut Context<Self>) {
         let pos = self
             .stage_drafts
             .last()
             .and_then(|d| d.position)
             .map(|(x, y)| (x + 300.0, y))
             .or_else(|| Some(blueprint_bridge::default_stage_position(self.stage_drafts.len())));
-        self.add_workflow_stage_at(stage_type, pos, cx);
+        self.add_workflow_stage_at(kind_id, pos, cx);
     }
 
     pub(super) fn add_workflow_stage_at(
         &mut self,
-        stage_type: StageType,
+        kind_id: &str,
         position: Option<(f32, f32)>,
         cx: &mut Context<Self>,
     ) {
         let next_idx = self.stage_drafts.len() + 1;
         let key = self.alloc_draft_key();
-        let draft = StageDraft::new_blank(stage_type, next_idx, key.clone(), position, self.theme, cx);
+        let draft = StageDraft::new_blank(kind_id, next_idx, key.clone(), position, self.theme, cx);
         self.observe_draft(&draft, cx);
         self.stage_drafts.push(draft);
         self.selected_node_id = Some(key);
@@ -352,29 +362,53 @@ impl WorkflowView {
         }
     }
 
-    pub(super) fn set_stage_draft_type(
+    pub(super) fn set_stage_draft_kind(
         &mut self,
         index: usize,
-        stage_type: StageType,
+        kind_id: &str,
         cx: &mut Context<Self>,
     ) {
+        let theme = self.theme;
         if let Some(draft) = self.stage_drafts.get_mut(index) {
-            draft.stage_type = stage_type;
-            self.sync_editor_blueprint(false, cx);
-            cx.notify();
+            draft.switch_kind(kind_id, theme, cx);
         }
+        if let Some(draft) = self.stage_drafts.get(index) {
+            let obs_controls: Vec<Entity<TextEntry>> = draft
+                .fields
+                .iter()
+                .filter_map(|(_, c)| match c {
+                    FieldControl::Text(e) => Some(e.clone()),
+                    _ => None,
+                })
+                .collect();
+            let obs_prompts: Vec<Entity<PromptEditor>> = draft
+                .fields
+                .iter()
+                .filter_map(|(_, c)| match c {
+                    FieldControl::Prompt(e) => Some(e.clone()),
+                    _ => None,
+                })
+                .collect();
+            for e in obs_controls {
+                self._blueprint_subscriptions
+                    .push(cx.observe(&e, |this, _, cx| {
+                        this.sync_editor_blueprint(false, cx);
+                    }));
+            }
+            for e in obs_prompts {
+                self._blueprint_subscriptions
+                    .push(cx.observe(&e, |this, _, cx| {
+                        this.sync_editor_blueprint(false, cx);
+                    }));
+            }
+        }
+        self.sync_editor_blueprint(false, cx);
+        cx.notify();
     }
 
     pub(super) fn insert_stage_token(&mut self, index: usize, token: &str, cx: &mut Context<Self>) {
         if let Some(draft) = self.stage_drafts.get(index) {
-            draft.body.update(cx, |editor, cx| {
-                let mut value = editor.value().to_owned();
-                if !value.is_empty() && !value.ends_with([' ', '\n']) {
-                    value.push(' ');
-                }
-                value.push_str(token);
-                editor.set_value(value, cx);
-            });
+            draft.append_token_to_primary(token, cx);
             self.sync_editor_blueprint(false, cx);
             cx.notify();
         }

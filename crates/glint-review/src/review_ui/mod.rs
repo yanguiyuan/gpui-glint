@@ -1,11 +1,25 @@
 //! L2 Feature View for `glint-review`: standalone GPUI workspace with
 //! findings triage, zero-intrusion rule management, and inline rule creation.
 
+mod bottom_panel;
+mod bottom_panel_views;
+mod dialogs;
 mod render;
+mod render_findings;
+mod render_progress;
+mod render_rules;
+
+pub use bottom_panel::{ReviewBottomPanel, ReviewBottomPanelCallbacks};
+use dialogs::{
+    ImportSarifDialog, ImportSarifDialogEvent, PackSyncDialog, PackSyncDialogEvent,
+    RuleEditorDialog, RuleEditorDialogEvent, RuleEditorSubmission,
+};
 
 use crate::ast_engine;
 use crate::binding::ProjectBinding;
-use crate::bridge::{NoopReviewBridge, ReviewAgentBridgeHandle, ReviewLlmRequest};
+use crate::bridge::{
+    NoopReviewBridge, ReviewAgentBridgeHandle, ReviewLlmRequest, ReviewModelOption,
+};
 use crate::diff_collector::{self, FileDiffContext};
 use crate::engine;
 use crate::fingerprint::{RepoFingerprint, resolve_repo_fingerprint};
@@ -14,20 +28,21 @@ use crate::model::{
     Severity,
 };
 use crate::pack_sync;
-use crate::rule_store::RuleStore;
+use crate::rule_store::{ReviewAiConfig, RuleStore};
 use crate::rule_wizard;
 use crate::sarif::{self, ExternalScannerPreset};
 use crate::storage::ReviewStorage;
+use crate::validity;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Task,
     Window,
 };
 use gpui_glint::components::{
-    ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
+    Select, SelectEvent, SelectOption, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
 };
 use gpui_glint::theme::ThemePreset;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const SIDEBAR_MIN_WIDTH: f32 = 240.;
@@ -39,6 +54,29 @@ enum ActiveTab {
     Rules,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReviewStage {
+    CollectingDiff,
+    PatternAndAst,
+    AiSemantic,
+    SavingReport,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ReviewProgress {
+    pub(super) stage: ReviewStage,
+    pub(super) target_label: String,
+    pub(super) scanned_files: usize,
+    pub(super) pattern_findings: usize,
+    pub(super) ast_findings: usize,
+    pub(super) ai_total: usize,
+    pub(super) ai_completed: usize,
+    pub(super) ai_current_file: Option<String>,
+    pub(super) ai_findings: usize,
+    pub(super) include_ai: bool,
+    pub(super) ai_model_label: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum ReviewEvent {
     OpenFileAtLine {
@@ -46,20 +84,54 @@ pub enum ReviewEvent {
         rel_path: String,
         line: usize,
     },
+    /// Opens the file's Project Diff panel (Worktree/Staged) scrolled to `line`,
+    /// falling back to `OpenFileAtLine` if the file is not in the active diff.
+    OpenDiffAtLine {
+        repo_root: PathBuf,
+        rel_path: String,
+        line: usize,
+        staged: bool,
+    },
+    /// Emitted whenever a project's active review report findings change (completed,
+    /// switched project, re-validated, imported, or dismissed) so that project's
+    /// Diff panel can sync inline markers.
+    ReportUpdated {
+        repo_root: PathBuf,
+        findings: Vec<ReviewFinding>,
+    },
+    /// Requests opening Glint Applications (`glint-app`) pre-filtered to a CLI tool
+    /// such as `golangci-lint`, `ast-grep`, or `semgrep`.
+    OpenToolManager {
+        tool_name: String,
+    },
 }
 
-struct NewRuleDraft {
-    ai_prompt: Entity<TextEntry>,
-    ai_generating: bool,
-    id: Entity<TextEntry>,
-    title: Entity<TextEntry>,
-    paths: Entity<TextEntry>,
-    content: Entity<TextEntry>,
-    engine: RuleEngine,
-    severity: Severity,
-    scope_project: bool,
-    editing_source_path: Option<PathBuf>,
-    error: Option<String>,
+/// Validity status of a project's current [`ReviewReport`] against its live
+/// working tree / files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum ReportValidity {
+    #[default]
+    Valid,
+    Checking,
+    PartiallyStale {
+        stale_count: usize,
+        total_count: usize,
+        reason: String,
+    },
+    Stale {
+        reason: String,
+    },
+}
+
+/// Per-project isolated review state preserved across project tab switches.
+#[derive(Clone, Debug)]
+struct ProjectReviewSession {
+    report: Option<ReviewReport>,
+    target: ReviewTarget,
+    selected_finding_id: Option<String>,
+    status_message: Option<String>,
+    validity: ReportValidity,
+    stale_finding_ids: HashSet<String>,
 }
 
 pub struct ReviewWorkspace {
@@ -69,8 +141,6 @@ pub struct ReviewWorkspace {
     bridge: ReviewAgentBridgeHandle,
     repo_root: Option<PathBuf>,
     repo_input: Entity<TextEntry>,
-    sarif_input: Entity<TextEntry>,
-    pack_url_input: Entity<TextEntry>,
     rule_search_input: Entity<TextEntry>,
     pack_syncing: bool,
     fingerprint: Option<RepoFingerprint>,
@@ -80,20 +150,33 @@ pub struct ReviewWorkspace {
     recent_runs: Vec<ReviewReport>,
     target: ReviewTarget,
     include_ai: bool,
+    ai_config: ReviewAiConfig,
+    ai_model_options: Vec<ReviewModelOption>,
+    ai_model_select: Entity<Select>,
     active_tab: ActiveTab,
     severity_filter: Option<Severity>,
-    finding_engine_filter: Option<RuleEngine>,
     rule_engine_filter: Option<RuleEngine>,
+    selected_finding_id: Option<String>,
+    selected_rule_id: Option<String>,
+    rule_dialog: Option<(Entity<RuleEditorDialog>, Subscription)>,
+    sarif_dialog: Option<(Entity<ImportSarifDialog>, Subscription)>,
+    pack_dialog: Option<(Entity<PackSyncDialog>, Subscription)>,
     report: Option<ReviewReport>,
+    report_validity: ReportValidity,
+    stale_finding_ids: HashSet<String>,
+    project_sessions: HashMap<PathBuf, ProjectReviewSession>,
     running: bool,
+    running_repo_root: Option<PathBuf>,
+    progress: Option<ReviewProgress>,
     status_message: Option<String>,
-    new_rule_draft: Option<NewRuleDraft>,
     sidebar_width: f32,
     sidebar_resize: Option<(gpui::Pixels, f32)>,
     sidebar_scroll: ScrollHandle,
     main_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     toasts: Entity<ToastHost>,
     _review_task: Option<Task<()>>,
+    _validity_task: Option<Task<()>>,
     _aux_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -116,16 +199,6 @@ impl ReviewWorkspace {
             e.set_theme(theme, cx);
             e
         });
-        let sarif_input = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "SARIF / Clippy JSON 路径，例如 report.sarif", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let pack_url_input = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "团队规则包 Git URL 或本地仓库路径...", "");
-            e.set_theme(theme, cx);
-            e
-        });
         let rule_search_input = cx.new(|cx| {
             let mut e = TextEntry::new(cx, "搜索规则 ID、标题、路径 glob...", "");
             e.set_theme(theme, cx);
@@ -133,6 +206,24 @@ impl ReviewWorkspace {
         });
         let search_sub = cx.observe(&rule_search_input, |_, _, cx| cx.notify());
         let toasts = cx.new(|_| ToastHost::new().theme(theme));
+        let ai_config = store.load_ai_config();
+        let default_model_opt = ReviewModelOption {
+            value: String::new(),
+            label: "跟随主对话默认".to_owned(),
+            short_label: "默认模型".to_owned(),
+        };
+        let initial_model_val = ai_config.model.clone().unwrap_or_default();
+        let ai_model_select = cx.new(|cx| {
+            Select::new(vec![SelectOption::new("", "跟随主对话默认")], cx)
+                .selected(initial_model_val)
+                .searchable(true)
+                .width(176.)
+                .theme(theme)
+        });
+        let model_sub = cx.subscribe(&ai_model_select, |this, _, ev: &SelectEvent, cx| {
+            let SelectEvent::Changed(val) = ev;
+            this.set_ai_model(val.as_ref(), cx);
+        });
         let metrics = ReviewStorage::open(&store.db_path())
             .map(|db| db.all_metrics())
             .unwrap_or_default();
@@ -144,8 +235,6 @@ impl ReviewWorkspace {
             bridge: Rc::new(NoopReviewBridge),
             repo_root: None,
             repo_input,
-            sarif_input,
-            pack_url_input,
             rule_search_input,
             pack_syncing: false,
             fingerprint: None,
@@ -155,27 +244,217 @@ impl ReviewWorkspace {
             recent_runs: Vec::new(),
             target: ReviewTarget::WorkingTree,
             include_ai: true,
+            ai_config,
+            ai_model_options: vec![default_model_opt],
+            ai_model_select,
             active_tab: ActiveTab::Findings,
             severity_filter: None,
-            finding_engine_filter: None,
             rule_engine_filter: None,
+            selected_finding_id: None,
+            selected_rule_id: None,
+            rule_dialog: None,
+            sarif_dialog: None,
+            pack_dialog: None,
             report: None,
+            report_validity: ReportValidity::Valid,
+            stale_finding_ids: HashSet::new(),
+            project_sessions: HashMap::new(),
             running: false,
+            running_repo_root: None,
+            progress: None,
             status_message: None,
-            new_rule_draft: None,
-            sidebar_width: 260.,
+            sidebar_width: 248.,
             sidebar_resize: None,
             sidebar_scroll: ScrollHandle::new(),
             main_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             toasts,
             _review_task: None,
+            _validity_task: None,
             _aux_task: None,
-            _subscriptions: vec![search_sub],
+            _subscriptions: vec![search_sub, model_sub],
         }
     }
 
     pub fn host_theme(&self) -> ThemePreset {
         self.theme
+    }
+
+    pub(super) fn is_running_for_active_repo(&self) -> bool {
+        self.running && self.running_repo_root == self.repo_root
+    }
+
+    /// Active (non-stale) findings for the currently selected project.
+    pub fn active_findings(&self) -> Vec<ReviewFinding> {
+        if matches!(self.report_validity, ReportValidity::Stale { .. }) {
+            return Vec::new();
+        }
+        self.report
+            .as_ref()
+            .map(|r| {
+                r.findings
+                    .iter()
+                    .filter(|f| !self.stale_finding_ids.contains(&f.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns `(is_running, valid_findings_count)` for the active project.
+    pub fn status_summary(&self) -> (bool, usize) {
+        self.status_summary_for(self.repo_root.as_deref())
+    }
+
+    /// Returns `(is_running, valid_findings_count)` strictly isolated to `root`.
+    pub fn status_summary_for(&self, root: Option<&Path>) -> (bool, usize) {
+        let Some(root) = root else {
+            return (false, 0);
+        };
+        if self.repo_root.as_deref() == Some(root) {
+            let running = self.is_running_for_active_repo();
+            let count = if matches!(self.report_validity, ReportValidity::Stale { .. }) {
+                0
+            } else {
+                self.report
+                    .as_ref()
+                    .map(|r| {
+                        r.findings
+                            .iter()
+                            .filter(|f| !self.stale_finding_ids.contains(&f.id))
+                            .count()
+                    })
+                    .unwrap_or(0)
+            };
+            return (running, count);
+        }
+        let running = self.running && self.running_repo_root.as_deref() == Some(root);
+        let count = self
+            .project_sessions
+            .get(root)
+            .map(|session| {
+                if matches!(session.validity, ReportValidity::Stale { .. }) {
+                    0
+                } else {
+                    session
+                        .report
+                        .as_ref()
+                        .map(|r| {
+                            r.findings
+                                .iter()
+                                .filter(|f| !session.stale_finding_ids.contains(&f.id))
+                                .count()
+                        })
+                        .unwrap_or(0)
+                }
+            })
+            .unwrap_or(0);
+        (running, count)
+    }
+
+    pub fn open_rules_tab(&mut self, cx: &mut Context<Self>) {
+        self.active_tab = ActiveTab::Rules;
+        cx.notify();
+    }
+
+    fn save_active_session(&mut self) {
+        if let Some(root) = self.repo_root.clone() {
+            self.project_sessions.insert(
+                root,
+                ProjectReviewSession {
+                    report: self.report.clone(),
+                    target: self.target.clone(),
+                    selected_finding_id: self.selected_finding_id.clone(),
+                    status_message: self.status_message.clone(),
+                    validity: self.report_validity.clone(),
+                    stale_finding_ids: self.stale_finding_ids.clone(),
+                },
+            );
+        }
+    }
+
+    fn emit_active_report_updated(&self, cx: &mut Context<Self>) {
+        if let Some(repo_root) = self.repo_root.clone() {
+            cx.emit(ReviewEvent::ReportUpdated {
+                repo_root,
+                findings: self.active_findings(),
+            });
+        }
+    }
+
+    /// Clear the active project's current review report (e.g. after it became stale).
+    pub(super) fn clear_active_report(&mut self, cx: &mut Context<Self>) {
+        self.report = None;
+        self.selected_finding_id = None;
+        self.report_validity = ReportValidity::Valid;
+        self.stale_finding_ids.clear();
+        self.status_message = None;
+        self.save_active_session();
+        self.emit_active_report_updated(cx);
+        cx.notify();
+    }
+
+    /// Asynchronously check whether the active project's current report still
+    /// matches its working tree / files on disk.
+    pub fn check_active_report_validity(&mut self, cx: &mut Context<Self>) {
+        if self.is_running_for_active_repo() {
+            return;
+        }
+        let Some(root) = self.repo_root.clone() else {
+            return;
+        };
+        let Some(report) = self.report.clone() else {
+            self.report_validity = ReportValidity::Valid;
+            self.stale_finding_ids.clear();
+            return;
+        };
+        if report.findings.is_empty() {
+            self.report_validity = ReportValidity::Valid;
+            self.stale_finding_ids.clear();
+            return;
+        }
+        let run_id = report.run_id.clone();
+        let target = validity::infer_target_from_label(&report.target_label);
+        self.report_validity = ReportValidity::Checking;
+        cx.notify();
+
+        let check_root = root.clone();
+        let work = cx.background_executor().spawn(async move {
+            validity::check_report_validity(&check_root, &report, &target)
+        });
+        self._validity_task = Some(cx.spawn(async move |weak, cx| {
+            let outcome = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.repo_root.as_ref() != Some(&root)
+                    || this.report.as_ref().map(|r| r.run_id.as_str()) != Some(run_id.as_str())
+                {
+                    return;
+                }
+                let total_count = this.report.as_ref().map(|r| r.findings.len()).unwrap_or(0);
+                let stale_count = outcome.stale_finding_ids.len();
+                this.stale_finding_ids = outcome.stale_finding_ids;
+                this.report_validity = if stale_count == 0 {
+                    ReportValidity::Valid
+                } else if outcome.valid_finding_ids.is_empty() {
+                    ReportValidity::Stale {
+                        reason: outcome
+                            .reason
+                            .unwrap_or_else(|| "对应工作区代码已变更，上次审查结果已失效".to_owned()),
+                    }
+                } else {
+                    ReportValidity::PartiallyStale {
+                        stale_count,
+                        total_count,
+                        reason: outcome.reason.unwrap_or_else(|| {
+                            format!("{stale_count} / {total_count} 处问题对应代码已变更")
+                        }),
+                    }
+                };
+                this.save_active_session();
+                this.emit_active_report_updated(cx);
+                cx.notify();
+            });
+        }));
     }
 
     pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
@@ -184,29 +463,113 @@ impl ReviewWorkspace {
         }
         self.theme = theme;
         self.repo_input.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.sarif_input.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.pack_url_input
-            .update(cx, |e, cx| e.set_theme(theme, cx));
         self.rule_search_input
             .update(cx, |e, cx| e.set_theme(theme, cx));
+        self.ai_model_select
+            .update(cx, |s, cx| s.set_theme(theme, cx));
         self.toasts.update(cx, |t, cx| t.set_theme(theme, cx));
-        if let Some(draft) = &self.new_rule_draft {
-            draft.ai_prompt.update(cx, |e, cx| e.set_theme(theme, cx));
-            draft.id.update(cx, |e, cx| e.set_theme(theme, cx));
-            draft.title.update(cx, |e, cx| e.set_theme(theme, cx));
-            draft.paths.update(cx, |e, cx| e.set_theme(theme, cx));
-            draft.content.update(cx, |e, cx| e.set_theme(theme, cx));
+        if let Some((dialog, _)) = &self.rule_dialog {
+            dialog.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        if let Some((dialog, _)) = &self.sarif_dialog {
+            dialog.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        if let Some((dialog, _)) = &self.pack_dialog {
+            dialog.update(cx, |d, cx| d.set_theme(theme, cx));
         }
         cx.notify();
     }
 
     pub fn set_bridge(&mut self, bridge: ReviewAgentBridgeHandle, cx: &mut Context<Self>) {
         self.bridge = bridge;
+        self.refresh_ai_models(cx);
         if self.repo_root.is_none()
             && let Some(active) = self.bridge.active_project_root(cx)
         {
             self.set_repo_root(active, cx);
         }
+    }
+
+    pub(super) fn refresh_ai_models(&mut self, cx: &mut Context<Self>) {
+        let mut opts = vec![ReviewModelOption {
+            value: String::new(),
+            label: "跟随主对话默认".to_owned(),
+            short_label: "默认模型".to_owned(),
+        }];
+        opts.extend(self.bridge.available_review_models(cx));
+        let select_opts: Vec<SelectOption> = opts
+            .iter()
+            .map(|o| SelectOption::new(o.value.clone(), o.label.clone()))
+            .collect();
+        let selected = self.ai_config.model.clone().unwrap_or_default();
+        self.ai_model_options = opts;
+        self.ai_model_select.update(cx, |s, cx| {
+            s.set_options(select_opts, cx);
+            s.set_selected(Some(SharedString::from(selected)), cx);
+        });
+    }
+
+    pub(super) fn set_ai_model(&mut self, value: &str, cx: &mut Context<Self>) {
+        let trimmed = value.trim();
+        self.ai_config.model = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+        let _ = self.store.save_ai_config(&self.ai_config);
+        self.ai_model_select.update(cx, |s, cx| {
+            s.set_selected(Some(SharedString::from(trimmed.to_owned())), cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn cycle_ai_model(&mut self, cx: &mut Context<Self>) {
+        if self.ai_model_options.len() <= 1 {
+            self.refresh_ai_models(cx);
+        }
+        if self.ai_model_options.len() <= 1 {
+            return;
+        }
+        let current = self.ai_config.model.as_deref().unwrap_or("");
+        let idx = self
+            .ai_model_options
+            .iter()
+            .position(|o| o.value == current)
+            .unwrap_or(0);
+        let next = self.ai_model_options[(idx + 1) % self.ai_model_options.len()]
+            .value
+            .clone();
+        self.set_ai_model(&next, cx);
+    }
+
+    pub(super) fn cycle_ai_thinking(&mut self, cx: &mut Context<Self>) {
+        self.ai_config.thinking = self.ai_config.next_thinking().to_owned();
+        let _ = self.store.save_ai_config(&self.ai_config);
+        cx.notify();
+    }
+
+    pub(super) fn active_ai_model_short_label(&self) -> String {
+        let current = self.ai_config.model.as_deref().unwrap_or("");
+        if let Some(opt) = self.ai_model_options.iter().find(|o| o.value == current) {
+            return opt.short_label.clone();
+        }
+        if current.is_empty() {
+            "默认模型".to_owned()
+        } else {
+            current
+                .split_once('/')
+                .map(|(_, m)| m)
+                .unwrap_or(current)
+                .to_owned()
+        }
+    }
+
+    pub(super) fn active_ai_model_progress_label(&self) -> String {
+        format!(
+            "{} · 思考:{}",
+            self.active_ai_model_short_label(),
+            self.ai_config.thinking_label()
+        )
     }
 
     /// Syncs the active project root from Projects when the user opens Review.
@@ -219,6 +582,16 @@ impl ReviewWorkspace {
     }
 
     pub fn set_repo_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.repo_root.as_ref() == Some(&root) {
+            if self.report.is_some() && !self.is_running_for_active_repo() {
+                self.check_active_report_validity(cx);
+            }
+            return;
+        }
+        // Persist current project's review session before switching.
+        self.save_active_session();
+        self._validity_task = None;
+
         let display = gpui_glint::paths::display_path(&root);
         self.repo_input
             .update(cx, |e, cx| e.set_value(display, cx));
@@ -228,11 +601,44 @@ impl ReviewWorkspace {
             .as_ref()
             .map(|b| self.store.resolve_rules(&fp, b, &[]))
             .unwrap_or_else(crate::rule_parser::builtin_rules);
-        self.repo_root = Some(root);
+        self.repo_root = Some(root.clone());
         self.fingerprint = Some(fp);
         self.binding = binding;
         self.rules = resolved;
         self.refresh_metrics();
+
+        // Restore isolated session for `root`, or hydrate from its latest persisted run.
+        if let Some(session) = self.project_sessions.get(&root).cloned() {
+            self.report = session.report;
+            self.target = session.target;
+            self.selected_finding_id = session.selected_finding_id;
+            self.status_message = session.status_message;
+            self.report_validity = session.validity;
+            self.stale_finding_ids = session.stale_finding_ids;
+        } else if let Some(latest) = self.recent_runs.first().cloned() {
+            self.target = validity::infer_target_from_label(&latest.target_label);
+            self.selected_finding_id = latest.findings.first().map(|f| f.id.clone());
+            self.status_message = Some(format!(
+                "已恢复上次记录：扫描 {} 个文件，{} 处问题",
+                latest.scanned_files,
+                latest.findings.len()
+            ));
+            self.report_validity = ReportValidity::Valid;
+            self.stale_finding_ids.clear();
+            self.report = Some(latest);
+        } else {
+            self.report = None;
+            self.target = ReviewTarget::WorkingTree;
+            self.selected_finding_id = None;
+            self.status_message = None;
+            self.report_validity = ReportValidity::Valid;
+            self.stale_finding_ids.clear();
+        }
+        self.severity_filter = None;
+        self.emit_active_report_updated(cx);
+        if self.report.is_some() && !self.is_running_for_active_repo() {
+            self.check_active_report_validity(cx);
+        }
         cx.notify();
     }
 
@@ -276,6 +682,19 @@ impl ReviewWorkspace {
         self.set_repo_root(path, cx);
     }
 
+    fn cancel_review(&mut self, cx: &mut Context<Self>) {
+        if !self.running {
+            return;
+        }
+        self._review_task = None;
+        self.running = false;
+        self.running_repo_root = None;
+        self.progress = None;
+        self.status_message = Some("已取消本次代码审查".to_owned());
+        self.show_toast(ToastKind::Info, "已取消本次代码审查", cx);
+        cx.notify();
+    }
+
     fn start_review(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -295,139 +714,215 @@ impl ReviewWorkspace {
         let rules = self.rules.clone();
         let target = self.target.clone();
         let include_ai = self.include_ai;
+        let ai_model_override = self.ai_config.model.clone();
+        let ai_thinking = (self.ai_config.thinking != "default")
+            .then(|| self.ai_config.thinking.clone());
+        let ai_model_label = self.active_ai_model_progress_label();
         let db_path = self.store.db_path();
         let bridge = self.bridge.clone();
 
+        let target_label = target.label();
+        let run_root = root.clone();
         self.running = true;
+        self.running_repo_root = Some(run_root.clone());
         self.active_tab = ActiveTab::Findings;
-        self.status_message = Some(format!("正在收集 {} ...", target.label()));
+        self.progress = Some(ReviewProgress {
+            stage: ReviewStage::CollectingDiff,
+            target_label: target_label.clone(),
+            scanned_files: 0,
+            pattern_findings: 0,
+            ast_findings: 0,
+            ai_total: 0,
+            ai_completed: 0,
+            ai_current_file: None,
+            ai_findings: 0,
+            include_ai,
+            ai_model_label,
+        });
+        self.status_message = Some(format!("步骤 1/4 · 正在收集 {} ...", target_label));
         cx.notify();
 
-        let target_label = target.label();
         let repo_key = fp.key.clone();
         let filter_mode = binding.rules.diff_filter_mode;
         let extra_ignores = binding.ignore.paths.clone();
         let read_agent_docs = binding.rules.read_repo_agent_docs;
-
-        let scan_root = root.clone();
-        let scan_rules = rules.clone();
-        let scan_db_path = db_path.clone();
-        let scan_repo_key = repo_key.clone();
-        let scan_target = target.clone();
-        let deterministic_work = cx.background_executor().spawn(async move {
-            let files = diff_collector::collect_diffs(&scan_root, &scan_target, &extra_ignores)?;
-            let suppressed: HashSet<String> = ReviewStorage::open(&scan_db_path)
-                .map(|db| db.suppressed_fingerprints(&scan_repo_key))
-                .unwrap_or_default();
-
-            let repo_guidelines = if read_agent_docs {
-                std::fs::read_to_string(scan_root.join("AGENTS.md"))
-                    .or_else(|_| std::fs::read_to_string(scan_root.join("CLAUDE.md")))
-                    .ok()
-            } else {
-                None
-            };
-
-            let mut findings = Vec::new();
-            let mut applied_pattern_ids = HashSet::new();
-            let mut applied_ast_ids = HashSet::new();
-            let mut matched_ast_rules: Vec<ReviewRule> = Vec::new();
-            let mut ai_jobs: Vec<(FileDiffContext, Vec<ReviewRule>, String, String)> = Vec::new();
-            let mut applied_ai_ids = HashSet::new();
-
-            for file in &files {
-                let (pattern_rules, ast_rules, ai_rules) =
-                    engine::dispatch_rules_for_file(file, &scan_rules);
-                for r in &pattern_rules {
-                    applied_pattern_ids.insert(r.id.clone());
-                }
-                for f in engine::run_pattern_rules(file, &pattern_rules, filter_mode) {
-                    if !suppressed.contains(&f.fingerprint) {
-                        findings.push(f);
-                    }
-                }
-                for r in ast_rules {
-                    if applied_ast_ids.insert(r.id.clone()) {
-                        matched_ast_rules.push(r.clone());
-                    }
-                }
-                if include_ai && !ai_rules.is_empty() {
-                    for r in &ai_rules {
-                        applied_ai_ids.insert(r.id.clone());
-                    }
-                    let (sys, usr) = engine::build_ai_review_prompt(
-                        file,
-                        &ai_rules,
-                        repo_guidelines.as_deref(),
-                    );
-                    let owned_rules: Vec<ReviewRule> = ai_rules.into_iter().cloned().collect();
-                    ai_jobs.push((file.clone(), owned_rules, sys, usr));
-                }
-            }
-
-            let mut ast_notice: Option<String> = None;
-            if !matched_ast_rules.is_empty() {
-                let ast_refs: Vec<&ReviewRule> = matched_ast_rules.iter().collect();
-                let (ast_findings, notice) =
-                    ast_engine::run_ast_grep_rules(&scan_root, &files, &ast_refs, filter_mode);
-                ast_notice = notice;
-                for f in ast_findings {
-                    if !suppressed.contains(&f.fingerprint) {
-                        findings.push(f);
-                    }
-                }
-            }
-
-            Ok::<_, String>((
-                files.len(),
-                applied_pattern_ids.len(),
-                applied_ast_ids.len(),
-                applied_ai_ids.len(),
-                findings,
-                ai_jobs,
-                suppressed,
-                ast_notice,
-            ))
-        });
+        let bg = cx.background_executor().clone();
 
         self._review_task = Some(cx.spawn(async move |weak, cx| {
-            let det_result = deterministic_work.await;
+            // Step 1: Collect Git diffs
+            let diff_root = root.clone();
+            let diff_target = target.clone();
+            let diff_ignores = extra_ignores.clone();
+            let files = match bg
+                .spawn(async move {
+                    diff_collector::collect_diffs(&diff_root, &diff_target, &diff_ignores)
+                })
+                .await
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.running = false;
+                        this.running_repo_root = None;
+                        this.progress = None;
+                        this.status_message = Some(format!("审查失败：{err}"));
+                        this.show_toast(ToastKind::Error, err, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let scanned_files = files.len();
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(prog) = &mut this.progress {
+                    prog.stage = ReviewStage::PatternAndAst;
+                    prog.scanned_files = scanned_files;
+                }
+                this.status_message = Some(format!(
+                    "步骤 2/4 · Pattern & AST 静态扫描中（{} 个文件）...",
+                    scanned_files
+                ));
+                cx.notify();
+            });
+
+            // Step 2: Run deterministic Pattern & AST rules
+            let scan_root = root.clone();
+            let scan_rules = rules.clone();
+            let scan_db_path = db_path.clone();
+            let scan_repo_key = repo_key.clone();
             let (
-                scanned_files,
                 applied_pattern,
                 applied_ast,
                 applied_ai,
+                pattern_finding_count,
+                ast_finding_count,
                 mut findings,
                 ai_jobs,
                 suppressed,
                 ast_notice,
-            ) = match det_result {
-                    Ok(v) => v,
-                    Err(err) => {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.running = false;
-                            this.status_message = Some(format!("审查失败：{err}"));
-                            this.show_toast(ToastKind::Error, err, cx);
-                            cx.notify();
-                        });
-                        return;
-                    }
-                };
+            ) = bg
+                .spawn(async move {
+                    let suppressed: HashSet<String> = ReviewStorage::open(&scan_db_path)
+                        .map(|db| db.suppressed_fingerprints(&scan_repo_key))
+                        .unwrap_or_default();
 
+                    let repo_guidelines = if read_agent_docs {
+                        std::fs::read_to_string(scan_root.join("AGENTS.md"))
+                            .or_else(|_| std::fs::read_to_string(scan_root.join("CLAUDE.md")))
+                            .ok()
+                    } else {
+                        None
+                    };
+
+                    let mut findings = Vec::new();
+                    let mut applied_pattern_ids = HashSet::new();
+                    let mut applied_ast_ids = HashSet::new();
+                    let mut matched_ast_rules: Vec<ReviewRule> = Vec::new();
+                    let mut ai_jobs: Vec<(FileDiffContext, Vec<ReviewRule>, String, String)> =
+                        Vec::new();
+                    let mut applied_ai_ids = HashSet::new();
+
+                    for file in &files {
+                        let (pattern_rules, ast_rules, ai_rules) =
+                            engine::dispatch_rules_for_file(file, &scan_rules);
+                        for r in &pattern_rules {
+                            applied_pattern_ids.insert(r.id.clone());
+                        }
+                        for f in engine::run_pattern_rules(file, &pattern_rules, filter_mode) {
+                            if !suppressed.contains(&f.fingerprint) {
+                                findings.push(f);
+                            }
+                        }
+                        for r in ast_rules {
+                            if applied_ast_ids.insert(r.id.clone()) {
+                                matched_ast_rules.push(r.clone());
+                            }
+                        }
+                        if include_ai && !ai_rules.is_empty() {
+                            for r in &ai_rules {
+                                applied_ai_ids.insert(r.id.clone());
+                            }
+                            let (sys, usr) = engine::build_ai_review_prompt(
+                                file,
+                                &ai_rules,
+                                repo_guidelines.as_deref(),
+                            );
+                            let owned_rules: Vec<ReviewRule> =
+                                ai_rules.into_iter().cloned().collect();
+                            ai_jobs.push((file.clone(), owned_rules, sys, usr));
+                        }
+                    }
+
+                    let pattern_finding_count = findings.len();
+                    let mut ast_finding_count = 0usize;
+                    let mut ast_notice: Option<String> = None;
+                    if !matched_ast_rules.is_empty() {
+                        let ast_refs: Vec<&ReviewRule> = matched_ast_rules.iter().collect();
+                        let (ast_findings, notice) = ast_engine::run_ast_grep_rules(
+                            &scan_root,
+                            &files,
+                            &ast_refs,
+                            filter_mode,
+                        );
+                        ast_notice = notice;
+                        for f in ast_findings {
+                            if !suppressed.contains(&f.fingerprint) {
+                                findings.push(f);
+                                ast_finding_count += 1;
+                            }
+                        }
+                    }
+
+                    (
+                        applied_pattern_ids.len(),
+                        applied_ast_ids.len(),
+                        applied_ai_ids.len(),
+                        pattern_finding_count,
+                        ast_finding_count,
+                        findings,
+                        ai_jobs,
+                        suppressed,
+                        ast_notice,
+                    )
+                })
+                .await;
+
+            // Step 3: AI semantic review
             let mut ai_model_used: Option<String> = None;
             let mut ai_error: Option<String> = None;
+            let ai_total = if include_ai { ai_jobs.len().min(8) } else { 0 };
+            let mut ai_findings_count = 0usize;
 
-            if include_ai && !ai_jobs.is_empty() {
-                let total = ai_jobs.len().min(8);
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(prog) = &mut this.progress {
+                    prog.pattern_findings = pattern_finding_count;
+                    prog.ast_findings = ast_finding_count;
+                    prog.ai_total = ai_total;
+                    if ai_total > 0 {
+                        prog.stage = ReviewStage::AiSemantic;
+                    }
+                }
+                cx.notify();
+            });
+
+            if include_ai && ai_total > 0 {
                 for (idx, (file, matched_rules, sys, usr)) in
-                    ai_jobs.into_iter().take(total).enumerate()
+                    ai_jobs.into_iter().take(ai_total).enumerate()
                 {
+                    let rel_path = file.rel_path.clone();
                     let _ = weak.update(cx, |this, cx| {
+                        if let Some(prog) = &mut this.progress {
+                            prog.stage = ReviewStage::AiSemantic;
+                            prog.ai_completed = idx;
+                            prog.ai_current_file = Some(rel_path.clone());
+                            prog.ai_findings = ai_findings_count;
+                        }
                         this.status_message = Some(format!(
-                            "AI 语义审查中 ({}/{})：{}",
+                            "步骤 3/4 · AI 语义审查中 ({}/{})：{}",
                             idx + 1,
-                            total,
-                            file.rel_path
+                            ai_total,
+                            rel_path
                         ));
                         cx.notify();
                     });
@@ -438,6 +933,8 @@ impl ReviewWorkspace {
                                 ReviewLlmRequest {
                                     system_prompt: sys,
                                     user_prompt: usr,
+                                    model_override: ai_model_override.clone(),
+                                    thinking: ai_thinking.clone(),
                                 },
                                 cx,
                             )
@@ -457,8 +954,17 @@ impl ReviewWorkspace {
                                 ) {
                                     if !suppressed.contains(&f.fingerprint) {
                                         findings.push(f);
+                                        ai_findings_count += 1;
                                     }
                                 }
+                                let completed = idx + 1;
+                                let _ = weak.update(cx, |this, cx| {
+                                    if let Some(prog) = &mut this.progress {
+                                        prog.ai_completed = completed;
+                                        prog.ai_findings = ai_findings_count;
+                                    }
+                                    cx.notify();
+                                });
                             }
                             Err(err) => {
                                 ai_error = Some(err);
@@ -473,6 +979,17 @@ impl ReviewWorkspace {
                     }
                 }
             }
+
+            // Step 4: Sort, persist & finalize
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(prog) = &mut this.progress {
+                    prog.stage = ReviewStage::SavingReport;
+                    prog.ai_current_file = None;
+                    prog.ai_findings = ai_findings_count;
+                }
+                this.status_message = Some("步骤 4/4 · 正在汇总审查结果并写入本地记录...".to_owned());
+                cx.notify();
+            });
 
             findings.sort_by(|a, b| {
                 a.severity
@@ -502,15 +1019,41 @@ impl ReviewWorkspace {
 
             let _ = weak.update(cx, |this, cx| {
                 this.running = false;
+                this.running_repo_root = None;
+                this.progress = None;
                 let summary = format!(
                     "完成：扫描 {} 个文件，发现 {} 处问题",
                     report.scanned_files,
                     report.findings.len()
                 );
-                this.status_message = Some(summary.clone());
-                this.report = Some(report);
-                this.refresh_metrics();
+                let updated_findings = report.findings.clone();
+                let first_id = report.findings.first().map(|f| f.id.clone());
+                let target_used = validity::infer_target_from_label(&report.target_label);
+                // Always store into the owning project's isolated session.
+                this.project_sessions.insert(
+                    run_root.clone(),
+                    ProjectReviewSession {
+                        report: Some(report.clone()),
+                        target: target_used,
+                        selected_finding_id: first_id.clone(),
+                        status_message: Some(summary.clone()),
+                        validity: ReportValidity::Valid,
+                        stale_finding_ids: HashSet::new(),
+                    },
+                );
+                if this.repo_root.as_ref() == Some(&run_root) {
+                    this.selected_finding_id = first_id;
+                    this.status_message = Some(summary.clone());
+                    this.report = Some(report);
+                    this.report_validity = ReportValidity::Valid;
+                    this.stale_finding_ids.clear();
+                    this.refresh_metrics();
+                }
                 this.show_toast(ToastKind::Success, summary, cx);
+                cx.emit(ReviewEvent::ReportUpdated {
+                    repo_root: run_root.clone(),
+                    findings: updated_findings,
+                });
                 cx.notify();
             });
         }));
@@ -580,15 +1123,19 @@ impl ReviewWorkspace {
             let _ = db.record_report(&report);
         }
         self.report = Some(report);
+        self.report_validity = ReportValidity::Valid;
+        self.stale_finding_ids.clear();
         self.active_tab = ActiveTab::Findings;
         self.refresh_metrics();
+        self.save_active_session();
+        self.emit_active_report_updated(cx);
         let msg = format!("{source_label} 导入完成：按 Diff 过滤后新增 {added} 条问题");
         self.status_message = Some(msg.clone());
         self.show_toast(ToastKind::Success, msg, cx);
         cx.notify();
     }
 
-    fn import_sarif_from_input(&mut self, cx: &mut Context<Self>) {
+    fn import_sarif_from_path(&mut self, raw_path: String, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
@@ -596,7 +1143,7 @@ impl ReviewWorkspace {
             self.show_toast(ToastKind::Warning, "请先选择或输入本地 Git 仓库路径", cx);
             return;
         };
-        let raw_path = self.sarif_input.read(cx).value().trim().to_owned();
+        let raw_path = raw_path.trim().to_owned();
         if raw_path.is_empty() {
             self.show_toast(ToastKind::Warning, "请输入 SARIF 2.1.0 或 Clippy JSON 文件路径", cx);
             return;
@@ -651,6 +1198,11 @@ impl ReviewWorkspace {
         let filter_mode = binding.rules.diff_filter_mode;
         let extra_ignores = binding.ignore.paths.clone();
         let label = preset.label();
+        let tool_query = match preset {
+            ExternalScannerPreset::CargoClippy => "rust".to_owned(),
+            ExternalScannerPreset::GolangciLint => "golangci-lint".to_owned(),
+            ExternalScannerPreset::Semgrep => "semgrep".to_owned(),
+        };
 
         self.running = true;
         self.status_message = Some(format!("正在运行 {label} 并按 Diff 过滤..."));
@@ -671,8 +1223,25 @@ impl ReviewWorkspace {
                         this.merge_external_findings(label, findings, scanned_files, cx);
                     }
                     Err(err) => {
-                        this.status_message = Some(format!("{label} 执行失败：{err}"));
-                        this.show_toast(ToastKind::Error, err, cx);
+                        this.status_message = Some(format!("{label} 执行失败"));
+                        let weak_jump = cx.entity().downgrade();
+                        let tool_jump = tool_query.clone();
+                        this.toasts.update(cx, |t, cx| {
+                            t.push(
+                                Toast::new(err)
+                                    .kind(ToastKind::Error)
+                                    .duration(Some(std::time::Duration::from_secs(8)))
+                                    .action(
+                                        format!("前往应用管理安装/修复 {tool_query} →"),
+                                        move |_, cx| {
+                                            let _ = weak_jump.update(cx, |this, cx| {
+                                                this.open_tool_manager(tool_jump.clone(), cx);
+                                            });
+                                        },
+                                    ),
+                                cx,
+                            );
+                        });
                         cx.notify();
                     }
                 }
@@ -700,6 +1269,67 @@ impl ReviewWorkspace {
         }
     }
 
+    pub(super) fn copy_filtered_findings(&mut self, cx: &mut Context<Self>) -> usize {
+        let Some(report) = &self.report else {
+            return 0;
+        };
+        let filtered: Vec<&ReviewFinding> = report
+            .findings
+            .iter()
+            .filter(|f| self.severity_filter.is_none_or(|s| f.severity == s))
+            .collect();
+        if filtered.is_empty() {
+            self.show_toast(ToastKind::Info, "当前没有可复制的审查问题", cx);
+            return 0;
+        }
+        let active: Vec<&ReviewFinding> = filtered
+            .iter()
+            .copied()
+            .filter(|f| !self.stale_finding_ids.contains(&f.id))
+            .collect();
+        let to_copy = if active.is_empty() { filtered } else { active };
+        let count = to_copy.len();
+        let repo_name = self.fingerprint.as_ref().map(|fp| fp.display_name.as_str());
+        let markdown =
+            crate::model::format_findings_markdown(repo_name, &report.target_label, &to_copy);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
+        let msg = format!("已复制 {count} 条审查问题（可直接粘贴给 AI 批量修复）");
+        self.status_message = Some(msg.clone());
+        self.show_toast(ToastKind::Success, msg, cx);
+        cx.notify();
+        count
+    }
+
+    fn open_finding_in_editor(&mut self, finding: &ReviewFinding, cx: &mut Context<Self>) {
+        let Some(repo_root) = self.repo_root.clone() else {
+            return;
+        };
+        cx.emit(ReviewEvent::OpenFileAtLine {
+            repo_root,
+            rel_path: finding.file_path.clone(),
+            line: finding.line,
+        });
+    }
+
+    fn open_finding_in_diff(&mut self, finding: &ReviewFinding, cx: &mut Context<Self>) {
+        let Some(repo_root) = self.repo_root.clone() else {
+            return;
+        };
+        let staged = matches!(self.target, ReviewTarget::Staged);
+        cx.emit(ReviewEvent::OpenDiffAtLine {
+            repo_root,
+            rel_path: finding.file_path.clone(),
+            line: finding.line,
+            staged,
+        });
+    }
+
+    fn open_tool_manager(&mut self, tool_name: impl Into<String>, cx: &mut Context<Self>) {
+        cx.emit(ReviewEvent::OpenToolManager {
+            tool_name: tool_name.into(),
+        });
+    }
+
     fn dismiss_finding(&mut self, finding: &ReviewFinding, cx: &mut Context<Self>) {
         let Some(fp) = &self.fingerprint else {
             return;
@@ -715,6 +1345,9 @@ impl ReviewWorkspace {
         if let Some(report) = &mut self.report {
             report.findings.retain(|f| f.id != finding.id);
         }
+        self.stale_finding_ids.remove(&finding.id);
+        self.save_active_session();
+        self.emit_active_report_updated(cx);
         self.refresh_metrics();
         self.show_toast(ToastKind::Info, "已标记为误报，后续相同代码将自动忽略", cx);
         cx.notify();
@@ -791,126 +1424,112 @@ impl ReviewWorkspace {
             body.push_str(&format!("- **修复建议**：{sug}\n"));
         }
         self.bridge
-            .send_finding_to_agent(title, body, window, cx);
+            .send_finding_to_agent(self.repo_root.clone(), title, body, window, cx);
+    }
+
+    fn mount_rule_dialog(&mut self, dialog: Entity<RuleEditorDialog>, cx: &mut Context<Self>) {
+        let sub = cx.subscribe(&dialog, |this, _, event: &RuleEditorDialogEvent, cx| match event {
+            RuleEditorDialogEvent::Close => {
+                this.rule_dialog = None;
+                cx.notify();
+            }
+            RuleEditorDialogEvent::GenerateAi {
+                prompt,
+                preferred_engine,
+            } => {
+                this.generate_rule_with_ai(prompt.clone(), *preferred_engine, cx);
+            }
+            RuleEditorDialogEvent::Submit(submission) => {
+                this.submit_rule_editor(submission.clone(), cx);
+            }
+        });
+        self.rule_dialog = Some((dialog, sub));
+        self.active_tab = ActiveTab::Rules;
+        cx.notify();
     }
 
     fn open_new_rule_form(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme;
-        let ai_prompt = cx.new(|cx| {
-            let mut e = TextEntry::new(
-                cx,
-                "用自然语言描述规范，点击右侧「AI 生成规则」自动填充，例如：Go handler 禁止用 context.Background()",
-                "",
-            );
-            e.set_theme(theme, cx);
-            e
-        });
-        let id = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "规则 ID，例如 custom/no-sleep", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let title = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "规则标题，例如 禁止在请求路径使用阻塞 sleep", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let paths = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "路径 glob（逗号分隔），例如 **/*.rs, **/*.go", "**/*");
-            e.set_theme(theme, cx);
-            e
-        });
-        let content = cx.new(|cx| {
-            let mut e = TextEntry::new(
-                cx,
-                "Pattern 填正则；AST 填 ast-grep pattern 或完整 YAML；AI 填检查要点...",
-                "",
-            );
-            e.set_theme(theme, cx);
-            e
-        });
-        self.new_rule_draft = Some(NewRuleDraft {
-            ai_prompt,
-            ai_generating: false,
-            id,
-            title,
-            paths,
-            content,
-            engine: RuleEngine::Pattern,
-            severity: Severity::Warning,
-            scope_project: self.fingerprint.is_some(),
-            editing_source_path: None,
-            error: None,
-        });
-        self.active_tab = ActiveTab::Rules;
-        cx.notify();
+        let default_project = self.fingerprint.is_some();
+        let dialog = cx.new(|cx| RuleEditorDialog::new_create(theme, default_project, cx));
+        self.mount_rule_dialog(dialog, cx);
     }
 
     fn open_edit_rule_form(&mut self, rule: &ReviewRule, cx: &mut Context<Self>) {
         let theme = self.theme;
-        let ai_prompt = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "可选：用自然语言让 AI 重新生成该规则内容...", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let id = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "规则 ID", &rule.id);
-            e.set_theme(theme, cx);
-            e
-        });
-        let title = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "规则标题", &rule.title);
-            e.set_theme(theme, cx);
-            e
-        });
-        let paths_val = if rule.paths.is_empty() {
-            "**/*".to_owned()
-        } else {
-            rule.paths.join(", ")
-        };
-        let paths = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "路径 glob（逗号分隔）", &paths_val);
-            e.set_theme(theme, cx);
-            e
-        });
-        let content_val = match rule.engine {
-            RuleEngine::Pattern => rule.pattern.clone().unwrap_or_default(),
-            RuleEngine::Ast => rule.ast_yaml.clone().unwrap_or_default(),
-            RuleEngine::Ai | RuleEngine::External => {
-                if rule.body.is_empty() {
-                    rule.message.clone()
-                } else {
-                    rule.body.clone()
-                }
+        let has_fp = self.fingerprint.is_some();
+        let rule_clone = rule.clone();
+        let dialog = cx.new(|cx| RuleEditorDialog::new_edit(theme, &rule_clone, has_fp, cx));
+        self.mount_rule_dialog(dialog, cx);
+    }
+
+    pub(super) fn open_sarif_dialog(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let running = self.running;
+        let dialog = cx.new(|cx| ImportSarifDialog::new(theme, running, cx));
+        let sub = cx.subscribe(&dialog, |this, _, event: &ImportSarifDialogEvent, cx| match event {
+            ImportSarifDialogEvent::Close => {
+                this.sarif_dialog = None;
+                cx.notify();
             }
-        };
-        let content = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "规则内容", &content_val);
-            e.set_theme(theme, cx);
-            e
-        });
-        let (scope_project, editing_source_path) = match rule.scope {
-            RuleScope::Project => (true, rule.source_path.clone()),
-            RuleScope::Global => (false, rule.source_path.clone()),
-            RuleScope::Builtin | RuleScope::Profile(_) | RuleScope::Adhoc => {
-                (self.fingerprint.is_some(), None)
+            ImportSarifDialogEvent::RunPreset(preset) => {
+                this.sarif_dialog = None;
+                this.run_external_preset(*preset, cx);
             }
-        };
-        self.new_rule_draft = Some(NewRuleDraft {
-            ai_prompt,
-            ai_generating: false,
-            id,
-            title,
-            paths,
-            content,
-            engine: rule.engine,
-            severity: rule.severity,
-            scope_project,
-            editing_source_path,
-            error: None,
+            ImportSarifDialogEvent::ImportFile(path) => {
+                this.sarif_dialog = None;
+                this.import_sarif_from_path(path.clone(), cx);
+            }
+            ImportSarifDialogEvent::OpenToolManager(tool) => {
+                this.sarif_dialog = None;
+                this.open_tool_manager(tool.clone(), cx);
+            }
         });
-        self.active_tab = ActiveTab::Rules;
+        self.sarif_dialog = Some((dialog, sub));
         cx.notify();
+    }
+
+    pub(super) fn open_pack_dialog(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let syncing = self.pack_syncing;
+        let packs = self
+            .binding
+            .as_ref()
+            .map(|b| b.rules.subscribed_packs.clone())
+            .unwrap_or_default();
+        let dialog = cx.new(|cx| PackSyncDialog::new(theme, syncing, packs, cx));
+        let sub = cx.subscribe(&dialog, |this, _, event: &PackSyncDialogEvent, cx| match event {
+            PackSyncDialogEvent::Close => {
+                this.pack_dialog = None;
+                cx.notify();
+            }
+            PackSyncDialogEvent::Subscribe(url) => {
+                this.subscribe_pack_url(url.clone(), cx);
+            }
+            PackSyncDialogEvent::SyncPack(pack_name) => {
+                this.sync_subscribed_pack(pack_name.clone(), cx);
+            }
+            PackSyncDialogEvent::Unsubscribe(pack_name) => {
+                this.unsubscribe_pack(pack_name, cx);
+            }
+        });
+        self.pack_dialog = Some((dialog, sub));
+        cx.notify();
+    }
+
+    fn sync_pack_dialog_state(&self, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = &self.pack_dialog {
+            let syncing = self.pack_syncing;
+            let packs = self
+                .binding
+                .as_ref()
+                .map(|b| b.rules.subscribed_packs.clone())
+                .unwrap_or_default();
+            dialog.update(cx, |d, cx| {
+                d.set_syncing(syncing, cx);
+                d.set_packs(packs, cx);
+            });
+        }
     }
 
     fn delete_rule(&mut self, rule: &ReviewRule, cx: &mut Context<Self>) {
@@ -925,29 +1544,20 @@ impl ReviewWorkspace {
         }
     }
 
-    fn generate_rule_with_ai(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = &mut self.new_rule_draft else {
-            return;
-        };
-        if draft.ai_generating {
-            return;
-        }
-        let desc = draft.ai_prompt.read(cx).value().trim().to_owned();
-        if desc.is_empty() {
-            draft.error = Some("请先输入自然语言规则描述".to_owned());
-            cx.notify();
-            return;
-        }
-        let preferred = draft.engine;
-        draft.ai_generating = true;
-        draft.error = None;
-        cx.notify();
-
+    fn generate_rule_with_ai(
+        &mut self,
+        desc: String,
+        preferred: RuleEngine,
+        cx: &mut Context<Self>,
+    ) {
         let (sys, usr) = rule_wizard::build_rule_generation_prompt(&desc, preferred);
         let job_res = self.bridge.complete_review_prompt(
             ReviewLlmRequest {
                 system_prompt: sys,
                 user_prompt: usr,
+                model_override: self.ai_config.model.clone(),
+                thinking: (self.ai_config.thinking != "default")
+                    .then(|| self.ai_config.thinking.clone()),
             },
             cx,
         );
@@ -956,27 +1566,16 @@ impl ReviewWorkspace {
                 self._aux_task = Some(cx.spawn(async move |weak, cx| {
                     let result = job.result().await;
                     let _ = weak.update(cx, |this, cx| {
-                        let Some(draft) = &mut this.new_rule_draft else {
+                        let Some(dialog) =
+                            this.rule_dialog.as_ref().map(|(d, _)| d.clone())
+                        else {
                             return;
                         };
-                        draft.ai_generating = false;
                         match result.and_then(|resp| {
                             rule_wizard::parse_generated_rule_response(&resp.content, preferred)
                         }) {
                             Ok(generated) => {
-                                draft.id.update(cx, |e, cx| e.set_value(generated.id, cx));
-                                draft
-                                    .title
-                                    .update(cx, |e, cx| e.set_value(generated.title, cx));
-                                draft
-                                    .paths
-                                    .update(cx, |e, cx| e.set_value(generated.paths, cx));
-                                draft
-                                    .content
-                                    .update(cx, |e, cx| e.set_value(generated.content, cx));
-                                draft.engine = generated.engine;
-                                draft.severity = generated.severity;
-                                draft.error = None;
+                                dialog.update(cx, |d, cx| d.apply_generated_draft(generated, cx));
                                 this.show_toast(
                                     ToastKind::Success,
                                     "已生成规则草稿，确认后点击「保存规则」即可生效",
@@ -984,7 +1583,10 @@ impl ReviewWorkspace {
                                 );
                             }
                             Err(err) => {
-                                draft.error = Some(err);
+                                dialog.update(cx, |d, cx| {
+                                    d.set_ai_generating(false, cx);
+                                    d.set_error(Some(err), cx);
+                                });
                             }
                         }
                         cx.notify();
@@ -992,16 +1594,18 @@ impl ReviewWorkspace {
                 }));
             }
             Err(err) => {
-                if let Some(d) = &mut self.new_rule_draft {
-                    d.ai_generating = false;
-                    d.error = Some(err);
+                if let Some((dialog, _)) = &self.rule_dialog {
+                    dialog.update(cx, |d, cx| {
+                        d.set_ai_generating(false, cx);
+                        d.set_error(Some(err), cx);
+                    });
                 }
                 cx.notify();
             }
         }
     }
 
-    fn subscribe_pack_from_input(&mut self, cx: &mut Context<Self>) {
+    fn subscribe_pack_url(&mut self, url: String, cx: &mut Context<Self>) {
         if self.pack_syncing {
             return;
         }
@@ -1009,13 +1613,14 @@ impl ReviewWorkspace {
             self.show_toast(ToastKind::Warning, "请先绑定一个本地 Git 仓库", cx);
             return;
         };
-        let url = self.pack_url_input.read(cx).value().trim().to_owned();
+        let url = url.trim().to_owned();
         if url.is_empty() {
             self.show_toast(ToastKind::Warning, "请输入规则包 Git 仓库地址或本地路径", cx);
             return;
         }
         let store = self.store.clone();
         self.pack_syncing = true;
+        self.sync_pack_dialog_state(cx);
         cx.notify();
 
         let work = cx
@@ -1041,8 +1646,9 @@ impl ReviewWorkspace {
                             this.show_toast(ToastKind::Error, err, cx);
                         } else {
                             this.binding = Some(binding);
-                            this.pack_url_input
-                                .update(cx, |e, cx| e.set_value(String::new(), cx));
+                            if let Some((dialog, _)) = &this.pack_dialog {
+                                dialog.update(cx, |d, cx| d.clear_input(cx));
+                            }
                             this.reload_rules(cx);
                             this.show_toast(
                                 ToastKind::Success,
@@ -1058,6 +1664,7 @@ impl ReviewWorkspace {
                         this.show_toast(ToastKind::Error, err, cx);
                     }
                 }
+                this.sync_pack_dialog_state(cx);
                 cx.notify();
             });
         }));
@@ -1069,6 +1676,7 @@ impl ReviewWorkspace {
         }
         let store = self.store.clone();
         self.pack_syncing = true;
+        self.sync_pack_dialog_state(cx);
         cx.notify();
 
         let work = cx
@@ -1093,6 +1701,7 @@ impl ReviewWorkspace {
                     }
                     Err(err) => this.show_toast(ToastKind::Error, err, cx),
                 }
+                this.sync_pack_dialog_state(cx);
                 cx.notify();
             });
         }));
@@ -1110,35 +1719,24 @@ impl ReviewWorkspace {
             Ok(()) => {
                 self.binding = Some(binding);
                 self.reload_rules(cx);
+                self.sync_pack_dialog_state(cx);
                 self.show_toast(ToastKind::Info, format!("已取消订阅规则包 `{pack_name}`"), cx);
             }
             Err(err) => self.show_toast(ToastKind::Error, err, cx),
         }
     }
 
-    fn submit_new_rule(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = &mut self.new_rule_draft else {
-            return;
-        };
-        let id = draft.id.read(cx).value().trim().to_owned();
-        let title = draft.title.read(cx).value().trim().to_owned();
-        let paths_raw = draft.paths.read(cx).value().trim().to_owned();
-        let content = draft.content.read(cx).value().trim().to_owned();
-        let engine = draft.engine;
-        let severity = draft.severity;
-        let scope_project = draft.scope_project;
-        let editing_source_path = draft.editing_source_path.clone();
-
-        if id.is_empty() || title.is_empty() || content.is_empty() {
-            draft.error = Some("请完整填写规则 ID、标题与规则内容".to_owned());
-            cx.notify();
-            return;
-        }
-        if engine == RuleEngine::Pattern && regex::Regex::new(&content).is_err() {
-            draft.error = Some("Pattern 规则的正则表达式语法无效".to_owned());
-            cx.notify();
-            return;
-        }
+    fn submit_rule_editor(&mut self, submission: RuleEditorSubmission, cx: &mut Context<Self>) {
+        let RuleEditorSubmission {
+            id,
+            title,
+            paths_raw,
+            content,
+            engine,
+            severity,
+            scope_project,
+            editing_source_path,
+        } = submission;
 
         let paths: Vec<String> = paths_raw
             .split(',')
@@ -1211,6 +1809,7 @@ impl ReviewWorkspace {
             },
             exclude_pattern: None,
             fix_replace: None,
+            max_lines: None,
             ast_yaml,
             body: if engine == RuleEngine::Ai {
                 content
@@ -1225,14 +1824,14 @@ impl ReviewWorkspace {
         let repo_key = self.fingerprint.as_ref().map(|fp| fp.key.as_str());
         match self.store.save_rule(repo_key, &rule) {
             Ok(saved_path) => {
-                self.new_rule_draft = None;
+                self.rule_dialog = None;
                 self.reload_rules(cx);
                 let display = gpui_glint::paths::display_path(&saved_path);
                 self.show_toast(ToastKind::Success, format!("规则已保存：{display}"), cx);
             }
             Err(err) => {
-                if let Some(d) = &mut self.new_rule_draft {
-                    d.error = Some(err);
+                if let Some((dialog, _)) = &self.rule_dialog {
+                    dialog.update(cx, |d, cx| d.set_error(Some(err), cx));
                 }
             }
         }

@@ -98,6 +98,9 @@ pub(crate) const BUILTINS: &[(&str, &str, &str, &str, &str, Category, &str, &str
     ("ninja", "Ninja", "ninja", "ninja", "Ninja-build.Ninja", Category::PackagesBuild, "专注速度的小型底层构建系统", "https://ninja-build.org"),
     ("just", "just", "just", "just", "Casey.Just", Category::PackagesBuild, "简洁现代的项目命令运行器", "https://just.systems"),
     ("shellcheck", "ShellCheck", "shellcheck", "shellcheck", "koalaman.shellcheck", Category::PackagesBuild, "Shell 脚本静态分析与纠错工具", "https://www.shellcheck.net"),
+    ("golangci-lint", "golangci-lint", "golangci-lint", "golangci-lint", "GolangCI.golangci-lint", Category::PackagesBuild, "Go 静态代码分析与聚合 Linter 工具", "https://golangci-lint.run"),
+    ("ast-grep", "ast-grep", "sg", "ast-grep", "ast-grep.ast-grep", Category::PackagesBuild, "基于语法树（AST）的高性能结构化代码搜索与检查工具", "https://ast-grep.github.io"),
+    ("semgrep", "Semgrep", "semgrep", "semgrep", "", Category::PackagesBuild, "多语言语义静态代码分析与安全扫描工具", "https://semgrep.dev"),
     ("sqlite", "SQLite", "sqlite3", "sqlite", "SQLite.SQLite", Category::Terminal, "轻量级嵌入式关系型数据库 CLI", "https://www.sqlite.org"),
     ("kubectl", "kubectl", "kubectl", "kubernetes-cli", "Kubernetes.kubectl", Category::CloudOps, "Kubernetes 集群命令行管理工具", "https://kubernetes.io/docs/reference/kubectl"),
     ("helm", "Helm", "helm", "helm", "Helm.Helm", Category::CloudOps, "Kubernetes 应用包管理器", "https://helm.sh"),
@@ -137,7 +140,7 @@ pub(crate) fn catalog(plugins: Vec<crate::ManagedApp>) -> Vec<Tool> {
             executable: Some(exe.into()),
             plugin: None,
             brew: (!brew.is_empty()).then_some(brew.into()),
-            winget: Some(winget.into()),
+            winget: (!winget.is_empty()).then_some(winget.into()),
             is_cask: false,
             is_extra: false,
         })
@@ -199,8 +202,9 @@ pub(crate) fn tool_icon(tool: &Tool) -> Icon {
     }
     match tool.id.as_str() {
         "python" => Icon::Python,
-        "go" => Icon::Go,
+        "go" | "golangci-lint" => Icon::Go,
         "rust" => Icon::Rust,
+        "ast-grep" | "semgrep" | "shellcheck" => Icon::Shield,
         "node" | "deno" => Icon::JavaScript,
         "bun" => Icon::Shell,
         "java" => Icon::Java,

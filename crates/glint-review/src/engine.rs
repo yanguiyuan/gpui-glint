@@ -104,6 +104,46 @@ pub fn run_pattern_rules(
     let lines: Vec<&str> = file.content.lines().collect();
 
     for rule in rules {
+        // 1. Deterministic file-level line-count threshold check (zero LLM cost).
+        if let Some(limit) = rule.max_lines
+            && lines.len() > limit
+        {
+            let anchor_line = file.added_new_lines.iter().next().copied().unwrap_or(1);
+            let snippet = lines
+                .get(anchor_line.saturating_sub(1))
+                .map(|l| l.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let fingerprint = finding_fingerprint(
+                &rule.id,
+                &file.rel_path,
+                &format!("max_lines:{limit}"),
+            );
+            let base_msg = if rule.message.is_empty() {
+                rule.title.clone()
+            } else {
+                rule.message.clone()
+            };
+            findings.push(ReviewFinding {
+                id: uuid::Uuid::new_v4().to_string(),
+                rule_id: rule.id.clone(),
+                rule_title: rule.title.clone(),
+                engine: RuleEngine::Pattern,
+                severity: rule.severity,
+                file_path: file.rel_path.clone(),
+                line: anchor_line,
+                end_line: Some(anchor_line),
+                message: format!(
+                    "当前文件共 {} 行，超过上限 {} 行。{}",
+                    lines.len(),
+                    limit,
+                    base_msg
+                ),
+                suggestion: rule.note.clone(),
+                code_snippet: snippet,
+                fingerprint,
+            });
+        }
+
         let Some(pattern_str) = rule.pattern.as_deref() else {
             continue;
         };
@@ -115,8 +155,25 @@ pub fn run_pattern_rules(
             .as_deref()
             .and_then(|s| Regex::new(s).ok());
 
+        let skip_rust_test_mod =
+            rule.id == "builtin/rust-no-unwrap-in-prod" && file.language.as_deref() == Some("rust");
+        let rust_test_start_line = if skip_rust_test_mod {
+            lines
+                .iter()
+                .position(|l| {
+                    let t = l.trim();
+                    t == "#[cfg(test)]" || t.starts_with("#[cfg(test)]")
+                })
+                .map(|i| i + 1)
+        } else {
+            None
+        };
+
         for (idx, line_text) in lines.iter().enumerate() {
             let line_no = idx + 1;
+            if rust_test_start_line.is_some_and(|start| line_no >= start) {
+                continue;
+            }
             if filter_mode == DiffFilterMode::Added && !file.added_new_lines.contains(&line_no) {
                 continue;
             }

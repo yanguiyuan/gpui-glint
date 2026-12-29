@@ -153,6 +153,7 @@ impl AgentWorkspace {
         }
     }
     pub(crate) fn open_project_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bottom_review_open = false;
         let Some(root) = self.panel_repository_root(crate::panel_repositories::Panel::Terminal)
         else {
             return;
@@ -637,6 +638,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn hide_bottom_terminal_immediately(&mut self) {
+        self.bottom_review_open = false;
         if self.terminal_ui.bottom && self.terminal_ui.open {
             self.terminal_ui.open = false;
             self.terminal_ui.bottom_closing_until = None;

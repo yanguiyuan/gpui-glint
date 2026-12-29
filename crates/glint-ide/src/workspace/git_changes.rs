@@ -1309,6 +1309,8 @@ impl ProjectFiles {
                 let result = job.result().await;
                 let _ = weak.update(cx, |this, cx| {
                     let mut revealed_line = None;
+                    let mut loaded_card = None;
+                    let mut loaded_path = None;
                     if let Some(document) =
                         this.documents.iter_mut().find(|document| document.id == id)
                         && let DocumentView::Diff(diff) = &mut document.view
@@ -1325,8 +1327,38 @@ impl ProjectFiles {
                             .card
                             .as_ref()
                             .and_then(|card| card.read(cx).primary_changed_line());
+                        loaded_card = diff.card.clone();
+                        loaded_path = Some(diff.path.clone());
                     }
                     this.apply_pending_diff_reveal(id, revealed_line, cx);
+                    if let (Some(card), Some(diff_path)) = (loaded_card, loaded_path) {
+                        let annotations = this.review_annotations_for_diff_path(&diff_path);
+                        let rel = gpui_glint::paths::display_relative_path(
+                            &diff_path,
+                            this.root.as_deref(),
+                        )
+                        .replace('\\', "/");
+                        let norm_full = diff_path.replace('\\', "/");
+                        let reveal_line = this
+                            .pending_review_reveal
+                            .as_ref()
+                            .and_then(|(target, line)| {
+                                if *target == rel || *target == norm_full {
+                                    Some(*line)
+                                } else {
+                                    None
+                                }
+                            });
+                        if reveal_line.is_some() {
+                            this.pending_review_reveal = None;
+                        }
+                        card.update(cx, |c, cx| {
+                            c.set_line_annotations(annotations, cx);
+                            if let Some(line) = reveal_line {
+                                c.reveal_new_line(line, true, cx);
+                            }
+                        });
+                    }
                     cx.notify();
                 });
             })),

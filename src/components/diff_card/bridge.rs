@@ -427,7 +427,7 @@ impl DiffCard {
                 } else {
                     visualize_whitespace(&line.text)
                 };
-                let runs = self
+                let mut runs = self
                     .runs
                     .entry(index)
                     .or_insert_with(|| {
@@ -438,6 +438,16 @@ impl DiffCard {
                         }
                     })
                     .clone();
+                if !old
+                    && let Some(nl) = line.new_number
+                    && let Some(color) = self.annotation_line_color(nl)
+                {
+                    runs = super::line_annotations::apply_annotation_wavy_underline(
+                        &display_text,
+                        runs,
+                        color,
+                    );
+                }
                 Some((index, display_text, runs))
             }
             BridgeRow::Line { index, kind, .. } => {
@@ -459,13 +469,23 @@ impl DiffCard {
                     ),
                     BridgeBlockKind::Context | BridgeBlockKind::Fold => (None, None),
                 };
-                let runs = self
+                let mut runs = self
                     .runs
                     .entry(index)
                     .or_insert_with(|| {
                         line_runs(&line.text, &self.language, colors, ranges, word_bg)
                     })
                     .clone();
+                if !old
+                    && let Some(nl) = line.new_number
+                    && let Some(color) = self.annotation_line_color(nl)
+                {
+                    runs = super::line_annotations::apply_annotation_wavy_underline(
+                        &line.text,
+                        runs,
+                        color,
+                    );
+                }
                 Some((index, line.text.clone(), runs))
             }
         }
@@ -1093,6 +1113,44 @@ impl DiffCard {
             }
         }
 
+        if let Some(exp_line) = self.expanded_annotation_line
+            && !self.line_annotations.is_empty()
+        {
+            let mut expanded_y: Option<f32> = None;
+            for (r_idx, row) in layout.right_rows.iter().enumerate() {
+                let line_idx = match *row {
+                    BridgeRow::Line { index, .. } | BridgeRow::Whitespace { new: index, .. } => {
+                        index
+                    }
+                    BridgeRow::Fold { .. } => continue,
+                };
+                if self.lines.get(line_idx).and_then(|l| l.new_number) == Some(exp_line) {
+                    let y = snap_y(
+                        layout.right_offsets.get(r_idx).copied().unwrap_or(0.) - right_scroll,
+                        scale,
+                    );
+                    if (-LINE_HEIGHT..=viewport_height + LINE_HEIGHT).contains(&y) {
+                        expanded_y = Some(y);
+                    }
+                    break;
+                }
+            }
+            if let Some(y) = expanded_y
+                && let Some(popover) = self.render_annotation_popover(exp_line, "bridge", cx)
+            {
+                let pop_top = (y + LINE_HEIGHT + 2.).min((viewport_height - 120.).max(8.));
+                right_pane = right_pane.child(
+                    popover
+                        .absolute()
+                        .left(px(
+                            BRIDGE_NUMBER_WIDTH + super::line_annotations::ANNOTATION_GUTTER_WIDTH,
+                        ))
+                        .right(px(16.))
+                        .top(px(pop_top)),
+                );
+            }
+        }
+
         let canvas_layout = layout.clone();
         let center_gutter = div()
             .w(px(BRIDGE_GUTTER_WIDTH))
@@ -1550,7 +1608,13 @@ impl DiffCard {
                 if old {
                     row_div = row_div.child(code_cell).child(num_cell);
                 } else {
-                    row_div = row_div.child(num_cell).child(code_cell);
+                    row_div = row_div.child(num_cell);
+                    if !self.line_annotations.is_empty() {
+                        row_div = row_div.child(
+                            self.render_annotation_gutter_slot(line_number, "bridge", cx),
+                        );
+                    }
+                    row_div = row_div.child(code_cell);
                 }
                 row_div.into_any_element()
             }

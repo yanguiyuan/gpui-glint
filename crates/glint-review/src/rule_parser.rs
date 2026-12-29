@@ -27,6 +27,7 @@ struct TomlRuleFile {
     pattern: Option<String>,
     exclude_pattern: Option<String>,
     fix_replace: Option<String>,
+    max_lines: Option<usize>,
     body: Option<String>,
 }
 
@@ -62,7 +63,7 @@ pub fn parse_toml_rule(raw: &str, scope: RuleScope) -> Result<ReviewRule, String
     let doc: TomlRuleFile =
         toml::from_str(raw).map_err(|e| format!("解析 TOML 规则失败: {e}"))?;
     let engine = doc.engine.unwrap_or_else(|| {
-        if doc.pattern.is_some() {
+        if doc.pattern.is_some() || doc.max_lines.is_some() {
             RuleEngine::Pattern
         } else {
             RuleEngine::Ai
@@ -84,6 +85,7 @@ pub fn parse_toml_rule(raw: &str, scope: RuleScope) -> Result<ReviewRule, String
         pattern: doc.pattern,
         exclude_pattern: doc.exclude_pattern,
         fix_replace: doc.fix_replace,
+        max_lines: doc.max_lines,
         ast_yaml: None,
         body: doc.body.unwrap_or_default(),
         enabled: true,
@@ -196,6 +198,7 @@ pub fn parse_ast_yaml_rule(raw: &str, scope: RuleScope) -> Result<ReviewRule, St
         pattern: None,
         exclude_pattern: None,
         fix_replace: None,
+        max_lines: None,
         ast_yaml: Some(normalized),
         body: String::new(),
         enabled: true,
@@ -231,6 +234,10 @@ pub fn parse_markdown_rule(raw: &str, scope: RuleScope) -> Result<ReviewRule, St
     let mut tags = Vec::new();
     let mut message = String::new();
     let mut note = None;
+    let mut pattern = None;
+    let mut exclude_pattern = None;
+    let mut fix_replace = None;
+    let mut max_lines = None;
     let mut current_list: Option<&str> = None;
 
     for line in frontmatter.lines() {
@@ -274,6 +281,10 @@ pub fn parse_markdown_rule(raw: &str, scope: RuleScope) -> Result<ReviewRule, St
             "category" => category = unquote(val),
             "message" => message = unquote(val),
             "note" => note = Some(unquote(val)),
+            "pattern" => pattern = Some(unquote(val)),
+            "exclude_pattern" => exclude_pattern = Some(unquote(val)),
+            "fix_replace" => fix_replace = Some(unquote(val)),
+            "max_lines" => max_lines = unquote(val).parse::<usize>().ok(),
             "languages" => languages = parse_inline_list(val),
             "paths" => paths = parse_inline_list(val),
             "exclude_paths" => exclude_paths = parse_inline_list(val),
@@ -300,9 +311,10 @@ pub fn parse_markdown_rule(raw: &str, scope: RuleScope) -> Result<ReviewRule, St
         tags,
         message,
         note,
-        pattern: None,
-        exclude_pattern: None,
-        fix_replace: None,
+        pattern,
+        exclude_pattern,
+        fix_replace,
+        max_lines,
         ast_yaml: None,
         body,
         enabled: true,
@@ -355,6 +367,7 @@ pub fn serialize_rule(rule: &ReviewRule) -> Result<(String, &'static str), Strin
                 pattern: rule.pattern.clone(),
                 exclude_pattern: rule.exclude_pattern.clone(),
                 fix_replace: rule.fix_replace.clone(),
+                max_lines: rule.max_lines,
                 body: if rule.body.is_empty() {
                     None
                 } else {
@@ -467,6 +480,7 @@ pub fn builtin_rules() -> Vec<ReviewRule> {
             ),
             exclude_pattern: Some(r"(?i)(example|placeholder|dummy|your_|xxx|test)".into()),
             fix_replace: None,
+            max_lines: None,
             ast_yaml: None,
             body: String::new(),
             enabled: true,
@@ -494,6 +508,7 @@ pub fn builtin_rules() -> Vec<ReviewRule> {
             pattern: Some(r"\.unwrap\(\)".into()),
             exclude_pattern: Some(r"//\s*allow-unwrap|#\[test\]".into()),
             fix_replace: None,
+            max_lines: None,
             ast_yaml: None,
             body: String::new(),
             enabled: true,
@@ -516,6 +531,7 @@ pub fn builtin_rules() -> Vec<ReviewRule> {
             pattern: Some(r"\b(dbg!|console\.log\(|fmt\.Println\()".into()),
             exclude_pattern: None,
             fix_replace: None,
+            max_lines: None,
             ast_yaml: None,
             body: String::new(),
             enabled: true,
@@ -535,9 +551,10 @@ pub fn builtin_rules() -> Vec<ReviewRule> {
             tags: vec!["tech-debt".into()],
             message: "新增代码包含 FIXME/HACK 注释，请确认是否存在未闭环的临时绕过。".into(),
             note: Some("若需延后处理，请关联具体 Issue 或说明清理条件。".into()),
-            pattern: Some(r"(?i)\b(FIXME|HACK|XXX)\b".into()),
+            pattern: Some(r"(?://|/\*|#)\s*(FIXME|HACK|XXX)\b".into()),
             exclude_pattern: None,
             fix_replace: None,
+            max_lines: None,
             ast_yaml: None,
             body: String::new(),
             enabled: true,
@@ -567,6 +584,7 @@ pub fn builtin_rules() -> Vec<ReviewRule> {
             pattern: None,
             exclude_pattern: None,
             fix_replace: None,
+            max_lines: None,
             ast_yaml: None,
             body: "## 检查要点\n1. 检查新增或修改的逻辑是否存在空值、数组越界、整数溢出、竞态或死锁风险。\n2. 检查错误返回值是否被静默丢弃导致状态不一致。\n3. 仅针对 Diff 中真实存在缺陷的代码行报错，不要对未修改代码或纯代码风格发散评论。\n\n## 误报排除（False Positive Guards）\n- 仅做注释、文档或格式化调整的变更直接忽略。".into(),
             enabled: true,

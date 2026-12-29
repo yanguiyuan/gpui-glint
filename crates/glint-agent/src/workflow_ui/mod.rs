@@ -3,10 +3,11 @@
 //! checkpoint run inspector, restart recovery, and human approval gate controls.
 use super::*;
 use crate::workflow::{
-    ExecutionEnv, Repository, RunStatus, StageKind, StageStatus, WorkflowRun, WorkflowSpec,
-    WorkflowStage,
+    ExecutionEnv, FieldWidget, Repository, RunStatus, StageStatus, WorkflowRun, WorkflowSpec,
+    WorkflowStage, get_node_descriptor, list_node_descriptors,
 };
 use gpui_glint::components::{BlueprintEvent, BlueprintGraph, PromptEditor, StatusTone};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 mod blueprint_bridge;
@@ -29,246 +30,288 @@ pub enum EditorMode {
     Json,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StageType {
-    Agent,
-    Approval,
-    Command,
-    Script,
-}
-
-impl StageType {
-    fn all() -> [Self; 4] {
-        [Self::Agent, Self::Approval, Self::Command, Self::Script]
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Agent => "Agent",
-            Self::Approval => "人工审批",
-            Self::Command => "命令",
-            Self::Script => "脚本",
-        }
-    }
-
-    fn body_label(self) -> &'static str {
-        match self {
-            Self::Agent => "阶段指令 (Prompt)",
-            Self::Approval => "审批提示内容",
-            Self::Command => "Shell 命令",
-            Self::Script => "JavaScript 编排脚本 (code_mode)",
-        }
-    }
-
-    fn body_placeholder(self) -> &'static str {
-        match self {
-            Self::Agent => "描述本阶段目标，可点上方标签插入 {{input}} / {{prev}} …",
-            Self::Approval => "向审批人展示需要确认的内容，例如 {{prev}}",
-            Self::Command => "例如 cargo test -p glint-workbench",
-            Self::Script => "const result = await tools.read_file({path: 'Cargo.toml'}); return result;",
-        }
-    }
+pub(super) enum FieldControl {
+    Text(Entity<TextEntry>),
+    Prompt(Entity<PromptEditor>),
+    StringVal(String),
+    BoolVal(bool),
 }
 
 pub struct StageDraft {
     pub(super) key: String,
     pub(super) position: Option<(f32, f32)>,
-    pub(super) stage_type: StageType,
+    pub(super) kind_id: String,
     pub(super) id: Entity<TextEntry>,
     pub(super) name: Entity<TextEntry>,
-    pub(super) body: Entity<PromptEditor>,
-    pub(super) external_agent: Entity<TextEntry>,
-    pub(super) model: Entity<TextEntry>,
-    pub(super) cwd: Entity<TextEntry>,
-    pub(super) timeout: Entity<TextEntry>,
+    pub(super) fields: Vec<(String, FieldControl)>,
+    pub(super) extra_config: Map<String, Value>,
 }
 
 impl StageDraft {
+    fn build_fields(
+        kind_id: &str,
+        config: &Map<String, Value>,
+        theme: ThemePreset,
+        cx: &mut Context<WorkflowView>,
+    ) -> (Vec<(String, FieldControl)>, Map<String, Value>) {
+        let mut controls = Vec::new();
+        let mut known_keys = std::collections::HashSet::new();
+
+        if let Some(desc) = get_node_descriptor(kind_id) {
+            for field in &desc.fields {
+                known_keys.insert(field.key);
+                let val = config.get(field.key).unwrap_or(&field.default_value);
+                let ctrl = match &field.widget {
+                    FieldWidget::Text { placeholder, .. } => {
+                        let text = val.as_str().unwrap_or("").to_owned();
+                        let ph = *placeholder;
+                        FieldControl::Text(cx.new(|cx| TextEntry::new(cx, ph, text).theme(theme)))
+                    }
+                    FieldWidget::Number { placeholder, .. } => {
+                        let text = val
+                            .as_u64()
+                            .map(|n| n.to_string())
+                            .or_else(|| val.as_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        let ph = *placeholder;
+                        FieldControl::Text(cx.new(|cx| TextEntry::new(cx, ph, text).theme(theme)))
+                    }
+                    FieldWidget::Prompt { placeholder, .. } => {
+                        let text = val.as_str().unwrap_or("").to_owned();
+                        let ph = *placeholder;
+                        FieldControl::Prompt(cx.new(|cx| {
+                            let mut editor = PromptEditor::new(cx, ph).min_rows(4).theme(theme);
+                            editor.set_value(text, cx);
+                            editor
+                        }))
+                    }
+                    FieldWidget::Segmented { .. } => {
+                        let s = val
+                            .as_str()
+                            .or_else(|| field.default_value.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        FieldControl::StringVal(s)
+                    }
+                    FieldWidget::Toggle { .. } => {
+                        let b = val
+                            .as_bool()
+                            .unwrap_or_else(|| field.default_value.as_bool().unwrap_or(false));
+                        FieldControl::BoolVal(b)
+                    }
+                };
+                controls.push((field.key.to_owned(), ctrl));
+            }
+        }
+
+        let mut extra = Map::new();
+        for (k, v) in config {
+            if !known_keys.contains(k.as_str()) {
+                extra.insert(k.clone(), v.clone());
+            }
+        }
+        (controls, extra)
+    }
+
     fn from_stage(
         stage: &WorkflowStage,
         key: String,
         theme: ThemePreset,
         cx: &mut Context<WorkflowView>,
     ) -> Self {
-        let (stage_type, body_text, ext_agent, model, cwd, timeout) = match &stage.kind {
-            StageKind::Agent {
-                prompt,
-                external_agent,
-                model,
-                timeout_seconds,
-            } => (
-                StageType::Agent,
-                prompt.clone(),
-                external_agent.clone().unwrap_or_default(),
-                model.clone().unwrap_or_default(),
-                String::new(),
-                timeout_seconds.unwrap_or(240).to_string(),
-            ),
-            StageKind::Approval { prompt } => (
-                StageType::Approval,
-                prompt.clone(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ),
-            StageKind::Command {
-                command,
-                cwd,
-                timeout_seconds,
-            } => (
-                StageType::Command,
-                command.clone(),
-                String::new(),
-                String::new(),
-                cwd.clone().unwrap_or_default(),
-                timeout_seconds.unwrap_or(120).to_string(),
-            ),
-            StageKind::Script {
-                code,
-                timeout_seconds,
-            } => (
-                StageType::Script,
-                code.clone(),
-                String::new(),
-                String::new(),
-                String::new(),
-                timeout_seconds.unwrap_or(120).to_string(),
-            ),
-        };
         let id = cx.new(|cx| TextEntry::new(cx, "stage_id", stage.id.clone()).theme(theme));
         let name = cx.new(|cx| TextEntry::new(cx, "阶段名称", stage.name.clone()).theme(theme));
-        let body = cx.new(|cx| {
-            let mut editor = PromptEditor::new(cx, stage_type.body_placeholder())
-                .min_rows(4)
-                .theme(theme);
-            editor.set_value(body_text, cx);
-            editor
-        });
-        let external_agent = cx.new(|cx| {
-            TextEntry::new(cx, "留空用内置模型，如 claude-code / codex", ext_agent).theme(theme)
-        });
-        let model = cx.new(|cx| TextEntry::new(cx, "可选：覆盖模型名", model).theme(theme));
-        let cwd = cx.new(|cx| TextEntry::new(cx, "留空为项目根目录", cwd).theme(theme));
-        let timeout = cx.new(|cx| TextEntry::new(cx, "秒", timeout).theme(theme));
+        let (fields, extra_config) = Self::build_fields(&stage.kind, &stage.config, theme, cx);
         Self {
             key,
             position: stage.position,
-            stage_type,
+            kind_id: stage.kind.clone(),
             id,
             name,
-            body,
-            external_agent,
-            model,
-            cwd,
-            timeout,
+            fields,
+            extra_config,
         }
     }
 
     fn new_blank(
-        stage_type: StageType,
+        kind_id: &str,
         index: usize,
         key: String,
         position: Option<(f32, f32)>,
         theme: ThemePreset,
         cx: &mut Context<WorkflowView>,
     ) -> Self {
-        let stage = match stage_type {
-            StageType::Agent => WorkflowStage {
-                id: format!("agent_{index}"),
-                name: format!("Agent 阶段 {index}"),
-                kind: StageKind::Agent {
-                    prompt: "{{prev}}".into(),
-                    external_agent: None,
-                    model: None,
-                    timeout_seconds: Some(240),
+        let desc = get_node_descriptor(kind_id)
+            .or_else(|| list_node_descriptors().into_iter().next());
+        let stage = if let Some(desc) = desc {
+            WorkflowStage {
+                id: format!("{}_{index}", desc.default_id_prefix),
+                name: if desc.kind_id == "approval" || desc.kind_id == "code_review" {
+                    desc.default_stage_name.to_owned()
+                } else {
+                    format!("{} {index}", desc.default_stage_name)
                 },
+                kind: desc.kind_id.to_owned(),
+                config: desc.default_config(),
                 position,
-            },
-            StageType::Approval => WorkflowStage {
-                id: format!("approve_{index}"),
-                name: "人工审批".into(),
-                kind: StageKind::Approval {
-                    prompt: "请确认上一步输出无误后继续：\n\n{{prev}}".into(),
-                },
+            }
+        } else {
+            WorkflowStage {
+                id: format!("stage_{index}"),
+                name: format!("阶段 {index}"),
+                kind: kind_id.to_owned(),
+                config: Map::new(),
                 position,
-            },
-            StageType::Command => WorkflowStage {
-                id: format!("cmd_{index}"),
-                name: format!("命令阶段 {index}"),
-                kind: StageKind::Command {
-                    command: "git status -s".into(),
-                    cwd: None,
-                    timeout_seconds: Some(120),
-                },
-                position,
-            },
-            StageType::Script => WorkflowStage {
-                id: format!("script_{index}"),
-                name: format!("脚本阶段 {index}"),
-                kind: StageKind::Script {
-                    code: "return prevOutput;".into(),
-                    timeout_seconds: Some(120),
-                },
-                position,
-            },
+            }
         };
         Self::from_stage(&stage, key, theme, cx)
+    }
+
+    pub(super) fn switch_kind(
+        &mut self,
+        new_kind_id: &str,
+        theme: ThemePreset,
+        cx: &mut Context<WorkflowView>,
+    ) {
+        if self.kind_id == new_kind_id {
+            return;
+        }
+        let prev_body = self.primary_body_text(cx);
+        let mut config = get_node_descriptor(new_kind_id)
+            .map(|d| d.default_config())
+            .unwrap_or_default();
+        if !prev_body.trim().is_empty()
+            && let Some(body_key) = get_node_descriptor(new_kind_id).and_then(|d| d.primary_body_key())
+        {
+            config.insert(body_key.to_owned(), Value::String(prev_body));
+        }
+        self.kind_id = new_kind_id.to_owned();
+        let (fields, extra_config) = Self::build_fields(new_kind_id, &config, theme, cx);
+        self.fields = fields;
+        self.extra_config = extra_config;
+    }
+
+    pub(super) fn primary_body_text(&self, cx: &App) -> String {
+        let body_key = get_node_descriptor(&self.kind_id).and_then(|d| d.primary_body_key());
+        for (k, ctrl) in &self.fields {
+            if body_key.is_none_or(|bk| bk == k)
+                && let FieldControl::Prompt(editor) = ctrl
+            {
+                return editor.read(cx).value().to_owned();
+            }
+        }
+        String::new()
+    }
+
+    pub(super) fn append_token_to_primary(&self, token: &str, cx: &mut Context<WorkflowView>) {
+        let body_key = get_node_descriptor(&self.kind_id).and_then(|d| d.primary_body_key());
+        for (k, ctrl) in &self.fields {
+            if body_key.is_none_or(|bk| bk == k)
+                && let FieldControl::Prompt(editor) = ctrl
+            {
+                editor.update(cx, |ed, cx| {
+                    let mut value = ed.value().to_owned();
+                    if !value.is_empty() && !value.ends_with([' ', '\n']) {
+                        value.push(' ');
+                    }
+                    value.push_str(token);
+                    ed.set_value(value, cx);
+                });
+                return;
+            }
+        }
     }
 
     fn set_theme(&self, theme: ThemePreset, cx: &mut Context<WorkflowView>) {
         self.id.update(cx, |e, cx| e.set_theme(theme, cx));
         self.name.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.body.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.external_agent
-            .update(cx, |e, cx| e.set_theme(theme, cx));
-        self.model.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.cwd.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.timeout.update(cx, |e, cx| e.set_theme(theme, cx));
+        for (_, ctrl) in &self.fields {
+            match ctrl {
+                FieldControl::Text(entry) => entry.update(cx, |e, cx| e.set_theme(theme, cx)),
+                FieldControl::Prompt(editor) => editor.update(cx, |e, cx| e.set_theme(theme, cx)),
+                FieldControl::StringVal(_) | FieldControl::BoolVal(_) => {}
+            }
+        }
+    }
+
+    pub(super) fn collect_config_lossy(&self, cx: &App) -> Map<String, Value> {
+        let mut map = self.extra_config.clone();
+        let desc = get_node_descriptor(&self.kind_id);
+        for (k, ctrl) in &self.fields {
+            let widget = desc
+                .as_ref()
+                .and_then(|d| d.fields.iter().find(|f| f.key == k))
+                .map(|f| &f.widget);
+            match ctrl {
+                FieldControl::Text(entry) => {
+                    let raw = entry.read(cx).value().trim().to_owned();
+                    if let Some(FieldWidget::Number { min, max, .. }) = widget {
+                        if let Ok(parsed) = raw.parse::<u64>() {
+                            map.insert(k.clone(), Value::from(parsed.clamp(*min, *max)));
+                        }
+                    } else if !raw.is_empty() {
+                        map.insert(k.clone(), Value::String(raw));
+                    }
+                }
+                FieldControl::Prompt(editor) => {
+                    let val = editor.read(cx).value().to_owned();
+                    map.insert(k.clone(), Value::String(val));
+                }
+                FieldControl::StringVal(s) => {
+                    map.insert(k.clone(), Value::String(s.clone()));
+                }
+                FieldControl::BoolVal(b) => {
+                    map.insert(k.clone(), Value::Bool(*b));
+                }
+            }
+        }
+        map
     }
 
     fn to_stage(&self, cx: &App) -> Result<WorkflowStage, String> {
         let id = self.id.read(cx).value().trim().to_owned();
         let name = self.name.read(cx).value().trim().to_owned();
-        let body = self.body.read(cx).value().to_owned();
-        let timeout_raw = self.timeout.read(cx).value().trim().to_owned();
-        let timeout_seconds = if timeout_raw.is_empty() {
-            None
-        } else {
-            let parsed = timeout_raw
-                .parse::<u64>()
-                .map_err(|_| format!("阶段 `{id}` 的超时秒数必须为正整数"))?;
-            Some(parsed.clamp(1, 3600))
-        };
-        let kind = match self.stage_type {
-            StageType::Agent => {
-                let ext = self.external_agent.read(cx).value().trim().to_owned();
-                let model = self.model.read(cx).value().trim().to_owned();
-                StageKind::Agent {
-                    prompt: body,
-                    external_agent: (!ext.is_empty()).then_some(ext),
-                    model: (!model.is_empty()).then_some(model),
-                    timeout_seconds,
+        let mut config = self.extra_config.clone();
+        let desc = get_node_descriptor(&self.kind_id);
+
+        for (k, ctrl) in &self.fields {
+            let spec = desc
+                .as_ref()
+                .and_then(|d| d.fields.iter().find(|f| f.key == k));
+            match ctrl {
+                FieldControl::Text(entry) => {
+                    let raw = entry.read(cx).value().trim().to_owned();
+                    if let Some(FieldWidget::Number { min, max, .. }) = spec.map(|f| &f.widget) {
+                        if !raw.is_empty() {
+                            let parsed = raw
+                                .parse::<u64>()
+                                .map_err(|_| format!("阶段 `{id}` 的「{}」必须为正整数", spec.map(|f| f.label).unwrap_or(k)))?;
+                            config.insert(k.clone(), Value::from(parsed.clamp(*min, *max)));
+                        }
+                    } else if !raw.is_empty() {
+                        config.insert(k.clone(), Value::String(raw));
+                    }
+                }
+                FieldControl::Prompt(editor) => {
+                    let val = editor.read(cx).value().to_owned();
+                    if !val.is_empty() || spec.is_none_or(|f| !f.default_value.as_str().unwrap_or("").is_empty()) {
+                        config.insert(k.clone(), Value::String(val));
+                    }
+                }
+                FieldControl::StringVal(s) => {
+                    config.insert(k.clone(), Value::String(s.clone()));
+                }
+                FieldControl::BoolVal(b) => {
+                    config.insert(k.clone(), Value::Bool(*b));
                 }
             }
-            StageType::Approval => StageKind::Approval { prompt: body },
-            StageType::Command => {
-                let cwd = self.cwd.read(cx).value().trim().to_owned();
-                StageKind::Command {
-                    command: body,
-                    cwd: (!cwd.is_empty()).then_some(cwd),
-                    timeout_seconds,
-                }
-            }
-            StageType::Script => StageKind::Script {
-                code: body,
-                timeout_seconds,
-            },
-        };
+        }
+
         Ok(WorkflowStage {
             id,
             name,
-            kind,
+            kind: self.kind_id.clone(),
+            config,
             position: self.position,
         })
     }
@@ -409,9 +452,21 @@ impl WorkflowView {
             _blueprint_subscriptions.push(cx.observe(&draft.id, |this, _, cx| {
                 this.sync_editor_blueprint(false, cx);
             }));
-            _blueprint_subscriptions.push(cx.observe(&draft.body, |this, _, cx| {
-                this.sync_editor_blueprint(false, cx);
-            }));
+            for (_, ctrl) in &draft.fields {
+                match ctrl {
+                    FieldControl::Text(entry) => {
+                        _blueprint_subscriptions.push(cx.observe(entry, |this, _, cx| {
+                            this.sync_editor_blueprint(false, cx);
+                        }));
+                    }
+                    FieldControl::Prompt(editor) => {
+                        _blueprint_subscriptions.push(cx.observe(editor, |this, _, cx| {
+                            this.sync_editor_blueprint(false, cx);
+                        }));
+                    }
+                    FieldControl::StringVal(_) | FieldControl::BoolVal(_) => {}
+                }
+            }
         }
 
         let notice = (recovered > 0).then(|| {

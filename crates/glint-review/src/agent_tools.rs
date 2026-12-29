@@ -581,6 +581,7 @@ fn handle_add_rule(
         pattern,
         exclude_pattern,
         fix_replace: None,
+        max_lines: args.get("max_lines").and_then(|v| v.as_u64()).map(|n| n as usize),
         ast_yaml,
         body,
         enabled: true,

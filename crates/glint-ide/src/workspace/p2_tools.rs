@@ -300,23 +300,28 @@ impl ProjectFiles {
         cx: &mut Context<Self>,
     ) {
         let card_id = card.entity_id();
+        let open_path_for_sync = path.clone();
         if self.p2.hunk_card_sub.as_ref().map(|(id, _)| *id) != Some(card_id) {
+            let open_path = path.clone();
             let sub = cx.subscribe(
                 &card,
-                move |this, _, event: &gpui_glint::components::DiffCardEvent, cx| {
-                    if let gpui_glint::components::DiffCardEvent::HunkAction {
-                        index,
-                        secondary,
-                    } = event
-                        && let Some(hunk) = this.p2.hunks.iter().find(|h| h.index == *index)
-                    {
-                        let patch = hunk.patch.clone();
-                        this.apply_diff_hunk(path.clone(), is_staged, *secondary, patch, cx);
+                move |this, _, event: &gpui_glint::components::DiffCardEvent, cx| match event {
+                    gpui_glint::components::DiffCardEvent::HunkAction { index, secondary } => {
+                        if let Some(hunk) = this.p2.hunks.iter().find(|h| h.index == *index) {
+                            let patch = hunk.patch.clone();
+                            this.apply_diff_hunk(path.clone(), is_staged, *secondary, patch, cx);
+                        }
                     }
+                    gpui_glint::components::DiffCardEvent::OpenAnnotatedLine { line } => {
+                        this.open_file_at_line(open_path.clone(), *line, cx);
+                    }
+                    gpui_glint::components::DiffCardEvent::TitleClicked => {}
                 },
             );
             self.p2.hunk_card_sub = Some((card_id, sub));
         }
+        let annotations = self.review_annotations_for_diff_path(&open_path_for_sync);
+        card.update(cx, |c, cx| c.set_line_annotations(annotations, cx));
         self.push_hunk_actions_to_active_card(cx);
     }
 

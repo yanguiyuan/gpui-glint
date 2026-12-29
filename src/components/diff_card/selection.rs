@@ -173,7 +173,17 @@ impl DiffCard {
         window: &Window,
     ) -> bool {
         let prev = self.visual_lines_for(index, advance, Some(wrap_width));
-        let (display_text, runs) = self.line_display_and_runs(index, colors, diff_colors);
+        let (display_text, mut runs) = self.line_display_and_runs(index, colors, diff_colors);
+        if self.lines[index].kind != DiffLineKind::Deleted
+            && let Some(nl) = self.lines[index].new_number
+            && let Some(color) = self.annotation_line_color(nl)
+        {
+            runs = super::line_annotations::apply_annotation_wavy_underline(
+                &display_text,
+                runs,
+                color,
+            );
+        }
         let shaped = self.ensure_shaped_line(index, &display_text, &runs, Some(wrap_width), window);
         let actual = shaped.visual_lines();
         if actual != prev {
@@ -196,8 +206,9 @@ impl DiffCard {
         colors: CodeColors,
         palette: DiffColors,
         window: &Window,
-        owner: gpui::EntityId,
+        cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let owner = cx.entity_id();
         let (row_index, old) = location;
         let mut cell = div()
             .flex_1()
@@ -245,11 +256,21 @@ impl DiffCard {
                 DiffLineKind::Context => None,
             }
         };
-        let (display_text, runs) = self.line_display_and_runs(index, colors, palette);
+        let (display_text, mut runs) = self.line_display_and_runs(index, colors, palette);
+        if !old
+            && let Some(nl) = new_number
+            && let Some(color) = self.annotation_line_color(nl)
+        {
+            runs = super::line_annotations::apply_annotation_wavy_underline(
+                &display_text,
+                runs,
+                color,
+            );
+        }
         let shaped = wrap_width
             .map(|width| self.ensure_shaped_line(index, &display_text, &runs, Some(width), window));
         cell = cell.when_some(background, |cell, background| cell.bg(rgb(background)));
-        cell.child(
+        let mut cell = cell.child(
             div()
                 .w(px(50.))
                 .flex_shrink_0()
@@ -263,8 +284,11 @@ impl DiffCard {
                         .map(|n| n.to_string())
                         .unwrap_or_default(),
                 ),
-        )
-        .child(
+        );
+        if !old && !self.line_annotations.is_empty() {
+            cell = cell.child(self.render_annotation_gutter_slot(new_number, "split", cx));
+        }
+        cell.child(
             div()
                 .flex_1()
                 .min_w_0()

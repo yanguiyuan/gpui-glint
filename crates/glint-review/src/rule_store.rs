@@ -7,6 +7,47 @@ use crate::rule_parser::{builtin_rules, parse_rule_file, serialize_rule};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Global AI model & thinking preferences for Code Review (`~/.glint/review/config.toml`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ReviewAiConfig {
+    /// `None` or empty means follow the Agent workspace's active model;
+    /// otherwise `"<provider_uuid>::<model>"`.
+    pub model: Option<String>,
+    /// `"off"` | `"low"` | `"medium"` | `"high"` | `"default"`
+    pub thinking: String,
+}
+
+impl Default for ReviewAiConfig {
+    fn default() -> Self {
+        Self {
+            model: None,
+            thinking: "low".to_owned(),
+        }
+    }
+}
+
+impl ReviewAiConfig {
+    pub fn thinking_label(&self) -> &'static str {
+        match self.thinking.as_str() {
+            "off" => "关",
+            "low" => "低",
+            "medium" => "中",
+            "high" => "高",
+            _ => "默认",
+        }
+    }
+
+    pub fn next_thinking(&self) -> &'static str {
+        match self.thinking.as_str() {
+            "off" => "low",
+            "low" => "medium",
+            "medium" => "default",
+            _ => "off",
+        }
+    }
+}
+
 /// Manages `~/.glint/review/` without touching target repositories.
 #[derive(Clone, Debug)]
 pub struct RuleStore {
@@ -37,6 +78,29 @@ impl RuleStore {
 
     pub fn db_path(&self) -> PathBuf {
         self.root.join("review.sqlite3")
+    }
+
+    pub fn ai_config_path(&self) -> PathBuf {
+        self.root.join("config.toml")
+    }
+
+    pub fn load_ai_config(&self) -> ReviewAiConfig {
+        let path = self.ai_config_path();
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| toml::from_str::<ReviewAiConfig>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_ai_config(&self, cfg: &ReviewAiConfig) -> Result<(), String> {
+        let path = self.ai_config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建审查配置目录失败: {e}"))?;
+        }
+        let body = toml::to_string_pretty(cfg)
+            .map_err(|e| format!("序列化审查 AI 配置失败: {e}"))?;
+        std::fs::write(&path, body).map_err(|e| format!("写入审查 AI 配置失败: {e}"))
     }
 
     pub fn global_rules_dir(&self) -> PathBuf {
@@ -286,6 +350,7 @@ mod tests {
             pattern: Some("println!".into()),
             exclude_pattern: None,
             fix_replace: None,
+            max_lines: None,
             ast_yaml: None,
             body: String::new(),
             enabled: true,

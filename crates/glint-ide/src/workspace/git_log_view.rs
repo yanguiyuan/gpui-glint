@@ -267,6 +267,31 @@ impl ProjectFiles {
                 })
         });
         let has_card = diff.card.is_some();
+        let rel_key = gpui_glint::paths::display_relative_path(&diff.path, self.root.as_deref())
+            .replace('\\', "/");
+        let norm_path = diff.path.replace('\\', "/");
+        let file_markers = self
+            .review_markers
+            .get(&rel_key)
+            .or_else(|| self.review_markers.get(&norm_path));
+        let file_review_count = file_markers.map(Vec::len).unwrap_or(0);
+        let review_badge_color = file_markers
+            .map(|items| {
+                if items
+                    .iter()
+                    .any(|m| m.severity == ReviewMarkerSeverity::Error)
+                {
+                    t.danger
+                } else if items
+                    .iter()
+                    .any(|m| m.severity == ReviewMarkerSeverity::Warning)
+                {
+                    t.warning
+                } else {
+                    t.accent
+                }
+            })
+            .unwrap_or(t.accent);
         div()
             .debug_selector(|| "project-diff-context-bar".into())
             .h(px(34.))
@@ -299,6 +324,43 @@ impl ProjectFiles {
                     .text_color(rgb(t.text_muted))
                     .child(display_path),
             )
+            .when(file_review_count > 0, |bar| {
+                let first_line = file_markers
+                    .and_then(|items| items.first())
+                    .map(|m| m.line);
+                let jump_card = diff.card.clone();
+                bar.child(
+                    div()
+                        .id("diff-context-review-badge")
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .bg(rgb(t.surface_subtle))
+                        .hover(|s| s.bg(rgb(t.surface_hover)))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .on_click(move |_, _, cx| {
+                            if let (Some(card), Some(line)) = (jump_card.clone(), first_line) {
+                                card.update(cx, |c, cx| c.reveal_new_line(line, true, cx));
+                            }
+                        })
+                        .child(
+                            Icon::Lightbulb
+                                .render(11.5)
+                                .text_color(rgb(review_badge_color)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(review_badge_color))
+                                .child(format!("{file_review_count} 处审查问题")),
+                        ),
+                )
+            })
             .children(card_controls)
             .when(is_worktree && !is_stash, |bar| {
                 let edit_path = diff.path.clone();

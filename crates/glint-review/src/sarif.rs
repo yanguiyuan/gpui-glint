@@ -492,6 +492,14 @@ pub fn run_external_scanner(
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if stdout.trim().is_empty() && !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        if stderr.contains("Shim: Could not create process")
+            || stderr.contains("Shim: Could not determine")
+        {
+            return Err(format!(
+                "无法启动 {}：本地 Scoop shim 指向的可执行文件缺失或已损坏，请前往「应用管理」重新安装或修复。",
+                preset.label()
+            ));
+        }
         return Err(if stderr.is_empty() {
             format!("{} 执行失败（无输出）", preset.label())
         } else {

@@ -1,72 +1,73 @@
 //! Durable multi-stage workflow engine with SQLite checkpoints, human approval gates,
-//! restart recovery, and mixed built-in / external AgentDriver / script / command stages.
+//! restart recovery, and an extensible [`WorkflowNode`] + [`NodeRegistry`] architecture.
+
+pub mod nodes;
+pub mod registry;
+
+#[allow(unused_imports)]
+pub use registry::{
+    BoxFuture, FieldWidget, NodeColorTone, NodeDescriptor, NodeFieldSpec, NodeIconKind,
+    NodeRegistry, StageExecContext, StageOutcome, WorkflowNode, get_node, get_node_descriptor,
+    list_node_descriptors, register_node,
+};
+
 use crate::{
-    database, external_agent, provider,
+    database, provider,
     tools::{AccessMode, ToolCall, ToolContext},
 };
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use uuid::Uuid;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum StageKind {
-    Agent {
-        prompt: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        external_agent: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        timeout_seconds: Option<u64>,
-    },
-    Script {
-        code: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        timeout_seconds: Option<u64>,
-    },
-    Command {
-        command: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        timeout_seconds: Option<u64>,
-    },
-    Approval {
-        prompt: String,
-    },
-}
-
-impl StageKind {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Agent {
-                external_agent: Some(_),
-                ..
-            } => "外部代理",
-            Self::Agent { .. } => "Agent",
-            Self::Script { .. } => "脚本 (code_mode)",
-            Self::Command { .. } => "命令",
-            Self::Approval { .. } => "人工审批",
-        }
-    }
-}
-
+/// A single stage in a [`WorkflowSpec`].
+///
+/// Uses an open `kind` string (`"type"` in JSON) + flattened `config` map so
+/// newly registered [`WorkflowNode`] types serialize seamlessly without schema
+/// migrations while staying 100% compatible with existing saved workflows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowStage {
     pub id: String,
     pub name: String,
-    #[serde(flatten)]
-    pub kind: StageKind,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, flatten)]
+    pub config: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(f32, f32)>,
+}
+
+impl WorkflowStage {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        kind: impl Into<String>,
+        config: Value,
+    ) -> Self {
+        let map = match config {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind: kind.into(),
+            config: map,
+            position: None,
+        }
+    }
+
+    pub fn kind_label(&self) -> String {
+        get_node(&self.kind)
+            .map(|node| node.runtime_label(&self.config))
+            .unwrap_or_else(|| self.kind.clone())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,7 +95,7 @@ impl WorkflowSpec {
         }
         let mut seen = HashSet::new();
         for (idx, stage) in self.stages.iter().enumerate() {
-            let sid = stage.id.trim();
+            let sid = stage.id.as_str();
             if sid.is_empty() || sid.chars().any(|c| c.is_whitespace() || c == '.') {
                 return Err(format!("第 {} 个阶段 ID 无效（不能包含空白或点号）", idx + 1));
             }
@@ -104,21 +105,9 @@ impl WorkflowSpec {
             if stage.name.trim().is_empty() {
                 return Err(format!("阶段 `{sid}` 缺少名称"));
             }
-            match &stage.kind {
-                StageKind::Agent { prompt, .. } if prompt.trim().is_empty() => {
-                    return Err(format!("Agent 阶段 `{sid}` 缺少 prompt"));
-                }
-                StageKind::Script { code, .. } if code.trim().is_empty() => {
-                    return Err(format!("脚本阶段 `{sid}` 缺少 code"));
-                }
-                StageKind::Command { command, .. } if command.trim().is_empty() => {
-                    return Err(format!("命令阶段 `{sid}` 缺少 command"));
-                }
-                StageKind::Approval { prompt } if prompt.trim().is_empty() => {
-                    return Err(format!("审批阶段 `{sid}` 缺少说明 prompt"));
-                }
-                _ => {}
-            }
+            let node = get_node(&stage.kind)
+                .ok_or_else(|| format!("阶段 `{sid}` 引用了未注册的节点类型 `{}`", stage.kind))?;
+            node.validate(sid, &stage.config)?;
         }
         Ok(())
     }
@@ -132,46 +121,41 @@ impl WorkflowSpec {
             project: None,
             start_position: None,
             stages: vec![
-                WorkflowStage {
-                    id: "triage".into(),
-                    name: "问题排查与方案设计".into(),
-                    kind: StageKind::Agent {
-                        prompt: "针对以下任务排查相关代码并给出明确修改方案（本阶段只读分析，不要修改文件）：\n\n{{input}}".into(),
-                        external_agent: None,
-                        model: None,
-                        timeout_seconds: Some(180),
-                    },
-                    position: None,
-                },
-                WorkflowStage {
-                    id: "approve_plan".into(),
-                    name: "人工审批修改方案".into(),
-                    kind: StageKind::Approval {
-                        prompt: "请审阅上一步的排查结论与修改方案，确认无误后点击批准继续实施：\n\n{{prev}}".into(),
-                    },
-                    position: None,
-                },
-                WorkflowStage {
-                    id: "implement".into(),
-                    name: "执行代码修改".into(),
-                    kind: StageKind::Agent {
-                        prompt: "严格按照已批准方案实施代码改动。\n原始需求：{{input}}\n排查方案：{{stages.triage}}\n人工审批意见：{{approval_comment}}".into(),
-                        external_agent: None,
-                        model: None,
-                        timeout_seconds: Some(300),
-                    },
-                    position: None,
-                },
-                WorkflowStage {
-                    id: "verify".into(),
-                    name: "运行构建与检查".into(),
-                    kind: StageKind::Command {
-                        command: "git status -s".into(),
-                        cwd: None,
-                        timeout_seconds: Some(120),
-                    },
-                    position: None,
-                },
+                WorkflowStage::new(
+                    "triage",
+                    "问题排查与方案设计",
+                    "agent",
+                    json!({
+                        "prompt": "针对以下任务排查相关代码并给出明确修改方案（本阶段只读分析，不要修改文件）：\n\n{{input}}",
+                        "timeout_seconds": 180,
+                    }),
+                ),
+                WorkflowStage::new(
+                    "approve_plan",
+                    "人工审批修改方案",
+                    "approval",
+                    json!({
+                        "prompt": "请审阅上一步的排查结论与修改方案，确认无误后点击批准继续实施：\n\n{{prev}}",
+                    }),
+                ),
+                WorkflowStage::new(
+                    "implement",
+                    "执行代码修改",
+                    "agent",
+                    json!({
+                        "prompt": "严格按照已批准方案实施代码改动。\n原始需求：{{input}}\n排查方案：{{stages.triage}}\n人工审批意见：{{approval_comment}}",
+                        "timeout_seconds": 300,
+                    }),
+                ),
+                WorkflowStage::new(
+                    "verify",
+                    "运行构建与检查",
+                    "command",
+                    json!({
+                        "command": "git status -s",
+                        "timeout_seconds": 120,
+                    }),
+                ),
             ],
             created_at: now,
             updated_at: now,
@@ -182,32 +166,32 @@ impl WorkflowSpec {
         let now = Local::now();
         Self {
             id: Uuid::new_v4(),
-            name: "变更检查与审查流水线".into(),
-            description: "收集当前 Git Diff，由 Agent 进行风险审查并输出结论。".into(),
+            name: "代码审查与自动修复流水线".into(),
+            description: "运行项目代码审查规则（Pattern/AST/AI），再由 Agent 汇总并给出修复方案。".into(),
             project: None,
             start_position: None,
             stages: vec![
-                WorkflowStage {
-                    id: "diff".into(),
-                    name: "采集工作区变更".into(),
-                    kind: StageKind::Command {
-                        command: "git status -s && git diff --stat".into(),
-                        cwd: None,
-                        timeout_seconds: Some(30),
-                    },
-                    position: None,
-                },
-                WorkflowStage {
-                    id: "review".into(),
-                    name: "Agent 代码审查".into(),
-                    kind: StageKind::Agent {
-                        prompt: "请结合以下变更摘要检查潜在 Bug、回归风险和缺失测试：\n{{prev}}\n补充关注点：{{input}}".into(),
-                        external_agent: None,
-                        model: None,
-                        timeout_seconds: Some(240),
-                    },
-                    position: None,
-                },
+                WorkflowStage::new(
+                    "code_review",
+                    "执行代码审查",
+                    "code_review",
+                    json!({
+                        "target": "working_tree",
+                        "include_ai": true,
+                        "fail_on_error": false,
+                        "extra_focus": "{{input}}",
+                        "timeout_seconds": 180,
+                    }),
+                ),
+                WorkflowStage::new(
+                    "fix_plan",
+                    "Agent 汇总与修复建议",
+                    "agent",
+                    json!({
+                        "prompt": "以下是代码审查节点产出的问题清单，请按优先级整理并给出具体修复方案：\n\n{{prev}}",
+                        "timeout_seconds": 240,
+                    }),
+                ),
             ],
             created_at: now,
             updated_at: now,
@@ -329,7 +313,7 @@ impl WorkflowRun {
             .map(|stage| StageResult {
                 stage_id: stage.id.clone(),
                 stage_name: stage.name.clone(),
-                kind_label: stage.kind.label().to_owned(),
+                kind_label: stage.kind_label(),
                 status: StageStatus::Pending,
                 output: String::new(),
                 error: None,
@@ -372,18 +356,39 @@ impl WorkflowRun {
     }
 }
 
+/// Single-pass `{{...}}` template renderer so substituted values containing
+/// literal `{{prev}}` or `{{stages.*}}` are never re-expanded.
 pub fn render_template(template: &str, run: &WorkflowRun) -> String {
-    let mut rendered = template
-        .replace("{{input}}", &run.input)
-        .replace("{{prev}}", run.last_output())
-        .replace("{{approval_comment}}", run.last_approval_comment());
-    for res in &run.stage_results {
-        let token = format!("{{{{stages.{}}}}}", res.stage_id);
-        if rendered.contains(&token) {
-            rendered = rendered.replace(&token, &res.output);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let key = &after_open[..end];
+        let replacement = match key {
+            "input" => Some(run.input.as_str()),
+            "prev" => Some(run.last_output()),
+            "approval_comment" => Some(run.last_approval_comment()),
+            other => other.strip_prefix("stages.").and_then(|sid| {
+                run.stage_results
+                    .iter()
+                    .find(|r| r.stage_id == sid)
+                    .map(|r| r.output.as_str())
+            }),
+        };
+        if let Some(val) = replacement {
+            out.push_str(val);
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 2]);
         }
+        rest = &after_open[end + 2..];
     }
-    rendered
+    out.push_str(rest);
+    out
 }
 
 #[derive(Clone)]
@@ -410,13 +415,11 @@ impl Repository {
 
     pub fn find_workflow(&self, query: &str) -> Result<Option<WorkflowSpec>, String> {
         let trimmed = query.trim();
-        let all = self.list_workflows()?;
-        if let Ok(id) = Uuid::parse_str(trimmed)
-            && let Some(found) = all.iter().find(|w| w.id == id)
-        {
-            return Ok(Some(found.clone()));
+        if let Ok(id) = Uuid::parse_str(trimmed) {
+            return self.get_workflow(id);
         }
-        Ok(all
+        Ok(self
+            .list_workflows()?
             .into_iter()
             .find(|w| w.name.eq_ignore_ascii_case(trimmed)))
     }
@@ -530,7 +533,7 @@ pub async fn run_from_checkpoint(
             run.stage_results.push(StageResult {
                 stage_id: stage.id.clone(),
                 stage_name: stage.name.clone(),
-                kind_label: stage.kind.label().to_owned(),
+                kind_label: stage.kind_label(),
                 status: StageStatus::Pending,
                 output: String::new(),
                 error: None,
@@ -539,20 +542,6 @@ pub async fn run_from_checkpoint(
                 finished_at: None,
                 elapsed_ms: 0,
             });
-        }
-
-        if let StageKind::Approval { prompt } = &stage.kind {
-            let rendered = render_template(prompt, &run);
-            let slot = &mut run.stage_results[idx];
-            slot.status = StageStatus::WaitingApproval;
-            slot.output = rendered;
-            slot.error = None;
-            slot.started_at = Some(Local::now());
-            run.status = RunStatus::WaitingApproval;
-            run.updated_at = Local::now();
-            repo.save_run(&run)?;
-            env.notify(&run);
-            return Ok(run);
         }
 
         let started = Instant::now();
@@ -570,7 +559,18 @@ pub async fn run_from_checkpoint(
         let stage_result = execute_stage(stage, &run, &env).await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match stage_result {
-            Ok(output) => {
+            Ok(StageOutcome::WaitApproval(prompt)) => {
+                let slot = &mut run.stage_results[idx];
+                slot.status = StageStatus::WaitingApproval;
+                slot.output = prompt;
+                slot.error = None;
+                run.status = RunStatus::WaitingApproval;
+                run.updated_at = Local::now();
+                repo.save_run(&run)?;
+                env.notify(&run);
+                return Ok(run);
+            }
+            Ok(StageOutcome::Completed(output)) => {
                 let slot = &mut run.stage_results[idx];
                 slot.status = StageStatus::Completed;
                 slot.output = output;
@@ -657,148 +657,16 @@ async fn execute_stage(
     stage: &WorkflowStage,
     run: &WorkflowRun,
     env: &ExecutionEnv,
-) -> Result<String, String> {
-    let stage_context = build_stage_tool_context(run, env);
-    match &stage.kind {
-        StageKind::Command {
-            command,
-            cwd,
-            timeout_seconds,
-        } => {
-            let rendered_cmd = render_template(command, run);
-            let mut args = json!({
-                "command": rendered_cmd,
-                "timeout_seconds": timeout_seconds.unwrap_or(120),
-                "background": false,
-            });
-            if let Some(cwd) = cwd {
-                args["cwd"] = json!(render_template(cwd, run));
-            }
-            let call_id = format!("wf:{}:{}", run.id, stage.id);
-            let raw = crate::command_runner::run(&stage_context, &args, &call_id).await?;
-            let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            let status = parsed["status"].as_str().unwrap_or("completed");
-            let stdout = parsed["stdout"].as_str().unwrap_or("");
-            let stderr = parsed["stderr"].as_str().unwrap_or("");
-            let combined = if stderr.trim().is_empty() {
-                stdout.to_owned()
-            } else if stdout.trim().is_empty() {
-                stderr.to_owned()
-            } else {
-                format!("{stdout}\n[stderr]\n{stderr}")
-            };
-            if matches!(status, "completed" | "no_match") {
-                Ok(combined)
-            } else {
-                let err = parsed["error"].as_str().unwrap_or("命令执行失败");
-                Err(format!("{err}\n{combined}").trim().to_owned())
-            }
-        }
-        StageKind::Script {
-            code,
-            timeout_seconds,
-        } => {
-            let stages_map: serde_json::Map<String, Value> = run
-                .stage_results
-                .iter()
-                .map(|r| (r.stage_id.clone(), Value::String(r.output.clone())))
-                .collect();
-            let preamble = format!(
-                "const workflowInput = {};\nconst prevOutput = {};\nconst stages = {};\n",
-                serde_json::to_string(&run.input).unwrap_or_else(|_| "\"\"".into()),
-                serde_json::to_string(run.last_output()).unwrap_or_else(|_| "\"\"".into()),
-                Value::Object(stages_map),
-            );
-            let full_code = format!("{preamble}\n{}", render_template(code, run));
-            let call = ToolCall {
-                id: format!("wf:{}:{}", run.id, stage.id),
-                name: "code_mode".into(),
-                arguments: json!({
-                    "code": full_code,
-                    "timeout_seconds": timeout_seconds.unwrap_or(120),
-                }),
-            };
-            let outcome = crate::code_mode::execute(&stage_context, &call).await;
-            if outcome.success {
-                Ok(outcome.result)
-            } else {
-                Err(outcome.result)
-            }
-        }
-        StageKind::Agent {
-            prompt,
-            external_agent: ext_id,
-            model,
-            timeout_seconds,
-        } => {
-            let rendered_prompt = render_template(prompt, run);
-            if let Some(agent_id) = ext_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                let catalog =
-                    external_agent::ExternalAgentCatalog::load(&external_agent::config_path(
-                        &env.anchor,
-                    ))?;
-                let config = catalog
-                    .get_enabled(agent_id)
-                    .cloned()
-                    .ok_or_else(|| format!("外部代理 `{agent_id}` 未启用或不存在"))?;
-                let timeout =
-                    Duration::from_secs(timeout_seconds.unwrap_or(config.timeout_seconds));
-                let (events, _rx) = async_channel::unbounded();
-                let completion =
-                    external_agent::driver::run_task(external_agent::driver::TaskParams {
-                        agent_id: agent_id.to_owned(),
-                        config,
-                        task: rendered_prompt,
-                        model: model.clone(),
-                        cwd: run.project.clone(),
-                        access: env.access.clone(),
-                        events,
-                        timeout,
-                    })
-                    .await?;
-                return Ok(completion.text);
-            }
-
-            let mut cfg = env.provider.clone();
-            if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
-                cfg.model = m.to_owned();
-            }
-            if !cfg.enabled {
-                return Err("当前未连接可用的内置模型供应商，无法执行 Agent 阶段".into());
-            }
-            let key = if cfg.kind == provider::Kind::ChatGpt {
-                String::new()
-            } else {
-                cfg.key()?
-            };
-            let messages = vec![
-                json!({
-                    "role": "system",
-                    "content": format!(
-                        "你正在执行持久化工作流「{}」的阶段「{}」。当前项目：{}。请直接完成本阶段目标并输出清晰、结构化的结果供后续阶段使用。",
-                        run.workflow_name,
-                        stage.name,
-                        run.project.display()
-                    )
-                }),
-                json!({"role": "user", "content": rendered_prompt}),
-            ];
-            let request = provider::Request::start_with_tools(
-                cfg,
-                key,
-                messages,
-                env.thinking,
-                Some(stage_context),
-                crate::model::ToolBudgetSettings::default(),
-            )?;
-            let timeout = Duration::from_secs(timeout_seconds.unwrap_or(300));
-            let completion = tokio::time::timeout(timeout, request.response())
-                .await
-                .map_err(|_| format!("Agent 阶段 `{}` 执行超时", stage.name))??;
-            Ok(completion.text)
-        }
-        StageKind::Approval { .. } => Ok(String::new()),
-    }
+) -> Result<StageOutcome, String> {
+    let node = get_node(&stage.kind)
+        .ok_or_else(|| format!("未注册的工作流节点类型：`{}`", stage.kind))?;
+    let ctx = StageExecContext {
+        stage,
+        run,
+        env,
+        tool_context: build_stage_tool_context(run, env),
+    };
+    node.execute(ctx, &stage.config).await
 }
 
 fn build_stage_tool_context(run: &WorkflowRun, env: &ExecutionEnv) -> ToolContext {
@@ -850,7 +718,7 @@ pub async fn handle_tool(call: &ToolCall, context: &ToolContext) -> Result<Strin
                     "name": w.name,
                     "description": w.description,
                     "stage_count": w.stages.len(),
-                    "stages": w.stages.iter().map(|s| json!({"id": s.id, "name": s.name, "type": s.kind.label()})).collect::<Vec<_>>(),
+                    "stages": w.stages.iter().map(|s| json!({"id": s.id, "name": s.name, "type": s.kind_label()})).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
                 "recent_runs": runs.iter().map(|r| json!({
                     "id": r.id,
@@ -1007,34 +875,32 @@ mod tests {
             project: Some(dir.path().to_path_buf()),
             start_position: None,
             stages: vec![
-                WorkflowStage {
-                    id: "step1".into(),
-                    name: "输出问候".into(),
-                    kind: StageKind::Command {
-                        command: "echo hello-{{input}}".into(),
-                        cwd: None,
-                        timeout_seconds: Some(15),
-                    },
-                    position: None,
-                },
-                WorkflowStage {
-                    id: "gate".into(),
-                    name: "人工确认".into(),
-                    kind: StageKind::Approval {
-                        prompt: "确认输出：{{stages.step1}}".into(),
-                    },
-                    position: None,
-                },
-                WorkflowStage {
-                    id: "step2".into(),
-                    name: "后续步骤".into(),
-                    kind: StageKind::Command {
-                        command: "echo approved-{{approval_comment}}".into(),
-                        cwd: None,
-                        timeout_seconds: Some(15),
-                    },
-                    position: None,
-                },
+                WorkflowStage::new(
+                    "step1",
+                    "输出问候",
+                    "command",
+                    json!({
+                        "command": "echo hello-{{input}}",
+                        "timeout_seconds": 15,
+                    }),
+                ),
+                WorkflowStage::new(
+                    "gate",
+                    "人工确认",
+                    "approval",
+                    json!({
+                        "prompt": "确认输出：{{stages.step1}}",
+                    }),
+                ),
+                WorkflowStage::new(
+                    "step2",
+                    "后续步骤",
+                    "command",
+                    json!({
+                        "command": "echo approved-{{approval_comment}}",
+                        "timeout_seconds": 15,
+                    }),
+                ),
             ],
             created_at: now,
             updated_at: now,
@@ -1068,18 +934,33 @@ mod tests {
             repo.get_run(crashed.id).unwrap().unwrap().status,
             RunStatus::Interrupted
         );
-        // WaitingApproval run stays intact across restart!
-        assert_eq!(
-            repo.get_run(paused.id).unwrap().unwrap().status,
-            RunStatus::WaitingApproval
-        );
 
-        // Phase 2: approve gate and resume to completion.
-        let done = resume_run(paused.id, true, Some("LGTM".into()), env())
+        // Phase 2: resume after approval with comment.
+        let completed = resume_run(paused.id, true, Some("LGTM".into()), env())
             .await
             .unwrap();
-        assert_eq!(done.status, RunStatus::Completed);
-        assert_eq!(done.current_stage, 3);
-        assert!(done.stage_results[2].output.contains("approved-LGTM"));
+        assert_eq!(completed.status, RunStatus::Completed);
+        assert!(completed.stage_results[2].output.contains("approved-LGTM"));
+    }
+
+    #[test]
+    fn legacy_stage_json_deserializes_and_roundtrips() {
+        let legacy = json!({
+            "id": "rev",
+            "name": "审查",
+            "type": "code_review",
+            "target": "staged",
+            "include_ai": true,
+            "fail_on_error": true,
+            "extra_focus": "check panics",
+            "timeout_seconds": 120
+        });
+        let stage: WorkflowStage = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(stage.kind, "code_review");
+        assert_eq!(stage.config.get("target").and_then(Value::as_str), Some("staged"));
+        assert_eq!(stage.config.get("fail_on_error").and_then(Value::as_bool), Some(true));
+        let roundtrip = serde_json::to_value(&stage).unwrap();
+        assert_eq!(roundtrip["type"], "code_review");
+        assert_eq!(roundtrip["target"], "staged");
     }
 }

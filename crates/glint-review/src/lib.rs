@@ -15,13 +15,17 @@ pub mod rule_store;
 pub mod rule_wizard;
 pub mod sarif;
 pub mod storage;
+pub mod validity;
 
 pub use bridge::{
     NoopReviewBridge, ReviewAgentBridge, ReviewAgentBridgeHandle, ReviewLlmRequest,
-    ReviewLlmResponse,
+    ReviewLlmResponse, ReviewModelOption,
 };
+pub use rule_store::ReviewAiConfig;
 pub use model::{
     DiffFilterMode, ReviewFinding, ReviewReport, ReviewRule, ReviewTarget, RuleEngine,
     RuleMetrics, RuleScope, Severity,
 };
-pub use review_ui::{ReviewEvent, ReviewWorkspace};
+pub use review_ui::{
+    ReviewBottomPanel, ReviewBottomPanelCallbacks, ReviewEvent, ReviewWorkspace,
+};

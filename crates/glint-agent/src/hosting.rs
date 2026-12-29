@@ -259,6 +259,7 @@ impl AgentWorkspace {
         if self.page != crate::Page::Projects {
             self.navigate(crate::Page::Projects, window, cx);
         }
+        self.bottom_review_open = false;
         self.project_files
             .update(cx, |files, cx| files.toggle_git_log_bottom(cx));
         cx.notify();
@@ -404,6 +405,52 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.navigate(Page::Chat, window, cx);
+        self.attach_pasted_reference(title, markdown, window, cx);
+    }
+
+    /// Opens the Projects page's built-in right-hand Agent sidebar bound to `project_root`
+    /// (ensuring the session belongs to that project) and attaches a review finding reference.
+    pub fn attach_project_review_context(
+        &mut self,
+        project_root: Option<PathBuf>,
+        title: &str,
+        markdown: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(root) = project_root {
+            if self.page != Page::Projects {
+                self.navigate(Page::Projects, window, cx);
+            }
+            if self.project_files.read(cx).root() != Some(root.as_path()) {
+                if self.select_browser_repository(&root, cx) {
+                    self.open_browser_directory(root.clone(), cx);
+                } else {
+                    self.choose_project(root.clone(), cx);
+                }
+            }
+            self.ensure_project_agent_session(&root, cx);
+            self.layout.project_agent_open = true;
+            self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
+        } else if self.page == Page::Projects {
+            if let Some(root) = self.active_browser_project_root(cx) {
+                self.ensure_project_agent_session(&root, cx);
+            }
+            self.layout.project_agent_open = true;
+            self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
+        } else {
+            self.navigate(Page::Chat, window, cx);
+        }
+        self.attach_pasted_reference(title, markdown, window, cx);
+    }
+
+    fn attach_pasted_reference(
+        &mut self,
+        title: &str,
+        markdown: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let trimmed = title.trim();
         let name = if trimmed.is_empty() {
             "未命名文档.md".to_owned()
@@ -423,16 +470,88 @@ impl AgentWorkspace {
 
     /// Runs a single-shot LLM completion on the shared Tokio runtime using the active chat provider.
     /// Returns `(response_text, model_name)`.
+    /// Lists enabled AI models configured in the Agent catalog for Code Review selection.
+    /// Returns `(value, full_label, short_label)` where `""` means follow active Agent model.
+    pub fn available_review_models(&self) -> Vec<(String, String, String)> {
+        let active_model = if self.provider.model.trim().is_empty() {
+            "未配置模型".to_owned()
+        } else {
+            self.provider.model.clone()
+        };
+        let mut out = vec![(
+            String::new(),
+            format!("跟随 Agent ({active_model})"),
+            active_model,
+        )];
+        for prov in &self.catalog.providers {
+            if !prov.enabled {
+                continue;
+            }
+            let models: Vec<&str> = if prov.models.is_empty() {
+                if prov.model.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![prov.model.as_str()]
+                }
+            } else {
+                prov.models.iter().map(String::as_str).collect()
+            };
+            for m in models {
+                let value = format!("{}::{m}", prov.id);
+                let label = format!("{m} · {}", prov.name);
+                out.push((value, label, m.to_owned()));
+            }
+        }
+        out
+    }
+
     pub fn complete_oneshot(
         &self,
         system_prompt: String,
         user_prompt: String,
     ) -> Result<glint_ide::async_job::Job<(String, String)>, String> {
-        let config = self.provider.clone();
+        self.complete_oneshot_with_options(system_prompt, user_prompt, None, None)
+    }
+
+    pub fn complete_oneshot_with_options(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+        model_override: Option<String>,
+        thinking: Option<String>,
+    ) -> Result<glint_ide::async_job::Job<(String, String)>, String> {
+        let mut config = self.provider.clone();
+        if let Some(raw) = model_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some((prov_id, model)) = raw.split_once("::") {
+                if let Ok(uuid) = uuid::Uuid::parse_str(prov_id)
+                    && let Some(found) = self
+                        .catalog
+                        .providers
+                        .iter()
+                        .find(|p| p.id == uuid && p.enabled)
+                {
+                    config = found.clone();
+                    config.credential_store = Some(self.path.clone());
+                }
+                if !model.trim().is_empty() {
+                    config.model = model.trim().to_owned();
+                }
+            } else {
+                config.model = raw.to_owned();
+            }
+        }
         if !config.enabled {
             return Err("当前未启用 AI 模型，已仅执行本地确定性规则扫描".to_owned());
         }
         let model_name = config.model.clone();
+        let thinking_mode = thinking
+            .as_deref()
+            .map(provider::Thinking::from_value)
+            .unwrap_or(provider::Thinking::Default);
         let key = if config.kind == provider::Kind::ChatGpt {
             String::new()
         } else {
@@ -443,10 +562,9 @@ impl AgentWorkspace {
                 serde_json::json!({ "role": "system", "content": system_prompt }),
                 serde_json::json!({ "role": "user", "content": user_prompt }),
             ];
-            let completion =
-                provider::Request::start(config, key, messages, provider::Thinking::Default)?
-                    .response()
-                    .await?;
+            let completion = provider::Request::start(config, key, messages, thinking_mode)?
+                .response()
+                .await?;
             Ok((completion.text, model_name))
         })
     }
