@@ -41,6 +41,9 @@ impl ProjectFiles {
                         this.open_diff(CommitDiff::new(id.clone(), path), cx);
                     }
                 }
+                GitGraphEvent::OpenCommit(id) => {
+                    this.open_commit_tab(id.clone(), cx);
+                }
                 GitGraphEvent::OpenFile { commit, path } => {
                     this.open_diff(CommitDiff::new(commit.clone(), path.clone()), cx)
                 }
@@ -500,7 +503,7 @@ impl ProjectFiles {
                     id: doc.id,
                     path: doc.path.clone(),
                 }),
-                DocumentView::File(_) => None,
+                DocumentView::File(_) | DocumentView::Commit(_) => None,
             })
             .collect();
         if targets.is_empty() {
@@ -809,10 +812,16 @@ impl ProjectFiles {
                         })
                     {
                         cx.spawn(async move |_, cx| {
-                            if let Ok(notes) = job.result().await {
-                                let notes = notes.into_iter().map(Into::into).collect();
+                            if let Ok(entries) = job.result().await {
+                                let notes: Vec<SharedString> =
+                                    entries.iter().map(|e| e.text.clone().into()).collect();
+                                let targets: Vec<Option<SharedString>> = entries
+                                    .into_iter()
+                                    .map(|e| e.commit.map(Into::into))
+                                    .collect();
                                 let _ = doc_view.update(cx, |view, cx| {
-                                    view.set_line_annotations(&content, notes, cx)
+                                    view.set_line_annotations(&content, notes, cx);
+                                    view.set_line_annotation_targets(&content, targets, cx);
                                 });
                             }
                         })
@@ -1192,6 +1201,72 @@ impl ProjectFiles {
                 Err(error) => graph.set_details(&id, error, cx),
             });
         }));
+    }
+
+    pub fn open_commit_tab(&mut self, commit: String, cx: &mut Context<Self>) {
+        use crate::commit_tab_ui::{CommitTabEvent, CommitTabView};
+        let commit = commit.trim().to_owned();
+        if commit.is_empty() || commit.bytes().all(|b| b == b'0') {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(index) = self.documents.iter().position(|doc| {
+            matches!(&doc.view, DocumentView::Commit(view) if view.read(cx).matches_commit(&commit))
+        }) {
+            self.activate(index, cx);
+            return;
+        }
+        let theme = self.theme;
+        let diff_style = self.diff_style;
+        let soft_wrap = self.diff_soft_wrap;
+        let commit_for_view = commit.clone();
+        let view = cx.new(|cx| {
+            CommitTabView::new(root, commit_for_view, theme, diff_style, soft_wrap, cx)
+        });
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&view, |this, _, event: &CommitTabEvent, cx| match event {
+            CommitTabEvent::OpenSingleFileDiff { commit, path } => {
+                this.open_diff(CommitDiff::new(commit.clone(), path.clone()), cx);
+            }
+            CommitTabEvent::OpenSourceFile { path } => {
+                this.open_from_diff(path, cx);
+            }
+            CommitTabEvent::DiffStyleChanged(style) => {
+                this.set_diff_style(*style, cx);
+            }
+            CommitTabEvent::SoftWrapChanged(enabled) => {
+                let enabled = *enabled;
+                if this.diff_soft_wrap != enabled {
+                    this.diff_soft_wrap = enabled;
+                    for doc in &this.documents {
+                        match &doc.view {
+                            DocumentView::Diff(d) => {
+                                if let Some(card) = &d.card {
+                                    card.update(cx, |c, cx| c.set_soft_wrap(enabled, cx));
+                                }
+                            }
+                            DocumentView::Commit(view) => {
+                                view.update(cx, |v, cx| v.set_soft_wrap(enabled, cx));
+                            }
+                            _ => {}
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        self.next_document_id += 1;
+        let id = self.next_document_id;
+        self.documents.push(Document {
+            id,
+            path: format!("commit:{commit}"),
+            view: DocumentView::Commit(view),
+            _task: None,
+        });
+        self.activate(self.documents.len() - 1, cx);
     }
 
     pub(super) fn open_diff(&mut self, mut diff: CommitDiff, cx: &mut Context<Self>) {

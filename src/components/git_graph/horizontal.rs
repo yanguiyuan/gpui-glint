@@ -108,9 +108,12 @@ impl GitGraph {
                     .text_color(rgb(p.text_muted))
                     .child(commit.date.clone()),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.select_commit(&id, cx);
+                if event.click_count() >= 2 {
+                    cx.emit(GitGraphEvent::OpenCommit(id.clone()));
+                }
             }))
     }
 
@@ -171,22 +174,37 @@ impl GitGraph {
                         SegmentedControl::new([
                             SegmentOption::new("提交历史").debug_selector("git-tab-history"),
                             SegmentOption::new("分支差异").debug_selector("git-tab-comparison"),
-                            SegmentOption::new("文件差异").debug_selector("git-tab-files"),
+                            SegmentOption::new("分支改动")
+                                .tooltip("仅显示当前分支自分叉点以来的文件改动，不包含对比分支的新增提交")
+                                .debug_selector("git-tab-branch-files"),
+                            SegmentOption::new("文件差异")
+                                .tooltip("对比分支最新提交与当前工作区的全量文件差异")
+                                .debug_selector("git-tab-files"),
                         ])
                         .id("git-graph-mode")
                         .selected(match tab {
                             GraphTab::History => 0,
                             GraphTab::Comparison => 1,
-                            GraphTab::Files => 2,
+                            GraphTab::BranchFiles => 2,
+                            GraphTab::Files => 3,
                         })
                         .theme(self.theme)
                         .on_change(move |index, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.tab = match index {
+                                let next = match index {
                                     1 => GraphTab::Comparison,
-                                    2 => GraphTab::Files,
+                                    2 => GraphTab::BranchFiles,
+                                    3 => GraphTab::Files,
                                     _ => GraphTab::History,
                                 };
+                                if matches!(next, GraphTab::BranchFiles | GraphTab::Files)
+                                    && this.tab != next
+                                    && !this.loading
+                                {
+                                    cx.emit(GitGraphEvent::RefreshFiles);
+                                }
+                                this.tab = next;
+                                this.sync_branch_file_rows(cx);
                                 cx.notify();
                             });
                         })
@@ -516,7 +534,12 @@ impl GitGraph {
                         SegmentOption::new("分支差异")
                             .debug_selector("git-tab-comparison")
                             .disabled(!self.comparison_available()),
+                        SegmentOption::new("分支改动")
+                            .tooltip("仅显示当前分支自分叉点以来的文件改动，不包含对比分支的新增提交")
+                            .debug_selector("git-tab-branch-files")
+                            .disabled(!self.comparison_available()),
                         SegmentOption::new("文件差异")
+                            .tooltip("对比分支最新提交与当前工作区的全量文件差异")
                             .debug_selector("git-tab-files")
                             .disabled(!self.comparison_available()),
                     ])
@@ -527,13 +550,18 @@ impl GitGraph {
                         let _ = weak.update(cx, |this, cx| {
                             let tab = match index {
                                 1 => GraphTab::Comparison,
-                                2 => GraphTab::Files,
+                                2 => GraphTab::BranchFiles,
+                                3 => GraphTab::Files,
                                 _ => GraphTab::History,
                             };
-                            if tab == GraphTab::Files && this.tab != tab && !this.loading {
+                            if matches!(tab, GraphTab::BranchFiles | GraphTab::Files)
+                                && this.tab != tab
+                                && !this.loading
+                            {
                                 cx.emit(GitGraphEvent::RefreshFiles);
                             }
                             this.tab = tab;
+                            this.sync_branch_file_rows(cx);
                             this.scroll = ScrollHandle::new();
                             cx.notify();
                         });

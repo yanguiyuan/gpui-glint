@@ -38,6 +38,20 @@ impl Render for ProjectFiles {
                             .badge("冲突")
                             .tooltip(full_path)
                     }
+                    DocumentView::Commit(view) => {
+                        let tab = view.read(cx);
+                        let title = tab.tab_title();
+                        let badge = if tab.has_details() {
+                            tab.short_hash()
+                        } else {
+                            "提交".to_owned()
+                        };
+                        gpui_glint::components::ClosableTab::new(document.id, title)
+                            .icon(Icon::GitBranch)
+                            .icon_color(self.theme.tokens().accent)
+                            .badge(badge)
+                            .tooltip(tab.tab_tooltip())
+                    }
                     DocumentView::Diff(diff) => {
                         let badge: String = if diff.stash_untracked.is_some() {
                             diff.commit.clone()
@@ -222,7 +236,7 @@ impl Render for ProjectFiles {
                                                         .text_color(rgb(p.accent))
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.load_commit(commit.clone(), cx);
+                                                    this.open_commit_tab(commit.clone(), cx);
                                                 }))
                                                 .child(format!("{short} · {author}")),
                                             "点击打开该行对应的 Commit Diff",
@@ -365,6 +379,9 @@ impl Render for ProjectFiles {
                             )
                         });
                     tabs.content(document.id, content).render()
+                }
+                DocumentView::Commit(view) => {
+                    tabs.content(document.id, view.clone()).render()
                 }
                 DocumentView::Diff(diff) => {
                     let context_bar = self.diff_context_bar(diff, cx);

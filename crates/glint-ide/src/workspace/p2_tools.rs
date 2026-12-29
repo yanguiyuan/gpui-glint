@@ -142,7 +142,10 @@ impl ProjectFiles {
                 && let DocumentView::File(view) = &doc.view
             {
                 let content = view.read(cx).current_content(cx).to_string();
-                view.update(cx, |v, cx| v.set_line_annotations(&content, Vec::new(), cx));
+                view.update(cx, |v, cx| {
+                    v.set_line_annotations(&content, Vec::new(), cx);
+                    v.set_line_annotation_targets(&content, Vec::new(), cx);
+                });
             }
             cx.notify();
             return;
@@ -184,10 +187,15 @@ impl ProjectFiles {
                             .iter()
                             .map(|line| format_blame_annotation(line).into())
                             .collect();
+                        let targets: Vec<Option<SharedString>> = lines
+                            .iter()
+                            .map(|line| (!line.is_uncommitted()).then(|| line.commit.clone().into()))
+                            .collect();
                         this.p2.blame_path = Some(file_path);
                         this.p2.blame_lines = lines;
                         preview.update(cx, |view, cx| {
                             view.set_line_annotations(&source, annotations, cx);
+                            view.set_line_annotation_targets(&source, targets, cx);
                         });
                     }
                     Err(err) => {

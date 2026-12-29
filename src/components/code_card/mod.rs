@@ -180,6 +180,10 @@ pub enum CodeCardEvent {
     UndoRequested,
     RedoRequested,
     CommandKey(SharedString),
+    LineAnnotationClicked {
+        line: usize,
+        target: SharedString,
+    },
 }
 
 
@@ -260,6 +264,7 @@ pub struct CodeCard {
     history_action: bool,
     split_sync_scroll: Option<bool>,
     line_annotations: Option<(SharedString, Rc<Vec<SharedString>>)>,
+    line_annotation_targets: Option<(SharedString, Rc<Vec<Option<SharedString>>>)>,
     selection_history: Vec<Range<usize>>,
     preview_links: bool,
     quote_context: bool,
@@ -390,6 +395,7 @@ impl CodeCard {
             history_action: false,
             split_sync_scroll: None,
             line_annotations: None,
+            line_annotation_targets: None,
             selection_history: Vec::new(),
             preview_links: false,
             quote_context: false,

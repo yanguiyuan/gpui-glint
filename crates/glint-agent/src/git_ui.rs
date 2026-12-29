@@ -66,7 +66,9 @@ impl State {
                     this.git_ui.target = branch.clone();
                     this.refresh_git_graph(cx);
                 }
-                GitGraphEvent::SelectCommit(id) => this.load_git_commit(id.clone(), cx),
+                GitGraphEvent::SelectCommit(id) | GitGraphEvent::OpenCommit(id) => {
+                    this.load_git_commit(id.clone(), cx)
+                }
                 GitGraphEvent::OpenFile { commit, path } => {
                     this.open_git_file(CommitDiff::new(commit.clone(), path.clone()), cx)
                 }

@@ -99,6 +99,7 @@ struct Document {
 enum DocumentView {
     File(Entity<FilePreview>),
     Diff(CommitDiff),
+    Commit(Entity<crate::commit_tab_ui::CommitTabView>),
     Conflict {
         editor: Option<Entity<ConflictView>>,
         error: Option<String>,

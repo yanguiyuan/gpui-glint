@@ -16,6 +16,7 @@ pub mod change;
 pub mod changes_watcher;
 pub mod child_process;
 pub mod commit_diff;
+pub mod commit_tab_ui;
 pub mod conflict_view;
 pub mod diff_hunk;
 pub mod file_loader;

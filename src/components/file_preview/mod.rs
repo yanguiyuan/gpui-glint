@@ -314,6 +314,11 @@ pub enum FilePreviewEvent {
         path: String,
         content: String,
     },
+    LineAnnotationClicked {
+        path: String,
+        line: usize,
+        target: SharedString,
+    },
     #[cfg(feature = "markdown")]
     ContentWidthChanged(super::document::DocumentContentWidth),
     #[cfg(feature = "markdown")]
@@ -1131,6 +1136,20 @@ impl FilePreview {
         }
     }
 
+    /// Forward per-line annotation click targets (such as commit hashes for git blame).
+    pub fn set_line_annotation_targets(
+        &mut self,
+        content: &str,
+        targets: Vec<Option<SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| {
+                editor.set_line_annotation_targets(content, targets, cx)
+            });
+        }
+    }
+
     /// Forward LSP diagnostics to the open code editor.
     pub fn set_diagnostics(
         &mut self,
@@ -1335,6 +1354,13 @@ impl FilePreview {
                     }
                 }
                 CodeCardEvent::Changed(_) if this.editable => cx.notify(),
+                CodeCardEvent::LineAnnotationClicked { line, target } => {
+                    cx.emit(FilePreviewEvent::LineAnnotationClicked {
+                        path: this.path.clone(),
+                        line: *line,
+                        target: target.clone(),
+                    });
+                }
                 _ => {}
             },
         ));

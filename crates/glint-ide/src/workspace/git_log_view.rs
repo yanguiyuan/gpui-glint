@@ -11,7 +11,12 @@ impl ProjectFiles {
         let badge = if is_stash {
             diff.commit.clone()
         } else if let Some(base) = &diff.base {
-            format!("{base} → 工作区")
+            let short_base = if base.len() >= 12 && base.bytes().all(|b| b.is_ascii_hexdigit()) {
+                &base[..7]
+            } else {
+                base.as_str()
+            };
+            format!("{short_base} → 工作区")
         } else if is_staged {
             "HEAD → 已暂存".to_owned()
         } else if diff.commit == "工作区" {
@@ -234,10 +239,16 @@ impl ProjectFiles {
                             let enabled = !this.diff_soft_wrap;
                             this.diff_soft_wrap = enabled;
                             for doc in &this.documents {
-                                if let DocumentView::Diff(d) = &doc.view
-                                    && let Some(card) = &d.card
-                                {
-                                    card.update(cx, |c, cx| c.set_soft_wrap(enabled, cx));
+                                match &doc.view {
+                                    DocumentView::Diff(d) => {
+                                        if let Some(card) = &d.card {
+                                            card.update(cx, |c, cx| c.set_soft_wrap(enabled, cx));
+                                        }
+                                    }
+                                    DocumentView::Commit(view) => {
+                                        view.update(cx, |view, cx| view.set_soft_wrap(enabled, cx));
+                                    }
+                                    _ => {}
                                 }
                             }
                             cx.notify();

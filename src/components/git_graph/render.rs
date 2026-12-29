@@ -567,9 +567,12 @@ impl GitGraph {
             )
             .on_click({
                 let id = commit.id.clone();
-                cx.listener(move |this, _, window, cx| {
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     this.select_commit(&id, cx);
+                    if event.click_count() >= 2 {
+                        cx.emit(GitGraphEvent::OpenCommit(id.clone()));
+                    }
                 })
             })
     }
@@ -584,12 +587,8 @@ impl Render for GitGraph {
             GraphTab::History
         };
         let comparison_tab = tab != GraphTab::History;
-        let show_files = tab == GraphTab::Files;
-        let file_changes = self
-            .data
-            .comparison
-            .as_ref()
-            .and_then(|comparison| comparison.file_changes.as_ref());
+        let show_files = matches!(tab, GraphTab::Files | GraphTab::BranchFiles);
+        let file_changes = self.active_file_changes();
         let file_list_ready = show_files
             && !self.loading
             && self.error.is_none()

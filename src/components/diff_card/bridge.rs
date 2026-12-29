@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::super::code_card::CodeColors;
+use super::super::scroll_chain::ChainScroll;
 use super::super::{Icon, Scrollbar};
 use super::{
     DiffCard, DiffColors, DiffLine, DiffLineElement, DiffLineKind, DiffTextHits, LINE_HEIGHT, Row,
@@ -1326,6 +1327,7 @@ impl DiffCard {
             })
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .when(!self.fill_height, |body| body.chain_scroll_y(&self.scroll))
             .flex()
             .flex_col()
             .on_scroll_wheel({

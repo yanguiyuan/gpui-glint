@@ -179,12 +179,40 @@ pub async fn graph_window(
     let range = format!("{target_id}...{head}");
     let counts = text(run(root, &["rev-list", "--left-right", "--count", &range]).await?)?;
     let counts = counts.split_whitespace().collect::<Vec<_>>();
+    let merge_base_output = run(root, &["merge-base", &target_id, &head]).await?;
+    let merge_base = if merge_base_output.status.success() {
+        Some(text(merge_base_output)?)
+    } else {
+        None
+    };
+    let (file_changes, branch_changes) = match merge_base {
+        Some(base) if base == target_id => {
+            let full = branch_files(&repo.worktree, target_id.clone()).await;
+            let branch = full.clone();
+            (Some(full), Some(branch))
+        }
+        Some(base) => {
+            let (full, branch) = tokio::join!(
+                branch_files(&repo.worktree, target_id.clone()),
+                branch_files(&repo.worktree, base),
+            );
+            (Some(full), Some(branch))
+        }
+        None => {
+            let full = branch_files(&repo.worktree, target_id.clone()).await;
+            (
+                Some(full),
+                Some(Err("当前分支与对比分支没有共同祖先提交".to_owned())),
+            )
+        }
+    };
     data.comparison = Some(GitComparison {
         target_count: counts.first().and_then(|v| v.parse().ok()).unwrap_or(0),
         current_count: counts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0),
         current_only: log(root, &format!("{target_id}..{head}"), limit).await?.0,
         target_only: log(root, &format!("{head}..{target_id}"), limit).await?.0,
-        file_changes: Some(branch_files(&repo.worktree, target_id).await),
+        file_changes,
+        branch_changes,
     });
     Ok(data)
 }

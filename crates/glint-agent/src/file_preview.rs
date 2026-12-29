@@ -125,7 +125,8 @@ impl State {
                 }
             }
             FilePreviewEvent::SaveRequested { .. }
-            | FilePreviewEvent::HistoryRequested { .. } => {}
+            | FilePreviewEvent::HistoryRequested { .. }
+            | FilePreviewEvent::LineAnnotationClicked { .. } => {}
             FilePreviewEvent::RevealInProject { path } => {
                 this.reveal_preview_in_project(path.clone(), cx);
             }

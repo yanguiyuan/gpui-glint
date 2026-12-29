@@ -406,6 +406,25 @@ impl CodeCard {
         cx.notify();
     }
 
+    /// Optional per-line click targets (e.g. commit hashes for inline git blame).
+    /// When `Some(target)` is present for a line, its annotation becomes clickable and emits
+    /// [`CodeCardEvent::LineAnnotationClicked`].
+    pub fn set_line_annotation_targets(
+        &mut self,
+        content: &str,
+        targets: Vec<Option<SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() {
+            if self.line_annotation_targets.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        self.line_annotation_targets = Some((content.to_owned().into(), Rc::new(targets)));
+        cx.notify();
+    }
+
     /// Attach LSP diagnostics (error/warning/info underlines and overview ruler ticks).
     pub fn set_diagnostics(
         &mut self,

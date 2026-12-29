@@ -226,6 +226,7 @@ impl ProjectFiles {
                 let body = format!("变更对比（{}）：{display_path}", diff.commit);
                 (format!("{name}.diff"), body)
             }
+            DocumentView::Commit(view) => view.read(cx).chat_summary(),
             DocumentView::Conflict { .. } => {
                 let name = Path::new(&document.path)
                     .file_name()

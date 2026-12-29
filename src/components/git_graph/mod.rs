@@ -59,7 +59,10 @@ pub struct GitComparison {
     pub target_count: usize,
     pub current_only: Vec<GitCommit>,
     pub target_only: Vec<GitCommit>,
+    /// Full diff against target branch tip (e.g. `git diff <target>`).
     pub file_changes: Option<Result<GitBranchFiles, String>>,
+    /// Branch-only diff since merge-base (e.g. `git diff $(git merge-base <target> HEAD)`).
+    pub branch_changes: Option<Result<GitBranchFiles, String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,6 +92,7 @@ pub struct GitGraphData {
 pub enum GitGraphEvent {
     CompareBranch(String),
     SelectCommit(String),
+    OpenCommit(String),
     OpenFile {
         commit: String,
         path: String,
@@ -226,6 +230,7 @@ fn highlighted(text: &str, query: &str, theme: ThemePreset) -> StyledText {
 enum GraphTab {
     History,
     Comparison,
+    BranchFiles,
     Files,
 }
 
@@ -437,12 +442,7 @@ impl GitGraph {
             &branch_files,
             |this: &mut Self, _, event: &ChangeNavigationEvent, cx| match event {
                 ChangeNavigationEvent::Select { path, .. } => {
-                    if let Some(Ok(files)) = this
-                        .data
-                        .comparison
-                        .as_ref()
-                        .and_then(|comparison| comparison.file_changes.as_ref())
-                    {
+                    if let Some(Ok(files)) = this.active_file_changes() {
                         cx.emit(GitGraphEvent::OpenComparedFile {
                             base: files.base.clone(),
                             path: path.clone(),
@@ -619,16 +619,24 @@ impl GitGraph {
         cx.notify();
     }
 
-    fn sync_branch_file_rows(&mut self, cx: &mut Context<Self>) {
-        if let Some(Ok(files)) = self
-            .data
-            .comparison
-            .as_ref()
-            .and_then(|comparison| comparison.file_changes.as_ref())
-        {
+    pub(super) fn active_file_changes(&self) -> Option<&Result<GitBranchFiles, String>> {
+        let comparison = self.data.comparison.as_ref()?;
+        match self.tab {
+            GraphTab::BranchFiles => comparison.branch_changes.as_ref(),
+            GraphTab::Files => comparison.file_changes.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sync_branch_file_rows(&mut self, cx: &mut Context<Self>) {
+        if let Some(Ok(files)) = self.active_file_changes() {
             let rows = build_branch_file_tree_rows(files, &self.branch_file_tree_collapsed);
             self.branch_files.update(cx, |navigation, cx| {
                 navigation.set_rows(rows, cx);
+            });
+        } else {
+            self.branch_files.update(cx, |navigation, cx| {
+                navigation.set_rows(Vec::new(), cx);
             });
         }
     }
