@@ -14,6 +14,7 @@ mod md_association;
 mod modules;
 mod navigation;
 mod popout;
+mod settings_ui;
 mod shell;
 mod split_view;
 mod state;
@@ -104,6 +105,8 @@ pub(crate) struct Workbench {
     markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
     req: Option<Entity<glint_req::ReqWorkspace>>,
     review: Option<Entity<glint_review::ReviewWorkspace>>,
+    review_settings: Option<Entity<glint_review::ReviewSettingsView>>,
+    settings: Option<Entity<settings_ui::SettingsWorkspace>>,
     web: Option<Entity<glint_web::WebWorkspace>>,
     apps: Option<Entity<glint_app::Applications>>,
     navigation: Entity<Navigation>,
@@ -135,6 +138,7 @@ pub(crate) struct Workbench {
     hidden_nav_ids: HashSet<String>,
     persisted_state: state::WorkbenchStateFile,
     last_plugin_fingerprint: u64,
+    last_provider_fingerprint: u64,
     synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
     synced_language_servers: Vec<glint_plugin_host::ResolvedLanguageServer>,
     synced_text_transforms: Vec<gpui_glint::text_transform::TextTransformSpec>,
@@ -340,8 +344,13 @@ impl Workbench {
                         terminal_open,
                         terminal_running,
                         active_project,
+                        provider_fp,
                     ) = {
+                        use std::hash::{Hash, Hasher};
                         let agent = this.agent.read(cx);
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        agent.available_review_models().hash(&mut hasher);
+                        agent.provider_ids().hash(&mut hasher);
                         (
                             agent.host_light_theme(),
                             agent.host_dark_theme(),
@@ -351,8 +360,13 @@ impl Workbench {
                             agent.project_terminal_open(),
                             agent.project_terminal_running(cx),
                             agent.active_project_path(),
+                            hasher.finish(),
                         )
                     };
+                    if provider_fp != this.last_provider_fingerprint {
+                        this.last_provider_fingerprint = provider_fp;
+                        this.sync_review_model_options(cx);
+                    }
                     if let Some(apps) = &this.apps {
                         apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
                     }
@@ -401,6 +415,8 @@ impl Workbench {
             markdown: None,
             req: None,
             review: None,
+            review_settings: None,
+            settings: None,
             web: None,
             apps: None,
             plugin_host,
@@ -434,6 +450,7 @@ impl Workbench {
             hidden_nav_ids,
             persisted_state: saved_state,
             last_plugin_fingerprint: initial_plugin_fp,
+            last_provider_fingerprint: 0,
             synced_syntax_plugins: Vec::new(),
             synced_language_servers: Vec::new(),
             synced_text_transforms: Vec::new(),
@@ -468,6 +485,7 @@ impl Render for Workbench {
                 Route::Web => 5,
                 Route::Apps => 6,
                 Route::Plugins => 7,
+                Route::Settings => 9,
             };
             div()
                 .size_full()

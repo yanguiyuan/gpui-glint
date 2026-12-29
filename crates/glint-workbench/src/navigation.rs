@@ -13,10 +13,11 @@ pub enum ModuleKind {
     Web,
     Apps,
     Plugins,
+    Settings,
 }
 
 impl ModuleKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Agent,
         Self::Api,
         Self::Db,
@@ -26,6 +27,7 @@ impl ModuleKind {
         Self::Web,
         Self::Apps,
         Self::Plugins,
+        Self::Settings,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,6 +41,7 @@ impl ModuleKind {
             Self::Web => "AI 网页",
             Self::Apps => "应用管理",
             Self::Plugins => "插件管理",
+            Self::Settings => "设置",
         }
     }
 }
@@ -54,6 +57,7 @@ pub enum Route {
     Web,
     Apps,
     Plugins,
+    Settings,
 }
 
 impl Route {
@@ -68,6 +72,7 @@ impl Route {
             Self::Web => ModuleKind::Web,
             Self::Apps => ModuleKind::Apps,
             Self::Plugins => ModuleKind::Plugins,
+            Self::Settings => ModuleKind::Settings,
         }
     }
 }
@@ -286,10 +291,10 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
     NavEntry {
         id: "nav-settings",
         icon: Icon::Settings,
-        title: "Agent 设置",
-        keywords: "settings preferences config provider theme 设置 偏好 模型 主题",
+        title: "设置",
+        keywords: "settings preferences config provider theme code review 审查 设置 偏好 模型 主题",
         shortcut_slot: None,
-        route: Route::Agent(glint_agent::Page::Settings),
+        route: Route::Settings,
         group: NavGroup::Footer,
         toggleable: false,
     },
@@ -301,6 +306,12 @@ pub fn entry_for_route(route: Route) -> &'static NavEntry {
             .iter()
             .find(|entry| entry.id == "nav-vault")
             .expect("nav-vault entry must exist");
+    }
+    if route == Route::Agent(glint_agent::Page::Settings) {
+        return NAV_ENTRIES
+            .iter()
+            .find(|entry| entry.id == "nav-settings")
+            .expect("nav-settings entry must exist");
     }
     NAV_ENTRIES
         .iter()
@@ -623,7 +634,7 @@ mod tests {
             ),
             (
                 "nav-settings",
-                Action::Navigate(Route::Agent(glint_agent::Page::Settings)),
+                Action::Navigate(Route::Settings),
             ),
             (
                 "nav-vault",

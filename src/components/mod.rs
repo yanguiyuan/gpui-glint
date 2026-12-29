@@ -320,3 +320,9 @@ mod surface;
 pub use surface::{
     IslandSurface, OverlaySurface, ThemeSurfaceExt, glass_control_shadows, glass_island_shadows,
 };
+
+mod settings_registry;
+pub use settings_registry::{
+    SettingsContributor, SettingsGroupHeader, SettingsRegistry, SettingsSectionItem,
+    settings_card, settings_page_container,
+};

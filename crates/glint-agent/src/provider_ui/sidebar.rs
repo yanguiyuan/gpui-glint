@@ -153,33 +153,14 @@ impl AgentWorkspace {
                                 row.child(Icon::CheckCircle.render(13.).text_color(rgb(p.accent)))
                             })
                             // 配置文件注入的供应商归文件管，不给移除按钮。
-                            .when(!self.provider_file_state.is_injected(id), |row| {
-                                let group = gpui::SharedString::from(format!("provider-row-{id}"));
-                                row.child(
-                                    div()
-                                        .id(gpui::SharedString::from(format!(
-                                            "remove-provider-{id}"
-                                        )))
-                                        .debug_selector(move || format!("remove-provider-{id}"))
-                                        .size(px(22.))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(6.))
-                                        .opacity(0.)
-                                        .group_hover(group, |style| style.opacity(1.))
-                                        .hover(|style| style.bg(rgb(p.border)))
-                                        .cursor_pointer()
-                                        .child(
-                                            Icon::Trash.render(13.).text_color(rgb(p.text_muted)),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.request_remove_provider(id, cx);
-                                        })),
-                                )
-                            }),
+                            .when_some(
+                                self.provider_remove_button(
+                                    id,
+                                    gpui::SharedString::from(format!("provider-row-{id}")),
+                                    cx,
+                                ),
+                                |row, btn| row.child(btn),
+                            ),
                     )
                     .child(
                         div()

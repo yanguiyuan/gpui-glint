@@ -1,7 +1,10 @@
 mod browser;
 mod render;
+mod settings;
 #[cfg(test)]
 mod tests;
+
+pub use settings::{VAULT_SETTINGS_ITEM_ID, VaultSettingsContributor};
 
 use crate::browser::{Bridge, Pending, Reply};
 use crate::store::{Entry, Vault, VaultStore, generate_password};

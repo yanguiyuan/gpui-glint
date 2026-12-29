@@ -401,12 +401,142 @@ impl Workbench {
                     this.sync_navigation(cx);
                     cx.notify();
                 }
+                glint_review::ReviewEvent::OpenAiSettings => {
+                    this.open_settings_section(
+                        Some(glint_review::REVIEW_SETTINGS_ITEM_ID.to_owned()),
+                        cx,
+                    );
+                }
             },
         );
         self._subscriptions.push(sub);
         self._subscriptions.push(event_sub);
         self.review = Some(review.clone());
         review
+    }
+
+    pub(super) fn sync_review_model_options(&mut self, cx: &mut Context<Self>) {
+        let (options, valid_ids) = {
+            let agent = self.agent.read(cx);
+            let options = agent
+                .available_review_models()
+                .into_iter()
+                .map(|(value, label, short_label)| glint_review::ReviewModelOption {
+                    value,
+                    label,
+                    short_label,
+                })
+                .collect();
+            let valid_ids: std::collections::HashSet<String> = agent
+                .provider_ids()
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect();
+            (options, valid_ids)
+        };
+        if let Some(settings) = self.review_settings.clone() {
+            settings.update(cx, |view, cx| {
+                view.set_model_options(options, cx);
+                view.clear_model_if_provider_missing(&valid_ids, cx);
+            });
+        }
+        if let Some(review) = self.review.clone() {
+            review.update(cx, |review, cx| {
+                review.reload_ai_config(cx);
+            });
+        }
+    }
+
+    pub(super) fn ensure_review_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<glint_review::ReviewSettingsView> {
+        if let Some(existing) = &self.review_settings {
+            return existing.clone();
+        }
+        let view = cx.new(|cx| {
+            glint_review::ReviewSettingsView::new(
+                glint_review::rule_store::RuleStore::default(),
+                cx,
+            )
+        });
+        let sub = cx.subscribe(
+            &view,
+            |this, _, event: &glint_review::ReviewSettingsEvent, cx| {
+                let glint_review::ReviewSettingsEvent::ConfigChanged(cfg) = event;
+                if let Some(review) = this.review.clone() {
+                    review.update(cx, |review, cx| {
+                        review.set_ai_config(cfg.clone(), cx);
+                    });
+                }
+            },
+        );
+        self._subscriptions.push(sub);
+        self.review_settings = Some(view.clone());
+        self.sync_review_model_options(cx);
+        view
+    }
+
+    pub(super) fn ensure_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<settings_ui::SettingsWorkspace> {
+        if let Some(existing) = &self.settings {
+            return existing.clone();
+        }
+        let shell = self.make_module_shell(ModuleKind::Settings, cx);
+        let review_settings = self.ensure_review_settings(cx);
+        let agent = self.agent.clone();
+        let vault = self.vault.clone();
+        let weak_wb = cx.entity().downgrade();
+        let on_before_open_review: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            let _ = weak_wb.update(cx, |this, cx| {
+                this.sync_review_model_options(cx);
+            });
+        });
+        let settings = cx.new(|cx| {
+            let mut ws = settings_ui::SettingsWorkspace::new(Some(shell), cx);
+            ws.register(
+                Box::new(glint_agent::AgentSettingsContributor::new(agent)),
+                cx,
+            );
+            ws.register(
+                Box::new(glint_review::ReviewSettingsContributor::new(
+                    review_settings,
+                    Some(on_before_open_review),
+                )),
+                cx,
+            );
+            ws.register(
+                Box::new(glint_vault::VaultSettingsContributor::new(vault)),
+                cx,
+            );
+            ws
+        });
+        self.settings = Some(settings.clone());
+        settings
+    }
+
+    pub(super) fn open_settings_section(
+        &mut self,
+        section_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .secondary_route
+            .is_some_and(|sec| sec.module() == ModuleKind::Settings)
+        {
+            let old_primary = self.route;
+            self.secondary_route =
+                (old_primary.module() != ModuleKind::Settings).then_some(old_primary);
+        }
+        let settings = self.ensure_settings(cx);
+        if let Some(id) = section_id {
+            settings.update(cx, |ws, cx| ws.select_section(id, None, cx));
+        }
+        self.set_route_and_persist(Route::Settings, true, cx);
+        self.sync_navigation(cx);
+        cx.notify();
     }
 
     pub(super) fn resolve_web_tweaks(&self, cx: &App) -> Vec<glint_web::model::WebTweakSpec> {
@@ -523,6 +653,7 @@ impl Workbench {
         let weak_workbench = cx.entity().downgrade();
         let weak_for_review = cx.entity().downgrade();
         let weak_for_project_switch = cx.entity().downgrade();
+        let weak_for_open_settings = cx.entity().downgrade();
         self.agent.update(cx, |agent, _| {
             agent.set_editor_action_handler(std::rc::Rc::new(move |event, cx| {
                 let _ = weak_workbench.update(cx, |this, cx| {
@@ -538,6 +669,11 @@ impl Workbench {
                     }
                 });
             }));
+            agent.set_open_settings_handler(std::rc::Rc::new(move |section_id, cx| {
+                let _ = weak_for_open_settings.update(cx, |this, cx| {
+                    this.open_settings_section(section_id, cx);
+                });
+            }));
             agent.set_open_review_handler(std::rc::Rc::new(move |project_root, _window, cx| {
                 let _ = weak_for_review.update(cx, |this, cx| {
                     let already_open = this.agent.read(cx).is_bottom_review_open();
@@ -548,6 +684,7 @@ impl Workbench {
                     }
                     let review = this.ensure_review(cx);
                     review.update(cx, |review, cx| {
+                        review.reload_ai_config(cx);
                         if let Some(root) = project_root {
                             review.set_repo_root(root, cx);
                         } else {

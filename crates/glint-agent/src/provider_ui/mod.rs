@@ -6,16 +6,7 @@ use gpui_glint::components::{
 use std::collections::HashMap;
 
 pub(crate) fn settings_page_container(page: gpui::Div) -> gpui::Div {
-    div().size_full().child(
-        div()
-            .id("settings-content")
-            .size_full()
-            .overflow_y_scroll()
-            .px(px(48.))
-            .pt(px(48.))
-            .pb(px(56.))
-            .child(div().w_full().max_w(px(900.)).mx_auto().child(page)),
-    )
+    gpui_glint::components::settings_page_container(page)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -181,6 +172,7 @@ pub struct Settings {
     pub shortcut_message: Option<String>,
     pub theme_selector: Entity<ThemeSelector>,
     pub terminal_ai_select: Entity<Select>,
+    pub(crate) pending_host_selection: Option<SharedString>,
     pub compaction_threshold: Entity<TextEntry>,
     compaction_message: Option<String>,
     pub max_calls_per_turn: Entity<TextEntry>,
@@ -315,6 +307,7 @@ impl Settings {
             shortcut_message: None,
             theme_selector,
             terminal_ai_select,
+            pending_host_selection: None,
             compaction_threshold: entry("1–99，例如 75", "75"),
             compaction_message: None,
             max_calls_per_turn: entry(
@@ -466,6 +459,53 @@ impl Settings {
 }
 
 
+/// Builds Code Review model choices `(value, full_label, short_label)` where `""`
+/// means follow the active Agent chat model.
+pub(crate) fn review_model_entries(
+    catalog: &provider_catalog::ProviderCatalog,
+    active_provider: &provider::Config,
+) -> Vec<(String, String, String)> {
+    let active_model = if active_provider.enabled && !active_provider.model.trim().is_empty() {
+        active_provider.model.clone()
+    } else if active_provider.enabled && active_provider.kind == provider::Kind::ChatGpt {
+        active_provider.name.clone()
+    } else {
+        "未配置模型".to_owned()
+    };
+    let mut out = vec![(
+        String::new(),
+        format!("跟随当前对话模型 ({active_model})"),
+        active_model,
+    )];
+    for prov in &catalog.providers {
+        if !prov.enabled {
+            continue;
+        }
+        let models: Vec<String> = if prov.models.is_empty() {
+            if !prov.model.trim().is_empty() {
+                vec![prov.model.clone()]
+            } else if prov.kind == provider::Kind::ChatGpt {
+                vec![String::new()]
+            } else {
+                Vec::new()
+            }
+        } else {
+            prov.models.clone()
+        };
+        for m in models {
+            let short = if m.is_empty() {
+                "默认模型".to_owned()
+            } else {
+                m.clone()
+            };
+            let value = format!("{}::{m}", prov.id);
+            let label = format!("{short} · {}", prov.name);
+            out.push((value, label, short));
+        }
+    }
+    out
+}
+
 fn terminal_ai_options(catalog: &provider_catalog::ProviderCatalog) -> Vec<SelectOption> {
     let mut options = vec![SelectOption::new("", "跟随当前对话模型")];
     for profile in catalog
@@ -497,9 +537,12 @@ fn terminal_ai_options(catalog: &provider_catalog::ProviderCatalog) -> Vec<Selec
 
 mod actions;
 mod appearance;
+mod contributor;
 mod overview;
 mod render;
 mod shortcuts;
 mod sidebar;
 #[cfg(test)]
 mod tests;
+
+pub use contributor::{AgentSettingsContributor, settings_ids};

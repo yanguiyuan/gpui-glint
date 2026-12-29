@@ -1033,6 +1033,10 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_open_settings.clone() {
+            cx.defer(move |cx| handler(None, cx));
+            return;
+        }
         self.page = crate::Page::Settings;
         self.layout.show_auxiliary_sidebar = true;
         window.focus(&self.provider_settings.search.focus_handle(cx), cx);

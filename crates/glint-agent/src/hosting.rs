@@ -450,36 +450,7 @@ impl AgentWorkspace {
     /// Lists enabled AI models configured in the Agent catalog for Code Review selection.
     /// Returns `(value, full_label, short_label)` where `""` means follow active Agent model.
     pub fn available_review_models(&self) -> Vec<(String, String, String)> {
-        let active_model = if self.provider.model.trim().is_empty() {
-            "未配置模型".to_owned()
-        } else {
-            self.provider.model.clone()
-        };
-        let mut out = vec![(
-            String::new(),
-            format!("跟随 Agent ({active_model})"),
-            active_model,
-        )];
-        for prov in &self.catalog.providers {
-            if !prov.enabled {
-                continue;
-            }
-            let models: Vec<&str> = if prov.models.is_empty() {
-                if prov.model.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    vec![prov.model.as_str()]
-                }
-            } else {
-                prov.models.iter().map(String::as_str).collect()
-            };
-            for m in models {
-                let value = format!("{}::{m}", prov.id);
-                let label = format!("{m} · {}", prov.name);
-                out.push((value, label, m.to_owned()));
-            }
-        }
-        out
+        provider_ui::review_model_entries(&self.catalog, &self.provider)
     }
 
     pub fn complete_oneshot(

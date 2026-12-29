@@ -262,7 +262,7 @@ impl AgentWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let on_settings = self.page == crate::Page::Settings
+        let on_settings = (self.page == crate::Page::Settings || self.host_settings_active)
             && self.provider_settings.section == provider_ui::Section::Shortcuts;
         if !on_settings {
             self.provider_settings.shortcut_recording = None;

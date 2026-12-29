@@ -4,7 +4,7 @@ mod environment;
 pub mod store;
 pub use environment::{EntrySummary, Environment};
 mod ui;
-pub use ui::{VaultEvent, VaultPage};
+pub use ui::{VAULT_SETTINGS_ITEM_ID, VaultEvent, VaultPage, VaultSettingsContributor};
 
 /// Shared by Glint Vault, API and Agent; hosts may supply their own path instead.
 pub fn default_path() -> std::path::PathBuf {

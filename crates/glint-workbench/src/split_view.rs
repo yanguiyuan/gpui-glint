@@ -170,8 +170,12 @@ impl Workbench {
         let secondary_is_api = self
             .secondary_route
             .is_some_and(|sec| matches!(sec, Route::Api(_)));
+        let secondary_is_settings = self
+            .secondary_route
+            .is_some_and(|sec| matches!(sec, Route::Settings));
         let web_popped = self.popouts.contains_key(&ModuleKind::Web);
         let api_popped = self.popouts.contains_key(&ModuleKind::Api);
+        let settings_popped = self.popouts.contains_key(&ModuleKind::Settings);
 
         if matches!(self.route, Route::Web)
             && !matches!(next, Route::Web)
@@ -187,6 +191,14 @@ impl Workbench {
             && !api_popped
         {
             self.api.update(cx, |api, cx| api.deactivate(window, cx));
+        }
+        if matches!(self.route, Route::Settings)
+            && !matches!(next, Route::Settings)
+            && !secondary_is_settings
+            && !settings_popped
+            && let Some(settings) = &self.settings
+        {
+            settings.update(cx, |settings, cx| settings.deactivate(cx));
         }
     }
 
@@ -212,7 +224,10 @@ impl Workbench {
             }
             Route::Review => {
                 let review = self.ensure_review(cx);
-                review.update(cx, |review, cx| review.sync_active_project(cx));
+                review.update(cx, |review, cx| {
+                    review.reload_ai_config(cx);
+                    review.sync_active_project(cx);
+                });
             }
             Route::Apps => {
                 self.ensure_apps(cx);
@@ -223,6 +238,10 @@ impl Workbench {
             Route::Web => {
                 let web = self.ensure_web(cx);
                 web.update(cx, |web, cx| web.activate(window, cx));
+            }
+            Route::Settings => {
+                let settings = self.ensure_settings(cx);
+                settings.update(cx, |settings, cx| settings.activate(window, cx));
             }
         }
     }
@@ -399,6 +418,7 @@ impl Workbench {
             ModuleKind::Web => self.ensure_web(cx).into(),
             ModuleKind::Apps => self.ensure_apps(cx).into(),
             ModuleKind::Plugins => self.ensure_plugins(cx).into(),
+            ModuleKind::Settings => self.ensure_settings(cx).into(),
         }
     }
 

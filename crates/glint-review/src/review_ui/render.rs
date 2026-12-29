@@ -77,6 +77,9 @@ impl ReviewWorkspace {
                     .child(repo_label),
             )
             .child(format!("规则 {enabled_rules}/{}", self.rules.len()))
+            .when(self.include_ai, |el| {
+                el.child(format!("AI: {}", self.active_ai_model_progress_label()))
+            })
             .child(status_text);
 
         let right = if let Some(report) = &self.report {
@@ -212,32 +215,22 @@ impl ReviewWorkspace {
                     .flex_shrink_0()
                     .child(target_switch)
                     .child(ai_switch)
-                    .when(self.include_ai, |bar| {
-                        let t = self.theme(cx).tokens();
-                        let thinking_label = self.ai_config.thinking_label();
-                        bar.child(self.ai_model_select.clone()).child(
-                            div()
-                                .id("review-top-thinking-pill")
-                                .h(px(26.))
-                                .px_2()
-                                .rounded(px(6.))
-                                .bg(rgb(t.surface_subtle))
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.text_muted))
-                                .hover(|s| {
-                                    s.bg(rgb(t.surface_hover)).text_color(rgb(p.text))
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cycle_ai_thinking(cx);
-                                }))
-                                .child(format!("思考: {thinking_label}")),
+                    .child(
+                        IconButton::new(
+                            Icon::Settings,
+                            format!(
+                                "在设置中配置代码审查模型（当前：{}）",
+                                self.active_ai_model_progress_label()
+                            ),
                         )
-                    })
+                        .plain()
+                        .theme(self.theme(cx))
+                        .render()
+                        .debug_selector(|| "review-open-ai-settings".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_ai_settings(cx);
+                        })),
+                    )
                     .child(
                         Button::new(run_label)
                             .kind(ButtonKind::Primary)

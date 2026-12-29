@@ -6,6 +6,7 @@ mod hosting;
 mod shortcuts;
 pub use hosting::{Page, PreloadedAgent, WpsCredentialSource, peek_active_theme, preload_workspace};
 pub use language_tools::PluginLanguageTool;
+pub use provider_ui::{AgentSettingsContributor, settings_ids};
 
 mod agentspace;
 mod app_icon;
@@ -226,6 +227,7 @@ pub type OpenReviewHandler =
 pub type ReviewStatusProvider =
     std::rc::Rc<dyn Fn(Option<&std::path::Path>, &gpui::App) -> (bool, usize)>;
 pub type ProjectChangedHandler = std::rc::Rc<dyn Fn(std::path::PathBuf, &mut gpui::App)>;
+pub type OpenSettingsHandler = std::rc::Rc<dyn Fn(Option<String>, &mut gpui::App)>;
 
 pub struct AgentWorkspace {
     runs: std::collections::HashMap<Uuid, SessionRun>,
@@ -244,6 +246,8 @@ pub struct AgentWorkspace {
     on_editor_action: Option<EditorActionHandler>,
     on_open_review: Option<OpenReviewHandler>,
     on_project_changed: Option<ProjectChangedHandler>,
+    on_open_settings: Option<OpenSettingsHandler>,
+    pub(crate) host_settings_active: bool,
     bottom_review_open: bool,
     bottom_review_view: Option<gpui::AnyView>,
     review_status_provider: Option<ReviewStatusProvider>,
@@ -430,6 +434,14 @@ impl AgentWorkspace {
 
     pub fn set_project_changed_handler(&mut self, handler: ProjectChangedHandler) {
         self.on_project_changed = Some(handler);
+    }
+
+    pub fn set_open_settings_handler(&mut self, handler: OpenSettingsHandler) {
+        self.on_open_settings = Some(handler);
+    }
+
+    pub fn provider_ids(&self) -> Vec<Uuid> {
+        self.catalog.providers.iter().map(|p| p.id).collect()
     }
 
     pub fn set_bottom_review_panel(
@@ -940,11 +952,17 @@ impl AgentWorkspace {
                         this.select_session_context(&id[8..], cx)
                     }
                     ComposerEvent::ContextSelected { id, .. } if id.as_ref() == "manage-skills" => {
-                        this.page = crate::Page::Settings;
-                        this.layout.show_auxiliary_sidebar = true;
-                        this.provider_settings.section = provider_ui::Section::Skills;
-                        this.reload_skills(cx);
-                        cx.notify();
+                        if let Some(handler) = this.on_open_settings.clone() {
+                            cx.defer(move |cx| {
+                                handler(Some(provider_ui::settings_ids::SKILLS.to_owned()), cx)
+                            });
+                        } else {
+                            this.page = crate::Page::Settings;
+                            this.layout.show_auxiliary_sidebar = true;
+                            this.provider_settings.section = provider_ui::Section::Skills;
+                            this.reload_skills(cx);
+                            cx.notify();
+                        }
                     }
                     ComposerEvent::ContextSelected { id, .. } if id.starts_with("skill:") => {
                         this.select_skill_context(&id[6..], cx)
@@ -982,9 +1000,18 @@ impl AgentWorkspace {
                         this.toggle_side_mode(cx);
                     }
                     ComposerEvent::ChipClicked(chip) if chip.as_ref() == "model" => {
-                        this.page = crate::Page::Settings;
-                        this.provider_settings.section = provider_ui::Section::Provider;
-                        cx.notify();
+                        if let Some(handler) = this.on_open_settings.clone() {
+                            let target = this
+                                .catalog
+                                .active
+                                .or_else(|| this.catalog.providers.first().map(|p| p.id))
+                                .map(provider_ui::settings_ids::provider_item_id);
+                            cx.defer(move |cx| handler(target, cx));
+                        } else {
+                            this.page = crate::Page::Settings;
+                            this.provider_settings.section = provider_ui::Section::Provider;
+                            cx.notify();
+                        }
                     }
                     _ => {}
                 },
@@ -1045,6 +1072,8 @@ impl AgentWorkspace {
             on_editor_action: None,
             on_open_review: None,
             on_project_changed: None,
+            on_open_settings: None,
+            host_settings_active: false,
             bottom_review_open: false,
             bottom_review_view: None,
             review_status_provider: None,
@@ -1185,7 +1214,10 @@ impl AgentWorkspace {
             ._subscriptions
             .push(cx.intercept_keystrokes(move |event, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    if this.focus.contains_focused(window, cx) {
+                    if this.focus.contains_focused(window, cx)
+                        || (this.host_settings_active
+                            && this.provider_settings.shortcut_recording.is_some())
+                    {
                         this.project_shortcut(event, window, cx);
                     }
                 });

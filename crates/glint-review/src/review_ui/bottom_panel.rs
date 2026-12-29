@@ -117,8 +117,7 @@ impl ReviewBottomPanel {
         let t = theme.tokens();
         let (running, findings_count) = ws.status_summary();
         let include_ai = ws.include_ai;
-        let ai_model_short = ws.active_ai_model_short_label();
-        let ai_thinking_label = ws.ai_config.thinking_label();
+        let ai_model_summary = ws.active_ai_model_progress_label();
         let target = ws.target.clone();
         let enabled_rules = ws.rules.iter().filter(|r| r.enabled).count();
         let total_rules = ws.rules.len();
@@ -369,47 +368,19 @@ impl ReviewBottomPanel {
                     )
                     .child("AI")
             })
-            // Compact AI model & thinking pills (click to cycle)
-            .when(include_ai, |bar| {
-                let ws_model = workspace.clone();
-                let ws_think = workspace.clone();
-                bar.child(
-                    div()
-                        .id("bottom-review-ai-model")
-                        .h(px(20.))
-                        .px_1p5()
-                        .max_w(px(132.))
-                        .rounded(px(4.))
-                        .bg(rgb(t.surface_subtle))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(rgb(t.text_secondary))
-                        .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
-                        .on_click(move |_, _, cx| {
-                            ws_model.update(cx, |w, cx| w.cycle_ai_model(cx));
-                        })
-                        .child(div().truncate().child(ai_model_short)),
+            .child({
+                let ws_settings = workspace.clone();
+                IconButton::new(
+                    Icon::Settings,
+                    format!("在设置中配置代码审查模型（当前：{ai_model_summary}）"),
                 )
-                .child(
-                    div()
-                        .id("bottom-review-ai-thinking")
-                        .h(px(20.))
-                        .px_1p5()
-                        .rounded(px(4.))
-                        .bg(rgb(t.surface_subtle))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(rgb(t.text_muted))
-                        .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
-                        .on_click(move |_, _, cx| {
-                            ws_think.update(cx, |w, cx| w.cycle_ai_thinking(cx));
-                        })
-                        .child(format!("思考:{ai_thinking_label}")),
-                )
+                .plain()
+                .theme(theme)
+                .render()
+                .debug_selector(|| "bottom-review-open-ai-settings".into())
+                .on_click(move |_, _, cx| {
+                    ws_settings.update(cx, |w, cx| w.open_ai_settings(cx));
+                })
             })
             // Primary action: 开始审查 / 取消
             .child({

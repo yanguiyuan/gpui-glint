@@ -27,5 +27,6 @@ pub use model::{
     RuleMetrics, RuleScope, Severity,
 };
 pub use review_ui::{
-    ReviewBottomPanel, ReviewBottomPanelCallbacks, ReviewEvent, ReviewWorkspace,
+    REVIEW_SETTINGS_ITEM_ID, ReviewBottomPanel, ReviewBottomPanelCallbacks, ReviewEvent,
+    ReviewSettingsContributor, ReviewSettingsEvent, ReviewSettingsView, ReviewWorkspace,
 };

@@ -383,9 +383,44 @@ impl AgentWorkspace {
             .load(config, String::new(), false, cx);
         self.provider_settings.section = Section::Provider;
         self.provider_settings.tab = ProviderTab::Connection;
+        self.provider_settings.pending_host_selection =
+            Some(provider_ui::settings_ids::provider_item_id(id).into());
         window.focus(&self.provider_settings.name.focus_handle(cx), cx);
         debug_assert_eq!(self.provider_settings.selected, Some(id));
         cx.notify();
+    }
+
+    pub(crate) fn provider_remove_button(
+        &self,
+        id: Uuid,
+        row_group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.provider_file_state.is_injected(id) {
+            return None;
+        }
+        let p = self.theme(cx).palette();
+        Some(
+            div()
+                .id(gpui::SharedString::from(format!("remove-provider-{id}")))
+                .debug_selector(move || format!("remove-provider-{id}"))
+                .size(px(22.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .opacity(0.)
+                .group_hover(row_group, |style| style.opacity(1.))
+                .hover(|style| style.bg(rgb(p.border)))
+                .cursor_pointer()
+                .child(Icon::Trash.render(13.).text_color(rgb(p.text_muted)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.request_remove_provider(id, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// 侧栏的「移除」先弹确认框，避免误删。

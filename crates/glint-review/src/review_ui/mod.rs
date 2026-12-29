@@ -8,8 +8,12 @@ mod render;
 mod render_findings;
 mod render_progress;
 mod render_rules;
+mod settings_view;
 
 pub use bottom_panel::{ReviewBottomPanel, ReviewBottomPanelCallbacks};
+pub use settings_view::{
+    REVIEW_SETTINGS_ITEM_ID, ReviewSettingsContributor, ReviewSettingsEvent, ReviewSettingsView,
+};
 use dialogs::{
     ImportSarifDialog, ImportSarifDialogEvent, PackSyncDialog, PackSyncDialogEvent,
     RuleEditorDialog, RuleEditorDialogEvent, RuleEditorSubmission,
@@ -37,9 +41,7 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Task,
     Window,
 };
-use gpui_glint::components::{
-    Select, SelectEvent, SelectOption, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
-};
+use gpui_glint::components::{ShellRenderer, TextEntry, Toast, ToastHost, ToastKind};
 use gpui_glint::theme::ThemePreset;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -108,6 +110,8 @@ pub enum ReviewEvent {
     OpenToolManager {
         tool_name: String,
     },
+    /// Requests opening Workbench Settings focused on the Code Review model & thinking section.
+    OpenAiSettings,
 }
 
 /// Validity status of a project's current [`ReviewReport`] against its live
@@ -155,7 +159,6 @@ pub struct ReviewWorkspace {
     include_ai: bool,
     ai_config: ReviewAiConfig,
     ai_model_options: Vec<ReviewModelOption>,
-    ai_model_select: Entity<Select>,
     active_tab: ActiveTab,
     severity_filter: Option<Severity>,
     rule_engine_filter: Option<RuleEngine>,
@@ -207,20 +210,9 @@ impl ReviewWorkspace {
         let ai_config = store.load_ai_config();
         let default_model_opt = ReviewModelOption {
             value: String::new(),
-            label: "跟随主对话默认".to_owned(),
+            label: "跟随当前对话模型".to_owned(),
             short_label: "默认模型".to_owned(),
         };
-        let initial_model_val = ai_config.model.clone().unwrap_or_default();
-        let ai_model_select = cx.new(|cx| {
-            Select::new(vec![SelectOption::new("", "跟随主对话默认")], cx)
-                .selected(initial_model_val)
-                .searchable(true)
-                .width(176.)
-        });
-        let model_sub = cx.subscribe(&ai_model_select, |this, _, ev: &SelectEvent, cx| {
-            let SelectEvent::Changed(val) = ev;
-            this.set_ai_model(val.as_ref(), cx);
-        });
         let metrics = ReviewStorage::open(&store.db_path())
             .map(|db| db.all_metrics())
             .unwrap_or_default();
@@ -242,7 +234,6 @@ impl ReviewWorkspace {
             include_ai: true,
             ai_config,
             ai_model_options: vec![default_model_opt],
-            ai_model_select,
             active_tab: ActiveTab::Findings,
             severity_filter: None,
             rule_engine_filter: None,
@@ -268,7 +259,7 @@ impl ReviewWorkspace {
             _review_task: None,
             _validity_task: None,
             _aux_task: None,
-            _subscriptions: vec![search_sub, model_sub],
+            _subscriptions: vec![search_sub],
         }
     }
 
@@ -464,61 +455,34 @@ impl ReviewWorkspace {
     }
 
     pub(super) fn refresh_ai_models(&mut self, cx: &mut Context<Self>) {
-        let mut opts = vec![ReviewModelOption {
-            value: String::new(),
-            label: "跟随主对话默认".to_owned(),
-            short_label: "默认模型".to_owned(),
-        }];
-        opts.extend(self.bridge.available_review_models(cx));
-        let select_opts: Vec<SelectOption> = opts
-            .iter()
-            .map(|o| SelectOption::new(o.value.clone(), o.label.clone()))
-            .collect();
-        let selected = self.ai_config.model.clone().unwrap_or_default();
-        self.ai_model_options = opts;
-        self.ai_model_select.update(cx, |s, cx| {
-            s.set_options(select_opts, cx);
-            s.set_selected(Some(SharedString::from(selected)), cx);
-        });
-    }
-
-    pub(super) fn set_ai_model(&mut self, value: &str, cx: &mut Context<Self>) {
-        let trimmed = value.trim();
-        self.ai_config.model = if trimmed.is_empty() {
-            None
+        let bridged = self.bridge.available_review_models(cx);
+        let mut opts = if bridged.iter().any(|o| o.value.is_empty()) {
+            Vec::with_capacity(bridged.len())
         } else {
-            Some(trimmed.to_owned())
+            vec![ReviewModelOption {
+                value: String::new(),
+                label: "跟随当前对话模型".to_owned(),
+                short_label: "默认模型".to_owned(),
+            }]
         };
-        let _ = self.store.save_ai_config(&self.ai_config);
-        self.ai_model_select.update(cx, |s, cx| {
-            s.set_selected(Some(SharedString::from(trimmed.to_owned())), cx);
-        });
+        opts.extend(bridged);
+        self.ai_model_options = opts;
+    }
+
+    pub fn set_ai_config(&mut self, config: ReviewAiConfig, cx: &mut Context<Self>) {
+        self.ai_config = config;
+        self.refresh_ai_models(cx);
         cx.notify();
     }
 
-    pub(super) fn cycle_ai_model(&mut self, cx: &mut Context<Self>) {
-        if self.ai_model_options.len() <= 1 {
-            self.refresh_ai_models(cx);
-        }
-        if self.ai_model_options.len() <= 1 {
-            return;
-        }
-        let current = self.ai_config.model.as_deref().unwrap_or("");
-        let idx = self
-            .ai_model_options
-            .iter()
-            .position(|o| o.value == current)
-            .unwrap_or(0);
-        let next = self.ai_model_options[(idx + 1) % self.ai_model_options.len()]
-            .value
-            .clone();
-        self.set_ai_model(&next, cx);
+    pub fn reload_ai_config(&mut self, cx: &mut Context<Self>) {
+        self.ai_config = self.store.load_ai_config();
+        self.refresh_ai_models(cx);
+        cx.notify();
     }
 
-    pub(super) fn cycle_ai_thinking(&mut self, cx: &mut Context<Self>) {
-        self.ai_config.thinking = self.ai_config.next_thinking().to_owned();
-        let _ = self.store.save_ai_config(&self.ai_config);
-        cx.notify();
+    pub(super) fn open_ai_settings(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ReviewEvent::OpenAiSettings);
     }
 
     pub(super) fn active_ai_model_short_label(&self) -> String {
@@ -530,8 +494,9 @@ impl ReviewWorkspace {
             "默认模型".to_owned()
         } else {
             current
-                .split_once('/')
+                .split_once("::")
                 .map(|(_, m)| m)
+                .or_else(|| current.split_once('/').map(|(_, m)| m))
                 .unwrap_or(current)
                 .to_owned()
         }
@@ -1959,4 +1924,144 @@ impl ReviewWorkspace {
         cx.notify();
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{ReviewAgentBridge, ReviewLlmResponse};
+    use gpui::{App, Context, Render, Window, size};
+    use std::cell::Cell;
+
+    struct TestReviewBridge;
+
+    impl ReviewAgentBridge for TestReviewBridge {
+        fn active_project_root(&self, _cx: &App) -> Option<PathBuf> {
+            None
+        }
+
+        fn available_review_models(&self, _cx: &App) -> Vec<ReviewModelOption> {
+            vec![
+                ReviewModelOption {
+                    value: String::new(),
+                    label: "跟随当前对话模型 (gpt-test)".to_owned(),
+                    short_label: "gpt-test".to_owned(),
+                },
+                ReviewModelOption {
+                    value: "prov-1::fast-review".to_owned(),
+                    label: "fast-review · Test Provider".to_owned(),
+                    short_label: "fast-review".to_owned(),
+                },
+            ]
+        }
+
+        fn complete_review_prompt(
+            &self,
+            _req: ReviewLlmRequest,
+            _cx: &App,
+        ) -> Result<glint_ide::async_job::Job<ReviewLlmResponse>, String> {
+            Err("unused in test".to_owned())
+        }
+
+        fn send_finding_to_agent(
+            &self,
+            _repo_root: Option<PathBuf>,
+            _title: String,
+            _content: String,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) {
+        }
+    }
+
+    struct Harness {
+        review: Entity<ReviewWorkspace>,
+        opened_settings: Rc<Cell<bool>>,
+        _sub: Subscription,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            self.review.clone()
+        }
+    }
+
+    #[gpui::test]
+    fn review_workspace_delegates_ai_model_config_to_settings_and_syncs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RuleStore::new(dir.path().to_path_buf());
+        let opened_settings = Rc::new(Cell::new(false));
+        let opened_sink = opened_settings.clone();
+        let store_for_view = store.clone();
+
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let review = cx.new(|cx| {
+                let mut ws = ReviewWorkspace::new_with_store(store_for_view, None, cx);
+                ws.set_bridge(Rc::new(TestReviewBridge), cx);
+                ws
+            });
+            let _sub = cx.subscribe(&review, move |_, _, event: &ReviewEvent, _| {
+                if matches!(event, ReviewEvent::OpenAiSettings) {
+                    opened_sink.set(true);
+                }
+            });
+            Harness {
+                review,
+                opened_settings,
+                _sub,
+            }
+        });
+        window.simulate_resize(size(gpui::px(1280.), gpui::px(800.)));
+        window.run_until_parked();
+
+        // No duplicate empty default option
+        let review = host.read_with(window, |h, cx| {
+            let ws = h.review.read(cx);
+            let default_count = ws.ai_model_options.iter().filter(|o| o.value.is_empty()).count();
+            assert_eq!(default_count, 1);
+            assert_eq!(ws.ai_model_options.len(), 2);
+            h.review.clone()
+        });
+
+        // Clicking settings button emits OpenAiSettings
+        let btn = window.debug_bounds("review-open-ai-settings").unwrap();
+        window.simulate_click(btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        host.read_with(window, |h, _| {
+            assert!(h.opened_settings.get());
+        });
+
+        // set_ai_config updates progress label live
+        review.update(window, |ws, cx| {
+            ws.set_ai_config(
+                ReviewAiConfig {
+                    model: Some("prov-1::fast-review".to_owned()),
+                    thinking: "high".to_owned(),
+                },
+                cx,
+            );
+        });
+        window.run_until_parked();
+        review.read_with(window, |ws, _| {
+            assert_eq!(ws.active_ai_model_progress_label(), "fast-review · 思考:高");
+        });
+
+        // reload_ai_config picks up persisted changes from store
+        store
+            .save_ai_config(&ReviewAiConfig {
+                model: Some("prov-x::fallback-model".to_owned()),
+                thinking: "off".to_owned(),
+            })
+            .unwrap();
+        review.update(window, |ws, cx| {
+            ws.reload_ai_config(cx);
+        });
+        window.run_until_parked();
+        review.read_with(window, |ws, _| {
+            assert_eq!(ws.active_ai_model_progress_label(), "fallback-model · 思考:关");
+        });
+    }
 }
