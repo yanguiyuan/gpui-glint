@@ -97,12 +97,13 @@ impl Severity {
     }
 }
 
-/// Four-tier zero-intrusion rule origin.
+/// Zero-intrusion rule origin (plus read-only repository rules placed externally).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuleScope {
     Builtin,
     Global,
     Profile(String),
+    Repository,
     Project,
     Adhoc,
 }
@@ -113,6 +114,7 @@ impl RuleScope {
             Self::Builtin => "内置".to_owned(),
             Self::Global => "全局".to_owned(),
             Self::Profile(name) => format!("Profile:{name}"),
+            Self::Repository => "仓库".to_owned(),
             Self::Project => "项目".to_owned(),
             Self::Adhoc => "临时".to_owned(),
         }
@@ -123,8 +125,9 @@ impl RuleScope {
             Self::Builtin => 1,
             Self::Global => 2,
             Self::Profile(_) => 3,
-            Self::Project => 4,
-            Self::Adhoc => 5,
+            Self::Repository => 4,
+            Self::Project => 5,
+            Self::Adhoc => 6,
         }
     }
 }
@@ -164,7 +167,8 @@ pub struct ReviewRule {
     /// Effective enabled state after applying project `binding.toml` overrides.
     pub enabled: bool,
     pub scope: RuleScope,
-    /// On-disk path inside `~/.glint/review/...` (None for Builtin / Adhoc).
+    /// On-disk path inside `~/.glint/review/...` or a read-only repository rule path
+    /// (None for Builtin / Adhoc).
     pub source_path: Option<PathBuf>,
 }
 

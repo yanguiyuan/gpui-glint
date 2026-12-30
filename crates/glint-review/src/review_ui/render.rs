@@ -46,7 +46,7 @@ impl ReviewWorkspace {
     pub(super) fn scope_tone(scope: &RuleScope) -> BadgeTone {
         match scope {
             RuleScope::Project => BadgeTone::Success,
-            RuleScope::Profile(_) => BadgeTone::Accent,
+            RuleScope::Profile(_) | RuleScope::Repository => BadgeTone::Accent,
             RuleScope::Global | RuleScope::Builtin | RuleScope::Adhoc => BadgeTone::Neutral,
         }
     }
@@ -130,6 +130,9 @@ impl ReviewWorkspace {
                 } else {
                     ActiveTab::Rules
                 };
+                if this.active_tab == ActiveTab::Rules {
+                    this.reload_rules(cx);
+                }
                 cx.notify();
             });
         })

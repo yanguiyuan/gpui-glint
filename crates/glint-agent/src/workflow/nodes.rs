@@ -308,8 +308,7 @@ impl WorkflowNode for CodeReviewNode {
             );
             let fp = glint_review::fingerprint::resolve_repo_fingerprint(&repo_root);
             let binding = store.load_binding(&fp).unwrap_or_default();
-            let builtins = glint_review::rule_parser::builtin_rules();
-            let rules = store.resolve_rules(&fp, &binding, &builtins);
+            let rules = store.resolve_rules(&fp, &binding, &[]);
             let filter_mode = binding.rules.diff_filter_mode;
             let extra_ignores = binding.ignore.paths.clone();
             let read_agent_docs = binding.rules.read_repo_agent_docs;

@@ -21,7 +21,7 @@ pub fn tool_catalog() -> Vec<Value> {
     vec![
         json!({
             "name": "glint_review_list_rules",
-            "description": "List resolved zero-intrusion Code Review rules (Builtin, Global, Profile/Subscribed, Project) for a repository, including enabled state, engine, severity, scope, and hit/dismiss metrics.",
+            "description": "List resolved Code Review rules (Builtin, Global, Profile/Subscribed, read-only Repository rules under .glint/review/ or .agents/review/, and local Project rules) for a repository, including enabled state, engine, severity, scope, and hit/dismiss metrics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -143,7 +143,7 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "glint_review_delete_rule",
-            "description": "Delete a user-managed Code Review rule file from ~/.glint/review/ by rule_id. Built-in rules cannot be deleted (use glint_review_toggle_rule to disable them).",
+            "description": "Delete a user-managed Code Review rule file from ~/.glint/review/ by rule_id. Built-in and read-only repository rules cannot be deleted (use glint_review_toggle_rule to disable them locally).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -401,10 +401,28 @@ fn handle_list_rules(
         })
         .collect();
 
+    let mut repo_rule_dirs = Vec::new();
+    let mut repo_rule_dir_warnings = Vec::new();
+    for dir in RuleStore::repo_rule_dirs(&repo_path) {
+        let rel = gpui_glint::paths::display_relative_path(&dir, Some(&repo_path));
+        match std::fs::metadata(&dir) {
+            Ok(meta) if meta.is_dir() => repo_rule_dirs.push(rel),
+            Ok(_) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(err) => repo_rule_dir_warnings.push(format!("{rel}: {err}")),
+        }
+    }
+
     Ok(json!({
         "repo_key": fp.key,
         "repo_root": fp.normalized_path,
         "review_home": gpui_glint::paths::display_path(store.root()),
+        "repo_rule_dirs": repo_rule_dirs,
+        "repo_rule_dir_warnings": repo_rule_dir_warnings,
         "subscribed_packs": binding.rules.subscribed_packs,
         "total": items.len(),
         "rules": items,
@@ -959,5 +977,160 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("正则"));
+    }
+
+    #[test]
+    fn agent_recognizes_external_repo_rules_read_only() {
+        let review_dir = tempfile::tempdir().unwrap();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path();
+
+        // Initialize a minimal git repo with one tracked-ish uncommitted change.
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                .args(args)
+                .current_dir(repo)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(repo.join("lib.rs"), "pub fn ok() {}\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        // Place an external repo rule under `.glint/review/rules/`.
+        let rules_dir = repo.join(".glint/review/rules");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        let external_rule_path = rules_dir.join("no-magic-token.toml");
+        let external_rule_raw = r#"
+id = "repo/no-magic-token"
+title = "禁止魔术令牌"
+engine = "pattern"
+severity = "error"
+paths = ["**/*.rs"]
+pattern = "MAGIC_TOKEN"
+message = "不要硬编码 MAGIC_TOKEN"
+"#;
+        std::fs::write(&external_rule_path, external_rule_raw).unwrap();
+        std::fs::write(
+            repo.join("lib.rs"),
+            "pub fn ok() {}\npub const T: &str = \"MAGIC_TOKEN\";\n",
+        )
+        .unwrap();
+
+        let store = RuleStore::new(review_dir.path().to_path_buf());
+
+        // 1. list_rules sees the external rule and reports repo_rule_dirs.
+        let listed = execute_tool_with_store(
+            &store,
+            "glint_review_list_rules",
+            json!({}),
+            Some(repo),
+        )
+        .unwrap();
+        assert!(
+            listed["repo_rule_dirs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(".glint/review/rules"))
+        );
+        assert!(
+            listed["repo_rule_dir_warnings"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let found = listed["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "repo/no-magic-token")
+            .unwrap();
+        assert_eq!(found["scope"], "仓库");
+
+        // 2. glint_review_run executes the external rule on working-tree diff.
+        let run = execute_tool_with_store(
+            &store,
+            "glint_review_run",
+            json!({ "target": "working_tree" }),
+            Some(repo),
+        )
+        .unwrap();
+        assert!(
+            run["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule_id"] == "repo/no-magic-token")
+        );
+
+        // 3. delete_rule refuses to delete the read-only repo rule.
+        assert!(
+            execute_tool_with_store(
+                &store,
+                "glint_review_delete_rule",
+                json!({ "rule_id": "repo/no-magic-token" }),
+                Some(repo),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&external_rule_path).unwrap(),
+            external_rule_raw
+        );
+
+        // 4. add_rule writes only into review_dir (never inside repo/.glint/review/rules).
+        let added = execute_tool_with_store(
+            &store,
+            "glint_review_add_rule",
+            json!({
+                "id": "local/extra-rule",
+                "title": "本地新增规则",
+                "engine": "pattern",
+                "pattern": "FIXME"
+            }),
+            Some(repo),
+        )
+        .unwrap();
+        let saved_path = PathBuf::from(added["file_path"].as_str().unwrap());
+        assert!(saved_path.starts_with(review_dir.path()));
+        assert_eq!(std::fs::read_dir(&rules_dir).unwrap().count(), 1);
+
+        // 5. toggle_rule disables the external rule locally via binding.toml.
+        execute_tool_with_store(
+            &store,
+            "glint_review_toggle_rule",
+            json!({ "rule_id": "repo/no-magic-token", "enabled": false }),
+            Some(repo),
+        )
+        .unwrap();
+        let run_after_disable = execute_tool_with_store(
+            &store,
+            "glint_review_run",
+            json!({ "target": "working_tree" }),
+            Some(repo),
+        )
+        .unwrap();
+        assert!(
+            !run_after_disable["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule_id"] == "repo/no-magic-token")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&external_rule_path).unwrap(),
+            external_rule_raw
+        );
     }
 }
