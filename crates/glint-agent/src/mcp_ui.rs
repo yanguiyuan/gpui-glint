@@ -300,162 +300,55 @@ impl McpView {
 
 impl gpui::Render for McpView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui::ColorExt as _;
         use gpui_glint::components::{
-            BadgeTone, CountBadge, InlineConfirm, InputField, SegmentOption, SegmentedControl,
-            Switch, ToneBadge, settings_card, settings_page_container,
+            BadgeTone, CountBadge, InlineConfirm, SegmentOption, SegmentedControl, SettingsCard,
+            SettingsChoiceCard, SettingsDisclosureRow, SettingsEmptyCard, SettingsFooter,
+            SettingsFormRow, SettingsNotice, SettingsPage, SettingsPageHeader, Switch, ToneBadge,
         };
 
         let theme = self.theme(cx);
         let p = theme.palette();
         let t = theme.tokens();
-        let dark = theme.is_dark();
         let state = &*self;
         let servers = state.config["mcpServers"].as_object();
+
         let count = servers.map_or(0, |s| s.len());
         let creating = state.selected.is_none();
         let mono_family = gpui_glint::code_font::family();
         let config_path = gpui_glint::paths::display_path(self.anchor.with_file_name("mcp.json"));
 
-        let label_col = |label: &str, hint: &str| {
-            div()
-                .w(px(136.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.text))
-                        .child(label.to_owned()),
-                )
-                .when(!hint.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(hint.to_owned()),
-                    )
-                })
-        };
-
-        let form_row = |label: &str, hint: &str, control: gpui::AnyElement| {
-            div()
-                .py_3p5()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(label_col(label, hint))
-                .child(div().flex_1().min_w_0().child(control))
-        };
-
-        let input_row = |label: &str, hint: &str, input: &Entity<TextEntry>, mono: bool| {
-            let control = div()
-                .w_full()
-                .min_w_0()
-                .when(mono, |el| el.font_family(mono_family.clone()))
-                .child(
-                    InputField::new("")
-                        .control(input.clone())
-                        .theme(theme)
-                        .render()
-                        .w_full(),
-                )
-                .into_any_element();
-            form_row(label, hint, control)
-        };
-
         // 1. Page header
-        let header = div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("MCP"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child("接入本地 stdio 或远程 Streamable HTTP MCP 服务器，为 Agent 扩展外部工具。"),
-                    ),
+        let header = SettingsPageHeader::new("MCP", theme)
+            .subtitle("接入本地 stdio 或远程 Streamable HTTP MCP 服务器，为 Agent 扩展外部工具。")
+            .action(
+                Button::new("刷新")
+                    .icon(Icon::Refresh)
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| this.reload_mcp(cx))),
             )
-            .child(
-                div()
-                    .pt_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        Button::new("刷新")
-                            .icon(Icon::Refresh)
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_mcp(cx))),
-                    )
-                    .child(
-                        Button::new("添加服务器")
-                            .icon(Icon::Plus)
-                            .kind(if creating {
-                                ButtonKind::Tinted
-                            } else {
-                                ButtonKind::Glass
-                            })
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .id("mcp-server-add")
-                            .on_click(cx.listener(|this, _, _, cx| this.select_mcp(None, cx))),
-                    ),
+            .action(
+                Button::new("添加服务器")
+                    .icon(Icon::Plus)
+                    .kind(if creating {
+                        ButtonKind::Tinted
+                    } else {
+                        ButtonKind::Glass
+                    })
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .id("mcp-server-add")
+                    .on_click(cx.listener(|this, _, _, cx| this.select_mcp(None, cx))),
             );
 
         // 2. Horizontal server profile strip
         let server_strip = if count == 0 {
-            div()
-                .w_full()
-                .px_4()
-                .py_3p5()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("还没有已配置的 MCP 服务器"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.text_muted))
-                                .child("从下方快速预设中选择一个模板，或手动填写连接信息。"),
-                        ),
-                )
+            SettingsEmptyCard::new("还没有已配置的 MCP 服务器", theme)
+                .description("从下方快速预设中选择一个模板，或手动填写连接信息。")
+                .into_any_element()
         } else {
             let mut strip = div().w_full().flex().flex_wrap().gap_2p5();
             for (index, (name, server)) in servers.into_iter().flatten().enumerate() {
@@ -471,89 +364,35 @@ impl gpui::Render for McpView {
                 let dot_color = if enabled { t.success } else { p.text_muted };
 
                 strip = strip.child(
-                    div()
-                        .id(("mcp-server", index))
-                        .debug_selector(move || selector.clone())
-                        .min_w(px(196.))
-                        .max_w(px(268.))
+                    SettingsChoiceCard::new(("mcp-server", index), name.clone(), theme)
+                        .debug_selector(selector)
+                        .min_w(196.)
+                        .max_w(268.)
                         .flex_1()
-                        .px_3p5()
-                        .py_2p5()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(if selected {
-                            rgb(p.accent).opacity(0.65)
-                        } else {
-                            rgb(p.border)
-                        })
-                        .when(selected, |s| s.bg(rgb(p.accent_tint)))
-                        .when(!selected, |s| {
-                            s.bg(if dark {
-                                rgb(p.surface_subtle).opacity(0.28)
+                        .status_dot(dot_color)
+                        .badge(
+                            if is_http { "HTTP" } else { "stdio" },
+                            if selected {
+                                BadgeTone::Accent
                             } else {
-                                rgb(p.panel)
-                            })
-                            .hover(|h| h.bg(rgb(p.surface_subtle)))
+                                BadgeTone::Neutral
+                            },
+                        )
+                        .mono_subtitle(mono_family.clone())
+                        .subtitle(if !enabled {
+                            "已停用".to_owned()
+                        } else if endpoint_preview.is_empty() {
+                            "未配置地址".to_owned()
+                        } else {
+                            endpoint_preview
                         })
-                        .cursor_pointer()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .w(px(6.))
-                                        .h(px(6.))
-                                        .rounded_full()
-                                        .flex_shrink_0()
-                                        .bg(rgb(dot_color)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(name.clone()),
-                                )
-                                .child(
-                                    ToneBadge::new(if is_http { "HTTP" } else { "stdio" })
-                                        .tone(if selected {
-                                            BadgeTone::Accent
-                                        } else {
-                                            BadgeTone::Neutral
-                                        })
-                                        .theme(theme)
-                                        .render(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .pl(px(14.))
-                                .font_family(mono_family.clone())
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .truncate()
-                                .child(if !enabled {
-                                    "已停用".to_owned()
-                                } else if endpoint_preview.is_empty() {
-                                    "未配置地址".to_owned()
-                                } else {
-                                    endpoint_preview
-                                }),
-                        )
+                        .selected(selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_mcp(Some(name_click.clone()), cx)
                         })),
                 );
             }
-            strip
+            strip.into_any_element()
         };
 
         // 3. Preset quick-start cards when creating a new connection
@@ -562,46 +401,17 @@ impl gpui::Render for McpView {
             |id: &'static str, expected_name: &'static str, title: &'static str, tag: &'static str| {
                 let active = active_name == expected_name;
                 let selector = format!("mcp-preset-{id}");
-                div()
-                    .id(SharedString::from(format!("mcp-preset-{id}")))
-                    .debug_selector(move || selector.clone())
-                    .flex_1()
-                    .min_w(px(180.))
-                    .px_3p5()
-                    .py_2p5()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if active {
-                        rgb(p.accent).opacity(0.65)
-                    } else {
-                        rgb(p.border)
-                    })
-                    .when(active, |el| el.bg(rgb(p.accent_tint)))
-                    .when(!active, |el| {
-                        el.bg(if dark {
-                            rgb(p.surface_subtle).opacity(0.28)
-                        } else {
-                            rgb(p.panel)
-                        })
-                        .hover(|h| h.bg(rgb(p.surface_subtle)))
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(tag),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_preset(id, cx)))
+                SettingsChoiceCard::new(
+                    SharedString::from(format!("mcp-preset-{id}")),
+                    title,
+                    theme,
+                )
+                .debug_selector(selector)
+                .min_w(180.)
+                .flex_1()
+                .subtitle(tag)
+                .selected(active)
+                .on_click(cx.listener(move |this, _, _, cx| this.apply_preset(id, cx)))
             };
         let presets = div()
             .debug_selector(|| "mcp-presets".into())
@@ -765,110 +575,74 @@ impl gpui::Render for McpView {
             format!("已配置：{}", configured.join(" · "))
         };
 
-        let connection_card = settings_card(theme)
-            .child(form_row(
-                "连接方式",
-                "本地进程或远程服务",
-                transport_control.into_any_element(),
-            ))
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(input_row("服务器名称", "对话中的工具来源标识", &state.name, true))
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(input_row(
-                if state.http {
-                    "服务器地址"
-                } else {
-                    "启动程序"
-                },
-                if state.http {
+        let connection_card = SettingsCard::new(theme)
+            .row(
+                SettingsFormRow::new("连接方式", transport_control, theme)
+                    .hint("本地进程或远程服务"),
+            )
+            .row(
+                SettingsFormRow::input("服务器名称", &state.name, true, theme)
+                    .hint("对话中的工具来源标识"),
+            )
+            .row(
+                SettingsFormRow::input(
+                    if state.http {
+                        "服务器地址"
+                    } else {
+                        "启动程序"
+                    },
+                    &state.endpoint,
+                    true,
+                    theme,
+                )
+                .hint(if state.http {
                     "Streamable HTTP 端点"
                 } else {
                     "建议填绝对路径"
-                },
-                &state.endpoint,
-                true,
-            ))
-            .when(!state.http, |card| {
-                card.child(div().border_t_1().border_color(rgb(p.border)))
+                }),
+            )
+            .when_row(!state.http, || {
+                SettingsDisclosureRow::new(
+                    "mcp-advanced",
+                    "参数与环境变量",
+                    state.advanced,
+                    theme,
+                )
+                .debug_selector("mcp-advanced")
+                .summary(advanced_summary)
+                .on_toggle(cx.listener(|this, _, _, cx| {
+                    this.advanced = !this.advanced;
+                    cx.notify();
+                }))
+            })
+            .when_raw(!state.http && state.advanced, || {
+                div()
+                    .debug_selector(|| "mcp-advanced-fields".into())
+                    .pb_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .flex_col()
                     .child(
-                        div()
-                            .id("mcp-advanced")
-                            .debug_selector(|| "mcp-advanced".into())
-                            .py_3()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(Icon::disclosure(12., state.advanced))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("参数与环境变量"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(p.text_muted))
-                                    .truncate()
-                                    .child(advanced_summary),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.advanced = !this.advanced;
-                                cx.notify();
-                            })),
+                        SettingsFormRow::input("启动参数", &state.args, true, theme)
+                            .hint("JSON 字符串数组"),
                     )
-                    .when(state.advanced, |card| {
-                        card.child(
-                            div()
-                                .debug_selector(|| "mcp-advanced-fields".into())
-                                .pb_2()
-                                .border_t_1()
-                                .border_color(rgb(p.border))
-                                .flex()
-                                .flex_col()
-                                .child(input_row(
-                                    "启动参数",
-                                    "JSON 字符串数组",
-                                    &state.args,
-                                    true,
-                                ))
-                                .child(div().border_t_1().border_color(rgb(p.border)))
-                                .child(input_row(
-                                    "环境变量",
-                                    "JSON 对象，仅存本机",
-                                    &state.env,
-                                    true,
-                                )),
-                        )
-                    })
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(
+                        SettingsFormRow::input("环境变量", &state.env, true, theme)
+                            .hint("JSON 对象，仅存本机"),
+                    )
             });
 
         // 6. Notice banner
-        let notice_banner = state.notice.as_ref().map(|notice| {
-            div()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface_subtle))
-                .text_size(px(12.))
-                .text_color(rgb(p.text))
-                .child(notice.clone())
-        });
+        let notice_banner = state
+            .notice
+            .as_ref()
+            .map(|notice| SettingsNotice::new(notice.clone(), theme));
 
         // 7. Discovered tools card
         let tools_card = (!state.tools.is_empty()).then(|| {
-            let mut card = settings_card(theme).child(
+            let mut card = SettingsCard::new(theme).header(
                 div()
                     .py_3p5()
                     .flex()
@@ -900,150 +674,107 @@ impl gpui::Render for McpView {
                     ),
             );
             for (name, description) in &state.tools {
-                card = card
-                    .child(div().border_t_1().border_color(rgb(p.border)))
-                    .child(
-                        div()
-                            .py_2p5()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
+                card = card.row(
+                    div()
+                        .py_2p5()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .font_family(mono_family.clone())
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name.clone()),
+                        )
+                        .when(!description.trim().is_empty(), |el| {
+                            el.child(
                                 div()
-                                    .font_family(mono_family.clone())
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(name.clone()),
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(description.clone()),
                             )
-                            .when(!description.trim().is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(p.text_muted))
-                                        .child(description.clone()),
-                                )
-                            }),
-                    );
+                        }),
+                );
             }
             card
         });
 
         // 8. Quiet footer with config path & demoted destructive delete
         let copy_path = config_path.clone();
-        let footer = div()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+        let mut footer = SettingsFooter::new(theme)
+            .disclosure(
+                "mcp-config-location",
+                "配置文件位置",
+                state.show_path,
+                cx.listener(|this, _, _, cx| {
+                    this.show_path = !this.show_path;
+                    cx.notify();
+                }),
+            )
+            .note("检查连接会运行程序或访问远程服务，请仅连接可信的服务器");
+        if state.selected.is_some() {
+            footer = footer.trailing(
+                InlineConfirm::new("mcp-server-delete", state.confirm_delete)
+                    .idle_label("删除服务器")
+                    .confirm_label("确认删除")
+                    .theme(theme)
+                    .on_request(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete = true;
+                        cx.notify();
+                    }))
+                    .on_confirm(cx.listener(|this, _, _, cx| {
+                        this.save_mcp(true, cx);
+                    }))
+                    .on_cancel(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        if state.show_path {
+            footer = footer.expanded_content(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_4()
+                    .gap_2()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
+                            .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .id("mcp-config-location")
-                                    .flex_shrink_0()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(p.text_muted))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .hover(|s| s.text_color(rgb(p.text)))
-                                    .child(Icon::disclosure(11., state.show_path))
-                                    .child("配置文件位置")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_path = !this.show_path;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .truncate()
-                                    .child("检查连接会运行程序或访问远程服务，请仅连接可信的服务器"),
-                            ),
+                            .truncate()
+                            .font_family(mono_family.clone())
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(config_path),
                     )
-                    .when(state.selected.is_some(), |row| {
-                        row.child(
-                            InlineConfirm::new("mcp-server-delete", state.confirm_delete)
-                                .idle_label("删除服务器")
-                                .confirm_label("确认删除")
-                                .theme(theme)
-                                .on_request(cx.listener(|this, _, _, cx| {
-                                    this.confirm_delete = true;
-                                    cx.notify();
-                                }))
-                                .on_confirm(cx.listener(|this, _, _, cx| {
-                                    this.save_mcp(true, cx);
-                                }))
-                                .on_cancel(cx.listener(|this, _, _, cx| {
-                                    this.confirm_delete = false;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .when(state.show_path, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono_family.clone())
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .child(config_path),
-                        )
-                        .child(
-                            Button::new("复制路径")
-                                .icon(Icon::Copy)
-                                .kind(ButtonKind::Plain)
-                                .size(ButtonSize::Mini)
-                                .theme(theme)
-                                .render()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        copy_path.clone(),
-                                    ));
-                                    this.notice = Some("已复制 mcp.json 路径".into());
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            });
+                    .child(
+                        Button::new("复制路径")
+                            .icon(Icon::Copy)
+                            .kind(ButtonKind::Plain)
+                            .size(ButtonSize::Mini)
+                            .theme(theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_path.clone(),
+                                ));
+                                this.notice = Some("已复制 mcp.json 路径".into());
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
 
-        settings_page_container(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_5()
-                .child(header)
-                .child(server_strip)
-                .when(creating, |page| page.child(presets))
-                .child(identity_bar)
-                .child(connection_card)
-                .when_some(notice_banner, |page, banner| page.child(banner))
-                .when_some(tools_card, |page, card| page.child(card))
-                .child(footer),
-        )
+        SettingsPage::new(header)
+            .child(server_strip)
+            .when(creating, |page| page.child(presets))
+            .child(identity_bar)
+            .child(connection_card)
+            .when_some(notice_banner, |page, banner| page.child(banner))
+            .when_some(tools_card, |page, card| page.child(card))
+            .child(footer)
+            .render()
     }
 }
 

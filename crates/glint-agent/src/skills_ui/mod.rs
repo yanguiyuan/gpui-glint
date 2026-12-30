@@ -146,67 +146,36 @@ impl gpui::Render for SkillsView {
         let p = self.theme(cx).palette();
         let state = &*self;
         let query = state.search.read(cx).value().trim().to_lowercase();
-        let header = div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("技能"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .text_ellipsis()
-                            .child("查看技能指令，提问时用 $技能名 指定使用"),
-                    )
-                    .child(
-                        Button::new(if state.task.is_some() {
-                            "正在扫描…"
-                        } else {
-                            "刷新技能"
-                        })
-                        .size(gpui_glint::components::ButtonSize::Small)
-                        .kind(ButtonKind::Gray)
-                        .theme(self.theme(cx))
-                        .render()
-                        .flex_shrink_0()
-                        .on_click(cx.listener(|this, _, _, cx| this.reload_skills(cx))),
-                    )
-                    .child(
-                        Button::new("添加技能目录")
-                            .size(gpui_glint::components::ButtonSize::Small)
-                            .theme(self.theme(cx))
-                            .render()
-                            .flex_shrink_0()
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_skills_root(cx))),
-                    ),
+        let theme = self.theme(cx);
+        let header = gpui_glint::components::SettingsPageHeader::new("技能", theme)
+            .compact()
+            .subtitle("查看技能指令，提问时用 $技能名 指定使用")
+            .action(
+                Button::new(if state.task.is_some() {
+                    "正在扫描…"
+                } else {
+                    "刷新技能"
+                })
+                .size(gpui_glint::components::ButtonSize::Small)
+                .kind(ButtonKind::Plain)
+                .theme(theme)
+                .render()
+                .flex_shrink_0()
+                .on_click(cx.listener(|this, _, _, cx| this.reload_skills(cx))),
             )
-            .when_some(state.notice.clone(), |page, notice| {
-                page.child(
-                    div()
-                        .p_3()
-                        .rounded(px(8.))
-                        .bg(rgb(p.surface_subtle))
-                        .child(notice),
-                )
-            });
+            .action(
+                Button::new("添加技能目录")
+                    .size(gpui_glint::components::ButtonSize::Small)
+                    .kind(ButtonKind::Glass)
+                    .theme(theme)
+                    .render()
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_skills_root(cx))),
+            )
+            .when_some_notice(state.notice.clone(), |notice| {
+                gpui_glint::components::SettingsNotice::new(notice, theme).into_any_element()
+            })
+            .render();
 
         let mut list = div()
             .id("skills-list")

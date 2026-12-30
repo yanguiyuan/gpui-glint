@@ -255,8 +255,10 @@ impl AgentWorkspace {
     }
 
     pub(super) fn code_font_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        use gpui::ColorExt as _;
-        use gpui_glint::components::{BadgeTone, CountBadge, InputField, RoundedCard, ToneBadge};
+        use gpui_glint::components::{
+            BadgeTone, CountBadge, InputField, RoundedCard, SettingsCard, SettingsChoiceCard,
+            SettingsDisclosureRow, SettingsNotice, SettingsRow,
+        };
 
         let theme = self.theme(cx);
         let p = theme.palette();
@@ -280,94 +282,45 @@ impl AgentWorkspace {
             let selected = self.code_fonts.library.selected == id;
             let selector = format!("code-font:{}", id.as_deref().unwrap_or("default"));
             let click_id = id.clone();
-            fonts = fonts.child(
+            let leading = if selected {
+                Icon::CheckCircle
+                    .render(15.)
+                    .text_color(rgb(p.accent))
+                    .into_any_element()
+            } else {
                 div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector.clone())
-                    .w_full()
-                    .px_3()
-                    .py_2p5()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if selected {
-                        rgb(p.accent).opacity(0.65)
-                    } else {
-                        rgb(p.border)
-                    })
-                    .when(selected, |el| el.bg(rgb(p.accent_tint)))
-                    .when(!selected, |el| {
-                        el.bg(if dark {
-                            rgb(p.surface_subtle).opacity(0.28)
-                        } else {
-                            rgb(p.panel)
-                        })
-                        .when(!busy, |el| el.hover(|h| h.bg(rgb(p.surface_subtle))))
-                    })
-                    .when(!busy, |el| el.cursor_pointer())
-                    .when(busy, |el| el.opacity(0.6))
+                    .w(px(15.))
+                    .h(px(15.))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_2p5()
-                    .child(if selected {
-                        Icon::CheckCircle
-                            .render(15.)
-                            .text_color(rgb(p.accent))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .w(px(15.))
-                            .h(px(15.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(8.))
-                                    .h(px(8.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(p.border)),
-                            )
-                            .into_any_element()
-                    })
+                    .justify_center()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
-                                    .truncate()
-                                    .child(family),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .truncate()
-                                    .child(label),
-                            ),
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(p.border)),
                     )
-                    .when(selected, |row| {
-                        row.child(
-                            ToneBadge::new("使用中")
-                                .tone(BadgeTone::Accent)
-                                .theme(theme)
-                                .render(),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !busy && !selected {
-                            this.change_code_font(None, click_id.clone(), cx)
-                        }
-                    })),
-            );
+                    .into_any_element()
+            };
+            let mut choice = SettingsChoiceCard::new(SharedString::from(selector.clone()), family, theme)
+                .debug_selector(selector)
+                .subtitle(label)
+                .leading(leading)
+                .inline_layout()
+                .selected(selected)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !busy && !selected {
+                        this.change_code_font(None, click_id.clone(), cx)
+                    }
+                }));
+            if selected {
+                choice = choice.badge("使用中", BadgeTone::Accent);
+            }
+            fonts = fonts.child(choice);
         }
 
         let outer_bg = if dark {
@@ -452,31 +405,11 @@ impl AgentWorkspace {
                     ),
             );
 
-        let mut card = self
-            .overview_card(cx)
-            .child(
-                div()
-                    .py_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child("当前字体")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("用于 Diff、代码卡片、文件预览与代码片段（TTF / OTF / WOFF2）。"),
-                            ),
-                    )
-                    .child(
+        SettingsCard::new(theme)
+            .row(
+                SettingsRow::new("当前字体", theme)
+                    .description("用于 Diff、代码卡片、文件预览与代码片段（TTF / OTF / WOFF2）。")
+                    .trailing(
                         Button::new(if self.code_fonts.task.is_some() {
                             "正在处理…"
                         } else {
@@ -496,8 +429,7 @@ impl AgentWorkspace {
                         })),
                     ),
             )
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(
+            .row(
                 div()
                     .py_4()
                     .flex()
@@ -532,103 +464,73 @@ impl AgentWorkspace {
                     )
                     .child(div().flex_1().min_w_0().flex().flex_col().child(preview)),
             )
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(
+            .row(
+                SettingsDisclosureRow::new(
+                    "code-font-path-toggle",
+                    "通过文件路径导入",
+                    self.code_fonts.show_path_import,
+                    theme,
+                )
+                .debug_selector("code-font-path-toggle")
+                .summary("支持 TTF / OTF / WOFF2 · 保存在本机")
+                .on_toggle(cx.listener(|this, _, _, cx| {
+                    this.code_fonts.show_path_import = !this.code_fonts.show_path_import;
+                    cx.notify();
+                })),
+            )
+            .when_raw(self.code_fonts.show_path_import, || {
                 div()
-                    .id("code-font-path-toggle")
-                    .debug_selector(|| "code-font-path-toggle".into())
-                    .py_3()
+                    .pb_4()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .cursor_pointer()
+                    .gap_2()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(Icon::disclosure(11.5, self.code_fonts.show_path_import))
-                            .child("通过文件路径导入"),
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(gpui_glint::code_font::family())
+                            .child(
+                                InputField::new("")
+                                    .control(self.code_fonts.input.clone())
+                                    .theme(theme)
+                                    .render()
+                                    .w_full(),
+                            ),
                     )
                     .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child("支持 TTF / OTF / WOFF2 · 保存在本机"),
+                        Button::new("导入并使用")
+                            .kind(ButtonKind::Glass)
+                            .size(ButtonSize::Small)
+                            .theme(theme)
+                            .when(busy, |b| b.disabled())
+                            .render()
+                            .debug_selector(|| "import-code-font".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if busy {
+                                    return;
+                                }
+                                let path = this
+                                    .code_fonts
+                                    .input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .trim_matches('"')
+                                    .to_owned();
+                                if path.is_empty() {
+                                    this.code_fonts.notice = Some(
+                                        "请粘贴字体文件路径，或点击“导入字体…”".into(),
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
+                                this.change_code_font(Some(PathBuf::from(path)), None, cx);
+                            })),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.code_fonts.show_path_import = !this.code_fonts.show_path_import;
-                        cx.notify();
-                    })),
-            )
-            .when(self.code_fonts.show_path_import, |card| {
-                card.child(
-                    div()
-                        .pb_4()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(gpui_glint::code_font::family())
-                                .child(
-                                    InputField::new("")
-                                        .control(self.code_fonts.input.clone())
-                                        .theme(theme)
-                                        .render()
-                                        .w_full(),
-                                ),
-                        )
-                        .child(
-                            Button::new("导入并使用")
-                                .kind(ButtonKind::Glass)
-                                .size(ButtonSize::Small)
-                                .theme(theme)
-                                .when(busy, |b| b.disabled())
-                                .render()
-                                .debug_selector(|| "import-code-font".into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if busy {
-                                        return;
-                                    }
-                                    let path = this
-                                        .code_fonts
-                                        .input
-                                        .read(cx)
-                                        .value()
-                                        .trim()
-                                        .trim_matches('"')
-                                        .to_owned();
-                                    if path.is_empty() {
-                                        this.code_fonts.notice = Some(
-                                            "请粘贴字体文件路径，或点击“导入字体…”".into(),
-                                        );
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.change_code_font(Some(PathBuf::from(path)), None, cx);
-                                })),
-                        ),
-                )
-            });
-
-        if let Some(notice) = &self.code_fonts.notice {
-            card = card
-                .child(div().border_t_1().border_color(rgb(p.border)))
-                .child(
-                    div()
-                        .py_3()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.text_muted))
-                        .child(notice.clone()),
-                );
-        }
-
-        card
+            })
+            .when_some_raw(self.code_fonts.notice.clone(), |notice| {
+                div().pb_3p5().child(SettingsNotice::new(notice, theme))
+            })
+            .render()
     }
 }

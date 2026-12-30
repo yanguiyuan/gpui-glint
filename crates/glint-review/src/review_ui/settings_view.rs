@@ -3,12 +3,13 @@
 use crate::bridge::ReviewModelOption;
 use crate::rule_store::{ReviewAiConfig, RuleStore};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, Render, SharedString,
-    Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, Render, SharedString,
+    Subscription, Window, div, prelude::*,
 };
 use gpui_glint::components::{
-    Icon, SegmentOption, SegmentedControl, Select, SelectEvent, SelectOption, SettingRow,
-    SettingsContributor, SettingsSectionItem, settings_card, settings_page_container,
+    Icon, SegmentOption, SegmentedControl, Select, SelectEvent, SelectOption, SettingsCard,
+    SettingsContributor, SettingsPage, SettingsPageHeader, SettingsRow, SettingsSection,
+    SettingsSectionItem,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -151,64 +152,26 @@ impl ReviewSettingsView {
 impl Render for ReviewSettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = gpui_glint::theme::active_theme(cx);
-        let p = theme.palette();
         let thinking_idx = THINKING_LEVELS
             .iter()
             .position(|v| *v == self.config.thinking.as_str())
             .unwrap_or(4);
         let weak = cx.entity().downgrade();
 
-        let card = settings_card(theme)
-            .child(
-                div()
-                    .py_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child("审查模型")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("用于代码审查 AI 语义规则扫描与 AI 生成规则草稿的模型。默认跟随当前对话模型，也可单独指定模型。"),
-                            ),
-                    )
-                    .child(
+        let card = SettingsCard::new(theme)
+            .row(
+                SettingsRow::new("审查模型", theme)
+                    .description("用于代码审查 AI 语义规则扫描与 AI 生成规则草稿的模型。默认跟随当前对话模型，也可单独指定模型。")
+                    .trailing(
                         div()
                             .debug_selector(|| "review-ai-model-select".into())
                             .child(self.model_select.clone()),
                     ),
             )
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(
-                div()
-                    .py_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child("推理思考强度")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("控制 AI 审查时的推理深度。修改模型或思考强度会自动使对应文件的 AI 缓存键失效。"),
-                            ),
-                    )
-                    .child(
+            .row(
+                SettingsRow::new("推理思考强度", theme)
+                    .description("控制 AI 审查时的推理深度。修改模型或思考强度会自动使对应文件的 AI 缓存键失效。")
+                    .trailing(
                         SegmentedControl::new([
                             SegmentOption::new("关闭").debug_selector("review-thinking-off"),
                             SegmentOption::new("低").debug_selector("review-thinking-low"),
@@ -230,45 +193,19 @@ impl Render for ReviewSettingsView {
                         .render(),
                     ),
             )
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(
-                SettingRow::new(
-                    "配置文件",
-                    div()
-                        .max_w(px(280.))
-                        .text_size(px(12.))
-                        .text_color(rgb(p.text_muted))
-                        .child(gpui_glint::paths::display_path(
-                            self.store.ai_config_path(),
-                        )),
-                )
-                .description("代码审查模型配置保存在本地，不会向目标业务仓库写入任何文件。")
-                .theme(theme)
-                .render()
-                .py_4()
-                .gap_5(),
+            .row(
+                SettingsRow::new("配置文件", theme)
+                    .description("代码审查模型配置保存在本地，不会向目标业务仓库写入任何文件。")
+                    .value(gpui_glint::paths::display_path(
+                        self.store.ai_config_path(),
+                    )),
             );
 
-        let page = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(
-                div()
-                    .text_size(px(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("代码审查"),
-            )
-            .child(
-                div()
-                    .mt_4()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("AI 审查模型"),
-            )
-            .child(card);
-
-        settings_page_container(page)
+        SettingsPage::new(
+            SettingsPageHeader::new("代码审查", theme)
+                .subtitle("配置代码审查 AI 语义规则扫描与规则生成所用的模型及推理深度。"),
+        )
+        .child(SettingsSection::new("AI 审查模型", theme).child(card))
     }
 }
 
@@ -330,7 +267,7 @@ impl SettingsContributor for ReviewSettingsContributor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use gpui::{px, size};
     use std::cell::RefCell;
 
     struct Harness {

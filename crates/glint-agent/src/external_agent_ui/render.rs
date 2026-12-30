@@ -4,8 +4,10 @@ impl gpui::Render for ExternalAgentView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::ColorExt as _;
         use gpui_glint::components::{
-            BadgeTone, CountBadge, InlineConfirm, InputField, SegmentOption, SegmentedControl,
-            Switch, ToneBadge, settings_card, settings_page_container,
+            BadgeTone, CountBadge, InlineConfirm, SegmentOption, SegmentedControl,
+            SettingsCard, SettingsChoiceCard, SettingsDisclosureRow, SettingsEmptyCard,
+            SettingsFooter, SettingsFormRow, SettingsNotice, SettingsPage, SettingsPageHeader,
+            Switch, ToneBadge,
         };
 
         let theme = self.theme(cx);
@@ -25,149 +27,38 @@ impl gpui::Render for ExternalAgentView {
             rgb(p.surface)
         };
 
-        let label_col = |label: &str, hint: &str| {
-            div()
-                .w(px(136.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.text))
-                        .child(label.to_owned()),
-                )
-                .when(!hint.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(hint.to_owned()),
-                    )
-                })
-        };
-
-        let form_row = |label: &str, hint: &str, control: gpui::AnyElement| {
-            div()
-                .py_3p5()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(label_col(label, hint))
-                .child(div().flex_1().min_w_0().child(control))
-        };
-
-        let input_row = |label: &str, hint: &str, input: &Entity<TextEntry>, mono: bool| {
-            let control = div()
-                .w_full()
-                .min_w_0()
-                .when(mono, |el| el.font_family(mono_family.clone()))
-                .child(
-                    InputField::new("")
-                        .control(input.clone())
-                        .theme(theme)
-                        .render()
-                        .w_full(),
-                )
-                .into_any_element();
-            form_row(label, hint, control)
-        };
-
         // 1. Page header
-        let header = div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("外部 Agent"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child("接入本机已登录的 ACP / CLI 编码代理，用于对话直连或主 Agent 并行委派。"),
-                    ),
+        let header = SettingsPageHeader::new("外部 Agent", theme)
+            .subtitle("接入本机已登录的 ACP / CLI 编码代理，用于对话直连或主 Agent 并行委派。")
+            .action(
+                Button::new("刷新")
+                    .icon(Icon::Refresh)
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| this.reload_external_agents(cx))),
             )
-            .child(
-                div()
-                    .pt_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        Button::new("刷新")
-                            .icon(Icon::Refresh)
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.reload_external_agents(cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("添加代理")
-                            .icon(Icon::Plus)
-                            .kind(if creating {
-                                ButtonKind::Tinted
-                            } else {
-                                ButtonKind::Glass
-                            })
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .id("external-agent-add")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.select_external_agent(None, cx)),
-                            ),
-                    ),
+            .action(
+                Button::new("添加代理")
+                    .icon(Icon::Plus)
+                    .kind(if creating {
+                        ButtonKind::Tinted
+                    } else {
+                        ButtonKind::Glass
+                    })
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .id("external-agent-add")
+                    .on_click(cx.listener(|this, _, _, cx| this.select_external_agent(None, cx))),
             );
 
         // 2. Horizontal agent profile strip (replaces double-sidebar list)
         let profile_strip = if count == 0 {
-            div()
-                .w_full()
-                .px_4()
-                .py_3p5()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("还没有已配置的外部代理"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.text_muted))
-                                .child("从下方快速预设中选择一个编码代理开始接入。"),
-                        ),
-                )
+            SettingsEmptyCard::new("还没有已配置的外部代理", theme)
+                .description("从下方快速预设中选择一个编码代理开始接入。")
+                .into_any_element()
         } else {
             let mut strip = div().w_full().flex().flex_wrap().gap_2p5();
             for (index, (id, config)) in agents.iter().enumerate() {
@@ -186,81 +77,27 @@ impl gpui::Render for ExternalAgentView {
                     p.text_muted
                 };
                 strip = strip.child(
-                    div()
-                        .id(("external-agent-item", index))
-                        .min_w(px(196.))
-                        .max_w(px(268.))
+                    SettingsChoiceCard::new(("external-agent-item", index), id.clone(), theme)
+                        .min_w(196.)
+                        .max_w(268.)
                         .flex_1()
-                        .px_3p5()
-                        .py_2p5()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(if selected {
-                            rgb(p.accent).opacity(0.65)
-                        } else {
-                            rgb(p.border)
-                        })
-                        .when(selected, |s| s.bg(rgb(p.accent_tint)))
-                        .when(!selected, |s| {
-                            s.bg(if dark {
-                                rgb(p.surface_subtle).opacity(0.28)
+                        .status_dot(dot_color)
+                        .badge(
+                            config.protocol.short_badge(),
+                            if selected {
+                                BadgeTone::Accent
                             } else {
-                                rgb(p.panel)
-                            })
-                            .hover(|h| h.bg(rgb(p.surface_subtle)))
-                        })
-                        .cursor_pointer()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .w(px(6.))
-                                        .h(px(6.))
-                                        .rounded_full()
-                                        .flex_shrink_0()
-                                        .bg(rgb(dot_color)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(id.clone()),
-                                )
-                                .child(
-                                    ToneBadge::new(config.protocol.short_badge())
-                                        .tone(if selected {
-                                            BadgeTone::Accent
-                                        } else {
-                                            BadgeTone::Neutral
-                                        })
-                                        .theme(theme)
-                                        .render(),
-                                ),
+                                BadgeTone::Neutral
+                            },
                         )
-                        .child(
-                            div()
-                                .pl(px(14.))
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .truncate()
-                                .child(status_text),
-                        )
+                        .subtitle(status_text)
+                        .selected(selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_external_agent(Some(id_click.clone()), cx)
                         })),
                 );
             }
-            strip
+            strip.into_any_element()
         };
 
         // 3. Preset quick-start cards when creating a new agent
@@ -268,47 +105,18 @@ impl gpui::Render for ExternalAgentView {
         let preset_card =
             |id: &'static str, expected_name: &'static str, title: &'static str, tag: &'static str| {
                 let active = active_name == expected_name;
-                div()
-                    .id(SharedString::from(format!("external-agent-preset-{id}")))
-                    .flex_1()
-                    .min_w(px(160.))
-                    .px_3p5()
-                    .py_2p5()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if active {
-                        rgb(p.accent).opacity(0.65)
-                    } else {
-                        rgb(p.border)
-                    })
-                    .when(active, |el| el.bg(rgb(p.accent_tint)))
-                    .when(!active, |el| {
-                        el.bg(if dark {
-                            rgb(p.surface_subtle).opacity(0.28)
-                        } else {
-                            rgb(p.panel)
-                        })
-                        .hover(|h| h.bg(rgb(p.surface_subtle)))
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(tag),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_external_agent_preset(id, cx)
-                    }))
+                SettingsChoiceCard::new(
+                    SharedString::from(format!("external-agent-preset-{id}")),
+                    title,
+                    theme,
+                )
+                .min_w(160.)
+                .flex_1()
+                .subtitle(tag)
+                .selected(active)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_external_agent_preset(id, cx)
+                }))
             };
         let presets = div()
             .debug_selector(|| "external-agent-presets".into())
@@ -765,7 +573,7 @@ impl gpui::Render for ExternalAgentView {
                         .child(log.clone()),
                 );
             }
-            form_row("本机运行环境", "", content.into_any_element())
+            SettingsFormRow::new("本机运行环境", content, theme)
         });
 
         let mut configured = Vec::new();
@@ -789,115 +597,70 @@ impl gpui::Render for ExternalAgentView {
             format!("已配置：{}", configured.join(" · "))
         };
 
-        let connection_card = settings_card(theme)
-            .child(form_row(
-                "驱动协议",
-                "选择与代理通信的协议",
-                protocol_control.into_any_element(),
-            ))
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(input_row(
-                "代理 ID",
-                "主 Agent 委派标识",
-                &state.name,
-                true,
-            ))
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(input_row(
-                "启动命令",
-                "可执行文件名或绝对路径",
-                &state.command,
-                true,
-            ))
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(input_row(
-                "启动参数",
-                "JSON 字符串数组",
-                &state.args,
-                true,
-            ))
-            .when_some(runtime_row, |card, row| {
-                card.child(div().border_t_1().border_color(rgb(p.border)))
-                    .child(row)
-            })
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(
-                div()
-                    .id("external-agent-advanced-toggle")
-                    .debug_selector(|| "external-agent-advanced-toggle".into())
-                    .py_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::disclosure(12., state.show_advanced))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("高级设置"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child(advanced_summary),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_advanced = !this.show_advanced;
-                        cx.notify();
-                    })),
+        let connection_card = SettingsCard::new(theme)
+            .row(
+                SettingsFormRow::new("驱动协议", protocol_control, theme)
+                    .hint("选择与代理通信的协议"),
             )
-            .when(state.show_advanced, |card| {
-                card.child(
-                    div()
-                        .debug_selector(|| "external-agent-advanced-fields".into())
-                        .pb_2()
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                        .flex()
-                        .flex_col()
-                        .child(input_row(
-                            "认证方式（可选）",
-                            "留空自动协商",
-                            &state.auth_method,
-                            true,
-                        ))
-                        .child(div().border_t_1().border_color(rgb(p.border)))
-                        .child(input_row(
-                            "默认超时（秒）",
-                            "1–3600，审批期间暂停",
-                            &state.timeout,
-                            true,
-                        ))
-                        .child(div().border_t_1().border_color(rgb(p.border)))
-                        .child(input_row(
-                            "环境变量",
-                            "JSON 对象，仅存本机",
-                            &state.env,
-                            true,
-                        ))
-                        .child(div().border_t_1().border_color(rgb(p.border)))
-                        .child(input_row(
-                            "能力描述",
-                            "供主 Agent 编排参考",
-                            &state.description,
-                            false,
-                        )),
+            .row(
+                SettingsFormRow::input("代理 ID", &state.name, true, theme)
+                    .hint("主 Agent 委派标识"),
+            )
+            .row(
+                SettingsFormRow::input("启动命令", &state.command, true, theme)
+                    .hint("可执行文件名或绝对路径"),
+            )
+            .row(
+                SettingsFormRow::input("启动参数", &state.args, true, theme)
+                    .hint("JSON 字符串数组"),
+            )
+            .when_some_row(runtime_row, |row| row)
+            .row(
+                SettingsDisclosureRow::new(
+                    "external-agent-advanced-toggle",
+                    "高级设置",
+                    state.show_advanced,
+                    theme,
                 )
+                .debug_selector("external-agent-advanced-toggle")
+                .summary(advanced_summary)
+                .on_toggle(cx.listener(|this, _, _, cx| {
+                    this.show_advanced = !this.show_advanced;
+                    cx.notify();
+                })),
+            )
+            .when_raw(state.show_advanced, || {
+                div()
+                    .debug_selector(|| "external-agent-advanced-fields".into())
+                    .pb_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        SettingsFormRow::input("认证方式（可选）", &state.auth_method, true, theme)
+                            .hint("留空自动协商"),
+                    )
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(
+                        SettingsFormRow::input("默认超时（秒）", &state.timeout, true, theme)
+                            .hint("1–3600，审批期间暂停"),
+                    )
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(
+                        SettingsFormRow::input("环境变量", &state.env, true, theme)
+                            .hint("JSON 对象，仅存本机"),
+                    )
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(
+                        SettingsFormRow::input("能力描述", &state.description, false, theme)
+                            .hint("供主 Agent 编排参考"),
+                    )
             });
 
         // 6. Available models card (interactive default selection chips)
-        let models_card = settings_card(theme)
-            .child(
+        let models_card = SettingsCard::new(theme)
+            .header(
                 div()
                     .py_3p5()
                     .flex()
@@ -942,7 +705,7 @@ impl gpui::Render for ExternalAgentView {
                             })),
                     ),
             )
-            .child(
+            .raw_child(
                 div()
                     .pb_4()
                     .when(state.models.is_empty(), |el| {
@@ -1007,19 +770,10 @@ impl gpui::Render for ExternalAgentView {
             );
 
         // 7. Notice & handshake info cards
-        let notice_banner = state.notice.as_ref().map(|notice| {
-            div()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface_subtle))
-                .text_size(px(12.))
-                .text_color(rgb(p.text))
-                .child(notice.clone())
-        });
+        let notice_banner = state
+            .notice
+            .as_ref()
+            .map(|notice| SettingsNotice::new(notice.clone(), theme));
 
         let probe_card = state.probe_info.as_ref().map(|info| {
             let caps = if info.capabilities.is_empty() {
@@ -1027,137 +781,98 @@ impl gpui::Render for ExternalAgentView {
             } else {
                 info.capabilities.join(" · ")
             };
-            settings_card(theme)
-                .py_3p5()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("握手信息"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(p.text_muted))
-                        .child(format!(
-                            "协议版本：v{} · 名称：{} {}",
-                            info.protocol_version,
-                            info.agent_name.as_deref().unwrap_or("未知"),
-                            info.agent_version.as_deref().unwrap_or("")
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("声明能力：{caps}")),
-                )
-                .when(!info.auth_methods.is_empty(), |card| {
-                    card.child(
+            SettingsCard::new(theme).row(
+                div()
+                    .py_3p5()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("握手信息"),
+                    )
+                    .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(p.text_muted))
-                            .child(format!("可用认证方式：{}", info.auth_methods.join(" · "))),
+                            .child(format!(
+                                "协议版本：v{} · 名称：{} {}",
+                                info.protocol_version,
+                                info.agent_name.as_deref().unwrap_or("未知"),
+                                info.agent_version.as_deref().unwrap_or("")
+                            )),
                     )
-                })
-        });
-
-        // 8. Quiet footer with config path & demoted destructive delete
-        let footer = div()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id("external-agent-config-location")
-                                    .flex_shrink_0()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(p.text_muted))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .hover(|s| s.text_color(rgb(p.text)))
-                                    .child(Icon::disclosure(11., state.show_path))
-                                    .child("配置文件位置")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_path = !this.show_path;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .truncate()
-                                    .child("测试连接仅发送握手；实际执行遵守当前对话权限与审批规则"),
-                            ),
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.text_muted))
+                            .child(format!("声明能力：{caps}")),
                     )
-                    .when(state.selected.is_some(), |row| {
-                        row.child(
-                            InlineConfirm::new("external-agent-delete", state.confirm_delete)
-                                .idle_label("删除代理")
-                                .confirm_label("确认删除")
-                                .theme(theme)
-                                .on_request(cx.listener(|this, _, _, cx| {
-                                    this.confirm_delete = true;
-                                    cx.notify();
-                                }))
-                                .on_confirm(cx.listener(|this, _, _, cx| {
-                                    this.save_external_agent(true, cx);
-                                }))
-                                .on_cancel(cx.listener(|this, _, _, cx| {
-                                    this.confirm_delete = false;
-                                    cx.notify();
-                                })),
+                    .when(!info.auth_methods.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.text_muted))
+                                .child(format!("可用认证方式：{}", info.auth_methods.join(" · "))),
                         )
                     }),
             )
-            .when(state.show_path, |el| {
-                el.child(
-                    div()
-                        .font_family(mono_family.clone())
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .child(gpui_glint::paths::display_path(
-                            crate::external_agent::config_path(&state.anchor),
-                        )),
-                )
-            });
+        });
 
-        settings_page_container(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_5()
-                .child(header)
-                .child(profile_strip)
-                .when(creating, |page| page.child(presets))
-                .child(identity_bar)
-                .child(connection_card)
-                .when_some(notice_banner, |page, banner| page.child(banner))
-                .when_some(probe_card, |page, card| page.child(card))
-                .child(models_card)
-                .child(footer),
-        )
+        // 8. Quiet footer with config path & demoted destructive delete
+        let mut footer = SettingsFooter::new(theme)
+            .disclosure(
+                "external-agent-config-location",
+                "配置文件位置",
+                state.show_path,
+                cx.listener(|this, _, _, cx| {
+                    this.show_path = !this.show_path;
+                    cx.notify();
+                }),
+            )
+            .note("测试连接仅发送握手；实际执行遵守当前对话权限与审批规则");
+        if state.selected.is_some() {
+            footer = footer.trailing(
+                InlineConfirm::new("external-agent-delete", state.confirm_delete)
+                    .idle_label("删除代理")
+                    .confirm_label("确认删除")
+                    .theme(theme)
+                    .on_request(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete = true;
+                        cx.notify();
+                    }))
+                    .on_confirm(cx.listener(|this, _, _, cx| {
+                        this.save_external_agent(true, cx);
+                    }))
+                    .on_cancel(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        if state.show_path {
+            footer = footer.expanded_content(
+                div()
+                    .font_family(mono_family.clone())
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(gpui_glint::paths::display_path(
+                        crate::external_agent::config_path(&state.anchor),
+                    )),
+            );
+        }
+
+        SettingsPage::new(header)
+            .child(profile_strip)
+            .when(creating, |page| page.child(presets))
+            .child(identity_bar)
+            .child(connection_card)
+            .when_some(notice_banner, |page, banner| page.child(banner))
+            .when_some(probe_card, |page, card| page.child(card))
+            .child(models_card)
+            .child(footer)
+            .render()
     }
 }

@@ -347,61 +347,40 @@ impl gpui::Render for MemoryView {
                 "自动整理已关闭".into()
             }
         );
-        let header = div()
-            .p_6()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("记忆"),
-                    )
-                    .child(
-                        Button::new("刷新记忆")
-                            .kind(ButtonKind::Gray)
-                            .theme(self.theme(cx))
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notice = None;
-                                this.reload_memories(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(if state.show_settings {
-                            "收起设置"
-                        } else {
-                            "记忆设置"
-                        })
-                        .kind(ButtonKind::Gray)
-                        .theme(self.theme(cx))
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_settings = !this.show_settings;
-                            cx.notify();
-                        })),
-                    ),
+        let theme = self.theme(cx);
+        let header = gpui_glint::components::SettingsPageHeader::new("记忆", theme)
+            .compact()
+            .subtitle(status)
+            .action(
+                Button::new("刷新记忆")
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notice = None;
+                        this.reload_memories(cx);
+                    })),
             )
-            .child(div().text_color(rgb(p.text_muted)).child(status))
-            .when_some(state.notice.clone(), |header, notice| {
-                header.child(
-                    div()
-                        .p_3()
-                        .rounded(px(8.))
-                        .bg(rgb(p.surface_subtle))
-                        .child(notice),
-                )
-            });
+            .action(
+                Button::new(if state.show_settings {
+                    "收起设置"
+                } else {
+                    "记忆设置"
+                })
+                .kind(ButtonKind::Glass)
+                .size(ButtonSize::Small)
+                .theme(theme)
+                .render()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_settings = !this.show_settings;
+                    cx.notify();
+                })),
+            )
+            .when_some_notice(state.notice.clone(), |notice| {
+                gpui_glint::components::SettingsNotice::new(notice, theme).into_any_element()
+            })
+            .render();
         let weak = cx.entity().downgrade();
         let mut list = div()
             .id("memory-list")

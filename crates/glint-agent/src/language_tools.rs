@@ -1,7 +1,8 @@
 use super::*;
 pub use glint_ide::language_tools::{DEFAULTS, PluginLanguageTool, Tools};
 use gpui_glint::components::{
-    BadgeTone, CodeCard, CountBadge, RoundedCard, ToneBadge, settings_card,
+    BadgeTone, CodeCard, RoundedCard, SettingsCard, SettingsFooter, SettingsNotice, SettingsPage,
+    SettingsPageHeader, SettingsSection, ToneBadge,
 };
 use std::{cell::RefCell, collections::HashMap, path::Path};
 
@@ -236,81 +237,50 @@ impl AgentWorkspace {
         let is_dirty = self.language_tools.is_dirty(cx);
 
         // 1. Unified header row
-        let header = div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("语言服务与格式化"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child("按文件扩展名配置本地项目的 LSP 跳转定义与外部格式化程序。"),
-                    ),
+        let header = SettingsPageHeader::new("语言服务与格式化", theme)
+            .subtitle("按文件扩展名配置本地项目的 LSP 跳转定义与外部格式化程序。")
+            .action(
+                Button::new("恢复默认")
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .id("reset-language-tools")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.language_tools
+                            .editor
+                            .update(cx, |editor, cx| editor.set_content(DEFAULTS, cx));
+                        this.language_tools.notice =
+                            Some("已恢复默认模板，点击「保存并应用」生效。".into());
+                        cx.notify();
+                    })),
             )
-            .child(
-                div()
-                    .pt_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        Button::new("恢复默认")
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .id("reset-language-tools")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.language_tools
-                                    .editor
-                                    .update(cx, |editor, cx| editor.set_content(DEFAULTS, cx));
-                                this.language_tools.notice =
-                                    Some("已恢复默认模板，点击「保存并应用」生效。".into());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("保存并应用")
-                            .kind(ButtonKind::Primary)
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .id("save-language-tools")
-                            .debug_selector(|| "save-language-tools".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.language_tools.notice =
-                                    Some(match this.language_tools.save(&this.path, cx) {
-                                        Ok(tools) => {
-                                            this.for_each_project_files(
-                                                |files, cx| {
-                                                    files.update(cx, |files, cx| {
-                                                        files.set_language_tools(tools.clone(), cx)
-                                                    });
-                                                },
-                                                cx,
-                                            );
-                                            "已保存并应用到本地项目".into()
-                                        }
-                                        Err(error) => format!("保存失败：{error}"),
-                                    });
-                                cx.notify();
-                            })),
-                    ),
+            .action(
+                Button::new("保存并应用")
+                    .kind(ButtonKind::Primary)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .id("save-language-tools")
+                    .debug_selector(|| "save-language-tools".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.language_tools.notice =
+                            Some(match this.language_tools.save(&this.path, cx) {
+                                Ok(tools) => {
+                                    this.for_each_project_files(
+                                        |files, cx| {
+                                            files.update(cx, |files, cx| {
+                                                files.set_language_tools(tools.clone(), cx)
+                                            });
+                                        },
+                                        cx,
+                                    );
+                                    "已保存并应用到本地项目".into()
+                                }
+                                Err(error) => format!("保存失败：{error}"),
+                            });
+                        cx.notify();
+                    })),
             );
 
         // 2. Live parsed rules overview card
@@ -389,150 +359,123 @@ impl AgentWorkspace {
             .as_ref()
             .map(|tools| tools.summaries().len())
             .unwrap_or(0);
-        let rules_section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
+        let mut rules_section = SettingsSection::new("已生效语言规则", theme).trailing(
+            Button::new("重新检测环境")
+                .icon(Icon::Refresh)
+                .kind(ButtonKind::Plain)
+                .size(ButtonSize::Mini)
+                .theme(theme)
+                .render()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.language_tools.clear_command_cache();
+                    cx.notify();
+                })),
+        );
+        if live_parsed.is_ok() {
+            rules_section = rules_section.count(rules_count);
+        }
+        let rules_section = rules_section.child(match &live_parsed {
+            Ok(tools) => {
+                let summaries = tools.summaries();
+                if summaries.is_empty() {
+                    SettingsCard::new(theme).row(
                         div()
+                            .py_4()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text_muted))
+                            .child("当前没有配置任何语言规则，可点击下方模板快速添加。"),
+                    )
+                } else {
+                    let mut card = SettingsCard::new(theme).header(
+                        div()
+                            .py_2p5()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("已生效语言规则"),
-                            )
-                            .when(live_parsed.is_ok(), |row| {
-                                row.child(
-                                    CountBadge::new(rules_count.to_string())
-                                        .theme(theme)
-                                        .render(),
-                                )
-                            }),
-                    )
-                    .child(
-                        Button::new("重新检测环境")
-                            .icon(Icon::Refresh)
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Mini)
-                            .theme(theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.language_tools.clear_command_cache();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(match &live_parsed {
-                Ok(tools) => {
-                    let summaries = tools.summaries();
-                    if summaries.is_empty() {
-                        settings_card(theme).py_4().child(
+                            .gap_4()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text_muted))
+                            .child(div().w(px(148.)).flex_shrink_0().child("扩展名 / 语言"))
+                            .child(div().flex_1().min_w_0().child("LSP 服务 (server)"))
+                            .child(div().flex_1().min_w_0().child("格式化 (formatter)")),
+                    );
+                    for entry in summaries {
+                        let from_plugin = plugin_exts.contains(&entry.extension)
+                            && !user_keys.contains(&entry.extension);
+                        card = card.row(
                             div()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.text_muted))
-                                .child("当前没有配置任何语言规则，可点击下方模板快速添加。"),
-                        )
-                    } else {
-                        let mut card = settings_card(theme).child(
-                            div()
-                                .py_2p5()
+                                .py_3()
                                 .flex()
                                 .items_center()
                                 .gap_4()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text_muted))
-                                .child(div().w(px(148.)).flex_shrink_0().child("扩展名 / 语言"))
-                                .child(div().flex_1().min_w_0().child("LSP 服务 (server)"))
-                                .child(div().flex_1().min_w_0().child("格式化 (formatter)")),
-                        );
-                        for entry in summaries {
-                            let from_plugin = plugin_exts.contains(&entry.extension)
-                                && !user_keys.contains(&entry.extension);
-                            card = card
-                                .child(div().border_t_1().border_color(rgb(p.border)))
                                 .child(
                                     div()
-                                        .py_3()
+                                        .w(px(148.))
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
-                                        .gap_4()
+                                        .gap_1p5()
+                                        .min_w_0()
                                         .child(
                                             div()
-                                                .w(px(148.))
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .min_w_0()
-                                                .child(
+                                                .px_1p5()
+                                                .py(px(2.))
+                                                .rounded(px(5.))
+                                                .bg(rgb(p.surface_subtle))
+                                                .font_family(mono_family.clone())
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(format!(".{}", entry.extension)),
+                                        )
+                                        .when_some(
+                                            entry.language_id.as_ref(),
+                                            |row, lang| {
+                                                row.child(
                                                     div()
-                                                        .px_1p5()
-                                                        .py(px(2.))
-                                                        .rounded(px(5.))
-                                                        .bg(rgb(p.surface_subtle))
-                                                        .font_family(mono_family.clone())
-                                                        .text_size(px(11.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(format!(".{}", entry.extension)),
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(p.text_muted))
+                                                        .truncate()
+                                                        .child(lang.clone()),
                                                 )
-                                                .when_some(
-                                                    entry.language_id.as_ref(),
-                                                    |row, lang| {
-                                                        row.child(
-                                                            div()
-                                                                .text_size(px(11.))
-                                                                .text_color(rgb(p.text_muted))
-                                                                .truncate()
-                                                                .child(lang.clone()),
-                                                        )
-                                                    },
-                                                )
-                                                .when(from_plugin, |row| {
-                                                    row.child(
-                                                        ToneBadge::new("插件")
-                                                            .tone(BadgeTone::Accent)
-                                                            .theme(theme)
-                                                            .render(),
-                                                    )
-                                                }),
+                                            },
                                         )
-                                        .child(
-                                            div().flex_1().min_w_0().child(render_cmd_cell(
-                                                entry.server.as_deref(),
-                                                "未配置",
-                                            )),
-                                        )
-                                        .child(
-                                            div().flex_1().min_w_0().child(render_cmd_cell(
-                                                entry.formatter.as_deref(),
-                                                "未配置",
-                                            )),
-                                        ),
-                                );
-                        }
-                        card
+                                        .when(from_plugin, |row| {
+                                            row.child(
+                                                ToneBadge::new("插件")
+                                                    .tone(BadgeTone::Accent)
+                                                    .theme(theme)
+                                                    .render(),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(render_cmd_cell(
+                                        entry.server.as_deref(),
+                                        "未配置",
+                                    )),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(render_cmd_cell(
+                                        entry.formatter.as_deref(),
+                                        "未配置",
+                                    )),
+                                ),
+                        );
                     }
+                    card
                 }
-                Err(error) => settings_card(theme).py_3p5().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .text_color(rgb(t.danger))
-                        .child(format!("配置解析失败：{error}")),
-                ),
-            });
+            }
+            Err(error) => SettingsCard::new(theme).row(
+                div()
+                    .py_3p5()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(12.))
+                    .text_color(rgb(t.danger))
+                    .child(format!("配置解析失败：{error}")),
+            ),
+        });
 
         // 3. Quick-add language presets bar
         let preset_btn = |id: &'static str, label: &'static str, selector: &'static str| {
@@ -683,104 +626,65 @@ impl AgentWorkspace {
             );
 
         // 5. Notice banner
-        let notice_banner = self.language_tools.notice.as_ref().map(|notice| {
-            div()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface_subtle))
-                .text_size(px(12.))
-                .text_color(rgb(p.text))
-                .child(notice.clone())
-        });
+        let notice_banner = self
+            .language_tools
+            .notice
+            .as_ref()
+            .map(|notice| SettingsNotice::new(notice.clone(), theme));
 
         // 6. Quiet reference footer + collapsible example
-        let guide_footer = div()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+        let mut guide_footer = SettingsFooter::new(theme)
+            .disclosure(
+                "language-tools-guide-toggle",
+                "配置说明与示例",
+                self.language_tools.show_guide,
+                cx.listener(|this, _, _, cx| {
+                    this.language_tools.show_guide = !this.language_tools.show_guide;
+                    cx.notify();
+                }),
+            )
+            .disclosure_debug_selector("language-tools-guide-toggle")
+            .note("数组首项为程序，省略沿用默认值，[] 禁用；请仅配置可信程序");
+        if self.language_tools.show_guide {
+            guide_footer = guide_footer.expanded_content(
                 div()
+                    .p_3()
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface_subtle).opacity(0.65))
+                    .border_1()
+                    .border_color(rgb(p.border))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
+                    .flex_col()
+                    .gap_1p5()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.text_muted))
+                    .child("• 键名为小写扩展名（不含点），server 用于跳转定义 / 引用，formatter 通过 stdin 读取并向 stdout 输出。")
+                    .child("• 参数中可使用 {file} 占位符传递当前相对路径；打开文件时会自动启动对应语言服务。")
                     .child(
                         div()
-                            .id("language-tools-guide-toggle")
-                            .debug_selector(|| "language-tools-guide-toggle".into())
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(px(11.5))
-                            .text_color(rgb(p.text_muted))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(p.text)))
-                            .child(Icon::disclosure(11., self.language_tools.show_guide))
-                            .child("配置说明与示例")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.language_tools.show_guide = !this.language_tools.show_guide;
-                                cx.notify();
-                            })),
+                            .pt_1()
+                            .font_family(mono_family.clone())
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text))
+                            .child(r#"{"js":{"languageId":"javascript","server":["typescript-language-server","--stdio"],"formatter":["prettier","--stdin-filepath","{file}"]}}"#),
                     )
                     .child(
                         div()
+                            .pt_1()
+                            .font_family(mono_family.clone())
                             .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child("数组首项为程序，省略沿用默认值，[] 禁用；请仅配置可信程序"),
+                            .child(format!("文件位置：{display_config_path}")),
                     ),
-            )
-            .when(self.language_tools.show_guide, |el| {
-                el.child(
-                    div()
-                        .p_3()
-                        .rounded(px(8.))
-                        .bg(rgb(p.surface_subtle).opacity(0.65))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .text_size(px(11.5))
-                        .text_color(rgb(p.text_muted))
-                        .child("• 键名为小写扩展名（不含点），server 用于跳转定义 / 引用，formatter 通过 stdin 读取并向 stdout 输出。")
-                        .child("• 参数中可使用 {file} 占位符传递当前相对路径；打开文件时会自动启动对应语言服务。")
-                        .child(
-                            div()
-                                .pt_1()
-                                .font_family(mono_family.clone())
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text))
-                                .child(r#"{"js":{"languageId":"javascript","server":["typescript-language-server","--stdio"],"formatter":["prettier","--stdin-filepath","{file}"]}}"#),
-                        )
-                        .child(
-                            div()
-                                .pt_1()
-                                .font_family(mono_family.clone())
-                                .text_size(px(11.))
-                                .child(format!("文件位置：{display_config_path}")),
-                        ),
-                )
-            });
+            );
+        }
 
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .child(header)
+        SettingsPage::new(header)
             .child(rules_section)
             .child(presets_bar)
             .child(editor_card)
             .when_some(notice_banner, |page, banner| page.child(banner))
             .child(guide_footer)
+            .render()
     }
 }
 

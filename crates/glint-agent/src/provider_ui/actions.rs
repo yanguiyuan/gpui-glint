@@ -828,7 +828,12 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn tools_page(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme(cx).palette();
+        use gpui_glint::components::{
+            SettingsCard, SettingsPage, SettingsPageHeader, SettingsRow, SettingsSection,
+        };
+
+        let theme = self.theme(cx);
+        let mono_family = gpui_glint::code_font::family();
         let query = self
             .provider_settings
             .search
@@ -847,72 +852,40 @@ impl AgentWorkspace {
             .filter(|n| !self.history.disabled_tools.contains(*n))
             .count();
 
-        let mut content = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("工具启用"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child(format!(
-                                        "默认全部启用，已启用 {enabled_count} / {total} 个工具（关闭后模型将不可见且无法调用）"
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("全部启用")
-                                    .kind(ButtonKind::Glass)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme(cx))
-                                    .render()
-                                    .debug_selector(|| "settings-tools-enable-all".into())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.history.disabled_tools.clear();
-                                        this.save(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("全部停用")
-                                    .kind(ButtonKind::Gray)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme(cx))
-                                    .render()
-                                    .debug_selector(|| "settings-tools-disable-all".into())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        for name in &all_names {
-                                            this.history.disabled_tools.insert(name.clone());
-                                        }
-                                        this.save(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+        let header = SettingsPageHeader::new("工具启用", theme)
+            .subtitle(format!(
+                "默认全部启用，已启用 {enabled_count} / {total} 个工具（关闭后模型将不可见且无法调用）。"
+            ))
+            .action(
+                Button::new("全部停用")
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .debug_selector(|| "settings-tools-disable-all".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        for name in &all_names {
+                            this.history.disabled_tools.insert(name.clone());
+                        }
+                        this.save(cx);
+                        cx.notify();
+                    })),
+            )
+            .action(
+                Button::new("全部启用")
+                    .kind(ButtonKind::Glass)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .debug_selector(|| "settings-tools-enable-all".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history.disabled_tools.clear();
+                        this.save(cx);
+                        cx.notify();
+                    })),
             );
+
+        let mut page = SettingsPage::new(header);
 
         for (group_title, items) in groups {
             let filtered: Vec<(String, String)> = items
@@ -926,70 +899,21 @@ impl AgentWorkspace {
             if filtered.is_empty() {
                 continue;
             }
-            let mut card = div()
-                .w_full()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.panel))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{group_title} ({})", filtered.len())),
-                );
-
-            for (idx, (name, desc)) in filtered.into_iter().enumerate() {
+            let count = filtered.len();
+            let mut card = SettingsCard::new(theme);
+            for (name, desc) in filtered {
                 let enabled = !self.history.disabled_tools.contains(&name);
                 let toggle_name = name.clone();
                 let weak = cx.entity().downgrade();
-                let mut row = div()
+                let row = SettingsRow::new(name.clone(), theme)
                     .id(SharedString::from(format!("settings-tool:{name}")))
-                    .px_3()
-                    .py_2p5()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3();
-                if idx > 0 {
-                    row = row.border_t_1().border_color(rgb(p.border));
-                }
-                row = row
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .font_family("Menlo")
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .truncate()
-                                    .child(desc),
-                            ),
-                    )
-                    .child(
+                    .mono_title(mono_family.clone())
+                    .description(desc)
+                    .truncate_description()
+                    .trailing(
                         Switch::new("")
                             .checked(enabled)
-                            .theme(self.theme(cx))
+                            .theme(theme)
                             .on_change(move |next, _, cx| {
                                 let _ = weak.update(cx, |this, cx| {
                                     if next {
@@ -1003,12 +927,12 @@ impl AgentWorkspace {
                             })
                             .render(),
                     );
-                card = card.child(row);
+                card = card.row(row);
             }
-            content = content.child(card);
+            page = page.child(SettingsSection::new(group_title, theme).count(count).child(card));
         }
 
-        self.settings_container(content)
+        page.render()
     }
 
 }

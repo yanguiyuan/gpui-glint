@@ -1,36 +1,6 @@
 use super::*;
 
 impl AgentWorkspace {
-    pub(crate) fn settings_container(&self, page: gpui::Div) -> gpui::Div {
-        settings_page_container(page)
-    }
-
-    pub(crate) fn overview_card(&self, cx: &App) -> gpui::Div {
-        div()
-            .w_full()
-            .px_5()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(rgb(self.theme(cx).palette().border))
-    }
-
-    pub(crate) fn overview_row(&self, title: &str, description: String, value: String, cx: &App) -> gpui::Div {
-        let muted = rgb(self.theme(cx).palette().text_muted);
-        gpui_glint::components::SettingRow::new(
-            title.to_owned(),
-            div()
-                .max_w(px(280.))
-                .text_size(px(12.))
-                .text_color(muted)
-                .child(value),
-        )
-        .description(description)
-        .theme(self.theme(cx))
-        .render()
-        .py_4()
-        .gap_5()
-    }
-
     pub(crate) fn theme_preset_gallery(
         &self,
         title: &'static str,
@@ -348,17 +318,14 @@ impl AgentWorkspace {
                 }))
             });
 
-        self.overview_card(cx)
-            .child(
-                self.overview_row(
-                    "生成提示语",
-                    "提交框中的魔法棒会按这段提示语生成提交信息。留空保存会使用内置提示语。".into(),
-                    status.into(),
-                    cx,
-                )
-                .debug_selector(|| "commit-prompt-status".into()),
+        gpui_glint::components::SettingsCard::new(theme)
+            .row(
+                gpui_glint::components::SettingsRow::new("生成提示语", theme)
+                    .description("提交框中的魔法棒会按这段提示语生成提交信息。留空保存会使用内置提示语。")
+                    .value(status)
+                    .debug_selector("commit-prompt-status"),
             )
-            .child(
+            .raw_child(
                 div()
                     .id("commit-prompt-editor")
                     .rounded(px(8.))
@@ -368,7 +335,7 @@ impl AgentWorkspace {
                     .py_2()
                     .child(self.provider_settings.commit_prompt.clone()),
             )
-            .child(
+            .raw_child(
                 div()
                     .pt_3()
                     .pb_4()
@@ -379,6 +346,7 @@ impl AgentWorkspace {
                     .child(reset)
                     .child(save),
             )
+            .render()
     }
 
     pub(crate) fn sync_saved_commit_prompt(&mut self, cx: &mut Context<Self>) {

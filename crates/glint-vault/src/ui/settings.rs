@@ -1,12 +1,11 @@
 //! [`SettingsContributor`] adapter exposing Vault preferences to a host Settings shell.
 
 use super::VaultPage;
-use gpui::{
-    AnyElement, App, Entity, FontWeight, Subscription, Window, div, prelude::*, px, rgb,
-};
+use gpui::{AnyElement, App, Entity, IntoElement, Subscription, Window, prelude::*};
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Icon, SettingsContributor, SettingsSectionItem, Switch,
-    settings_card, settings_page_container,
+    BadgeTone, Button, ButtonKind, ButtonSize, Icon, SettingsCard, SettingsContributor,
+    SettingsPage, SettingsPageHeader, SettingsRow, SettingsSection, SettingsSectionItem, Switch,
+    ToneBadge,
 };
 use std::rc::Rc;
 
@@ -46,7 +45,6 @@ impl SettingsContributor for VaultSettingsContributor {
             return None;
         }
         let theme = gpui_glint::theme::active_theme(cx);
-        let p = theme.palette();
         let vault_state = self.vault.read(cx);
         let unlocked = vault_state.is_unlocked();
         let initialized = vault_state.is_initialized();
@@ -58,44 +56,27 @@ impl SettingsContributor for VaultSettingsContributor {
         } else {
             "未创建"
         };
+        let status_tone = if unlocked {
+            BadgeTone::Success
+        } else {
+            BadgeTone::Neutral
+        };
+        let status_desc = if unlocked {
+            "凭据已解锁，已配置环境变量标识的条目会注入新启动的本地终端与命令。"
+        } else if initialized {
+            "密码箱已锁定，解锁后可查看账号与注入环境变量。"
+        } else {
+            "尚未初始化密码箱。"
+        };
         let vault_entity = self.vault.clone();
         let vault_toggle = self.vault.clone();
 
-        let card = settings_card(theme)
-            .child(
-                div()
-                    .py_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child("当前状态")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child(if unlocked {
-                                        "凭据已解锁，已配置环境变量标识的条目会注入新启动的本地终端与命令。"
-                                    } else if initialized {
-                                        "密码箱已锁定，解锁后可查看账号与注入环境变量。"
-                                    } else {
-                                        "尚未初始化密码箱。"
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child(status_label),
-                    )
-                    .child(
+        let card = SettingsCard::new(theme)
+            .row(
+                SettingsRow::new("当前状态", theme)
+                    .description(status_desc)
+                    .trailing(ToneBadge::new(status_label).tone(status_tone).theme(theme).render())
+                    .trailing(
                         Button::new(if unlocked {
                             "立即锁定"
                         } else if no_master {
@@ -121,29 +102,10 @@ impl SettingsContributor for VaultSettingsContributor {
                         }),
                     ),
             )
-            .child(div().border_t_1().border_color(rgb(p.border)))
-            .child(
-                div()
-                    .py_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child("无需主密码")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("开启后启动应用时自动解锁密码箱，并自动注入已配置的环境变量；关闭后需输入主密码解锁。"),
-                            ),
-                    )
-                    .child(
+            .row(
+                SettingsRow::new("无需主密码", theme)
+                    .description("开启后启动应用时自动解锁密码箱，并自动注入已配置的环境变量；关闭后需输入主密码解锁。")
+                    .trailing(
                         Switch::new("启用")
                             .checked(no_master)
                             .theme(theme)
@@ -162,26 +124,13 @@ impl SettingsContributor for VaultSettingsContributor {
                     ),
             );
 
-        let page = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(
-                div()
-                    .text_size(px(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("密码箱"),
-            )
-            .child(
-                div()
-                    .mt_4()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("密码箱"),
-            )
-            .child(card);
+        let page = SettingsPage::new(
+            SettingsPageHeader::new("密码箱", theme)
+                .subtitle("管理本地凭据解锁状态与终端环境变量自动注入。"),
+        )
+        .child(SettingsSection::new("安全与解锁", theme).child(card));
 
-        Some(settings_page_container(page).into_any_element())
+        Some(page.into_any_element())
     }
 
     fn observe(&self, on_change: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Vec<Subscription> {

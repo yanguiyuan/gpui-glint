@@ -20,235 +20,168 @@ impl AgentWorkspace {
         if self.provider_settings.section != Section::Provider {
             return self.settings_overview(cx);
         }
-        let p = self.theme(cx).palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let settings = &self.provider_settings;
         if settings.selected.is_none() {
-            return self.settings_container(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("供应商"),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(p.text_muted))
-                            .child("从左侧选择供应商，或添加一个新的连接。"),
-                    ),
-            );
+            return gpui_glint::components::SettingsPage::new(
+                gpui_glint::components::SettingsPageHeader::new("供应商", theme),
+            )
+            .child(
+                gpui_glint::components::SettingsEmptyCard::new("未选择供应商", theme)
+                    .description("从左侧选择供应商，或添加一个新的连接。"),
+            )
+            .render();
         }
         let chatgpt = settings.kind == provider::Kind::ChatGpt;
         let title = settings.name.read(cx).value().to_owned();
-        let mut page = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        Button::new("保存")
-                            .kind(ButtonKind::Glass)
-                            .theme(self.theme(cx))
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.save_provider(false, cx))),
-                    )
-                    .child(
-                        Button::new(if self.catalog.active == settings.selected {
-                            "当前使用"
-                        } else {
-                            "用于对话"
-                        })
-                        .theme(self.theme(cx))
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| this.save_provider(true, cx))),
-                    )
-                    .when_some(
-                        settings
-                            .selected
-                            .filter(|id| !self.provider_file_state.is_injected(*id)),
-                        |row, id| {
-                            row.child(
-                                IconButton::new(Icon::Trash, "移除供应商")
-                                    .plain()
-                                    .theme(self.theme(cx))
-                                    .render()
-                                    .debug_selector(|| "remove-selected-provider".into())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.request_remove_provider(id, cx)
-                                    })),
-                            )
-                        },
-                    ),
+        let protocol_desc = if chatgpt {
+            "ChatGPT 订阅 · 浏览器授权"
+        } else if settings.protocol == provider::Protocol::Anthropic {
+            "Anthropic Messages 协议"
+        } else {
+            "OpenAI Chat Completions 协议"
+        };
+        let mut header = gpui_glint::components::SettingsPageHeader::new(title, theme)
+            .subtitle(protocol_desc)
+            .action(
+                Button::new("保存")
+                    .kind(ButtonKind::Glass)
+                    .theme(theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| this.save_provider(false, cx))),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text_muted))
-                    .child(if chatgpt {
-                        "ChatGPT 订阅 · 浏览器授权"
-                    } else {
-                        if settings.protocol == provider::Protocol::Anthropic {
-                            "Anthropic Messages 协议"
-                        } else {
-                            "OpenAI Chat Completions 协议"
-                        }
-                    }),
-            )
-            .child(
-                SegmentedControl::new([
-                    SegmentOption::new("连接").debug_selector("provider-tab-connection"),
-                    SegmentOption::new(format!("模型 · {}", settings.models.len()))
-                        .debug_selector("provider-tab-models"),
-                ])
-                .id("provider-tabs")
-                .selected(usize::from(settings.tab == ProviderTab::Models))
-                .theme(self.theme(cx))
-                .on_change({
-                    let weak = cx.entity().downgrade();
-                    move |index, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.provider_settings.tab = if index == 1 {
-                                ProviderTab::Models
-                            } else {
-                                ProviderTab::Connection
-                            };
-                            this.provider_settings.message = None;
-                            cx.notify();
-                        });
-                    }
+            .action(
+                Button::new(if self.catalog.active == settings.selected {
+                    "当前使用"
+                } else {
+                    "用于对话"
                 })
+                .theme(theme)
                 .render()
-                .self_start(),
+                .on_click(cx.listener(|this, _, _, cx| this.save_provider(true, cx))),
             );
+        if let Some(id) = settings
+            .selected
+            .filter(|id| !self.provider_file_state.is_injected(*id))
+        {
+            header = header.action(
+                IconButton::new(Icon::Trash, "移除供应商")
+                    .plain()
+                    .theme(theme)
+                    .render()
+                    .debug_selector(|| "remove-selected-provider".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request_remove_provider(id, cx)
+                    })),
+            );
+        }
+        let mut page = gpui_glint::components::SettingsPage::new(header).child(
+            SegmentedControl::new([
+                SegmentOption::new("连接").debug_selector("provider-tab-connection"),
+                SegmentOption::new(format!("模型 · {}", settings.models.len()))
+                    .debug_selector("provider-tab-models"),
+            ])
+            .id("provider-tabs")
+            .selected(usize::from(settings.tab == ProviderTab::Models))
+            .theme(theme)
+            .on_change({
+                let weak = cx.entity().downgrade();
+                move |index, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.provider_settings.tab = if index == 1 {
+                            ProviderTab::Models
+                        } else {
+                            ProviderTab::Connection
+                        };
+                        this.provider_settings.message = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .render()
+            .self_start(),
+        );
         let field = |label: &str, entry: &Entity<TextEntry>| {
             InputField::new("")
                 .label(label.to_owned())
                 .control(entry.clone())
-                .theme(self.theme(cx))
+                .theme(theme)
                 .render()
                 .w_full()
         };
-        // Connection form rows: label on the left, value/control right-aligned.
-        let label_col = |label: &str| {
-            div()
-                .w(px(128.))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(p.text_muted))
-                .child(label.to_owned())
-        };
-        let hint_col = |hint: &str| {
-            div()
-                .pl(px(144.))
-                .text_size(px(11.))
-                .text_color(rgb(p.text_muted))
-                .child(hint.to_owned())
-        };
-        let setting_row = |label: &str, control: gpui::Div| {
-            div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(label_col(label))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(control),
-                )
-        };
-        let field_row = |label: &str, entry: &Entity<TextEntry>| {
-            let input = InputField::new("")
-                .control(entry.clone())
-                .theme(self.theme(cx))
-                .render()
-                .w_full();
-            setting_row(label, div().w_full().child(input))
-        };
         if settings.tab == ProviderTab::Connection {
-            let mut card = div()
-                .p_5()
-                .flex()
-                .flex_col()
-                .gap_5()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .child(field_row("名称", &settings.name));
+            let mut card = gpui_glint::components::SettingsCard::new(theme).row(
+                gpui_glint::components::SettingsFormRow::input("名称", &settings.name, false, theme),
+            );
             if chatgpt {
                 card = card
-                    .child(setting_row(
-                        "订阅授权",
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .justify_end()
-                            .gap_3()
-                            .child(
-                                Button::new(if settings.auth_task.is_some() {
-                                    "取消登录 / 检查"
-                                } else {
-                                    "Continue with ChatGPT"
-                                })
-                                .kind(ButtonKind::Glass)
-                                .theme(self.theme(cx))
-                                .render()
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.chatgpt_auth(ChatGptAuth::Login, cx)),
+                    .row(
+                        gpui_glint::components::SettingsFormRow::new(
+                            "订阅授权",
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_end()
+                                .gap_3()
+                                .child(
+                                    Button::new(if settings.auth_task.is_some() {
+                                        "取消登录 / 检查"
+                                    } else {
+                                        "Continue with ChatGPT"
+                                    })
+                                    .kind(ButtonKind::Glass)
+                                    .theme(theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.chatgpt_auth(ChatGptAuth::Login, cx)
+                                    })),
+                                )
+                                .child(
+                                    Button::new("检查登录状态")
+                                        .kind(ButtonKind::Plain)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.chatgpt_auth(ChatGptAuth::Check, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("退出 ChatGPT")
+                                        .kind(ButtonKind::Plain)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.chatgpt_auth(ChatGptAuth::SignOut, cx)
+                                        })),
                                 ),
-                            )
-                            .child(
-                                Button::new("检查登录状态")
-                                    .kind(ButtonKind::Plain)
-                                    .theme(self.theme(cx))
-                                    .render()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.chatgpt_auth(ChatGptAuth::Check, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("退出 ChatGPT")
-                                    .kind(ButtonKind::Plain)
-                                    .theme(self.theme(cx))
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| this.chatgpt_auth(ChatGptAuth::SignOut, cx))),
-                            ),
-                    ))
-                    .child(hint_col(
-                        "通过官方 ChatGPT 页面授权订阅；凭据保存在本机，无需 API Key。每个供应商对应一个账号授权。",
-                    ));
+                            theme,
+                        )
+                        .align_end(),
+                    )
+                    .raw_child(
+                        div()
+                            .pl(px(152.))
+                            .pb_3p5()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child("通过官方 ChatGPT 页面授权订阅；凭据保存在本机，无需 API Key。每个供应商对应一个账号授权。"),
+                    );
                 if let Some(account) = &settings.chatgpt_account {
-                    card = card.child(setting_row(
-                        "当前账号",
-                        div().text_size(px(12.)).child(account.clone()),
-                    ));
+                    card = card.row(
+                        gpui_glint::components::SettingsFormRow::new(
+                            "当前账号",
+                            div().text_size(px(12.)).child(account.clone()),
+                            theme,
+                        )
+                        .align_end(),
+                    );
                 }
             } else {
                 card = card
-                    .child(setting_row(
-                        "协议",
-                        div().flex().items_center().gap_2().child(
+                    .row(
+                        gpui_glint::components::SettingsFormRow::new(
+                            "协议",
                             SegmentedControl::new([
                                 SegmentOption::new("Anthropic")
                                     .debug_selector("provider-protocol-anthropic"),
@@ -257,7 +190,7 @@ impl AgentWorkspace {
                             ])
                             .id("provider-protocol")
                             .selected(usize::from(settings.protocol == provider::Protocol::OpenAi))
-                            .theme(self.theme(cx))
+                            .theme(theme)
                             .on_change({
                                 let weak = cx.entity().downgrade();
                                 move |index, _, cx| {
@@ -291,19 +224,26 @@ impl AgentWorkspace {
                                 }
                             })
                             .render(),
-                        ),
+                            theme,
+                        )
+                        .align_end(),
+                    )
+                    .row(gpui_glint::components::SettingsFormRow::input(
+                        "Base URL",
+                        &settings.url,
+                        true,
+                        theme,
                     ))
-                    .child(field_row("Base URL", &settings.url))
-                    .child(setting_row(
-                        "认证方式",
-                        div().flex().items_center().gap_2().child(
+                    .row(
+                        gpui_glint::components::SettingsFormRow::new(
+                            "认证方式",
                             SegmentedControl::new([
                                 SegmentOption::new("环境变量").debug_selector("provider-auth-env"),
                                 SegmentOption::new("API Key").debug_selector("provider-auth-key"),
                             ])
                             .id("provider-auth")
                             .selected(usize::from(!settings.use_env))
-                            .theme(self.theme(cx))
+                            .theme(theme)
                             .on_change({
                                 let weak = cx.entity().downgrade();
                                 move |index, _, cx| {
@@ -314,16 +254,23 @@ impl AgentWorkspace {
                                 }
                             })
                             .render(),
-                        ),
-                    ))
-                    .child(if settings.use_env {
-                        field_row("环境变量名", &settings.key_env)
+                            theme,
+                        )
+                        .align_end(),
+                    )
+                    .row(if settings.use_env {
+                        gpui_glint::components::SettingsFormRow::input(
+                            "环境变量名",
+                            &settings.key_env,
+                            true,
+                            theme,
+                        )
+                        .into_any_element()
                     } else {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .child(setting_row(
+                            .child(gpui_glint::components::SettingsFormRow::new(
                                 "API Key",
                                 div()
                                     .w_full()
@@ -334,7 +281,7 @@ impl AgentWorkspace {
                                         div().flex_1().min_w_0().child(
                                             InputField::new("")
                                                 .control(settings.key.clone())
-                                                .theme(self.theme(cx))
+                                                .theme(theme)
                                                 .render()
                                                 .w_full(),
                                         ),
@@ -342,7 +289,7 @@ impl AgentWorkspace {
                                     .child(
                                         IconButton::new(Icon::Trash, "清除已保存的密钥")
                                             .plain()
-                                            .theme(self.theme(cx))
+                                            .theme(theme)
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.provider_settings.message = Some(
@@ -360,64 +307,65 @@ impl AgentWorkspace {
                                                 cx.notify();
                                             })),
                                     ),
+                                theme,
                             ))
-                            .child(hint_col("留空保留已保存的密钥；密钥只写在本机 SQLite。"))
+                            .child(
+                                div()
+                                    .pl(px(152.))
+                                    .pb_3()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("留空保留已保存的密钥；密钥只写在本机 SQLite。"),
+                            )
+                            .into_any_element()
                     });
             }
-            card = card.child(settings.more_settings.clone());
-            card = card.child(
-                div()
-                    .pt_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(setting_row(
-                        "连接测试",
-                        div().flex().items_center().gap_3().child(
-                            Button::new(if settings.testing.is_some() {
-                                "取消测试"
-                            } else {
-                                "测试连接"
-                            })
-                            .kind(ButtonKind::Glass)
-                            .theme(self.theme(cx))
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.test_provider(cx))),
-                        ),
-                    ))
-                    .child(hint_col("使用默认模型发送一条简短请求。")),
+            card = card.row(div().py_2().child(settings.more_settings.clone()));
+            card = card.row(
+                gpui_glint::components::SettingsFormRow::new(
+                    "连接测试",
+                    Button::new(if settings.testing.is_some() {
+                        "取消测试"
+                    } else {
+                        "测试连接"
+                    })
+                    .kind(ButtonKind::Glass)
+                    .size(ButtonSize::Small)
+                    .theme(theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| this.test_provider(cx))),
+                    theme,
+                )
+                .hint("使用默认模型发送一条简短请求。")
+                .align_end(),
             );
             page = page.child(card);
         } else {
-            let mut models = div()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .flex()
-                .flex_col();
+            let mut models = gpui_glint::components::SettingsCard::new(theme);
             if settings.models.is_empty() {
-                models =
-                    models.child(div().p_5().text_color(rgb(p.text_muted)).child(if chatgpt {
-                        "请先获取账号可用模型并选择默认模型。"
-                    } else {
-                        "添加模型后即可用于对话。"
-                    }));
+                models = models.row(
+                    div()
+                        .py_5()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child(if chatgpt {
+                            "请先获取账号可用模型并选择默认模型。"
+                        } else {
+                            "添加模型后即可用于对话。"
+                        }),
+                );
             }
-            for (index, model) in settings.models.iter().enumerate() {
+            for model in &settings.models {
                 let default_model = model == &settings.default_model;
                 let make_default = model.clone();
                 let remove = model.clone();
-                models = models.child(
+                models = models.row(
                     div()
                         .id(SharedString::from(format!("configured-model:{model}")))
-                        .px_4()
                         .py_3()
                         .flex()
                         .items_center()
                         .gap_3()
-                        .when(index > 0, |row| {
-                            row.border_t_1().border_color(rgb(p.border))
-                        })
                         .child(Icon::Workflow.render(15.).text_color(rgb(p.text_muted)))
                         .child(
                             div()
@@ -473,19 +421,17 @@ impl AgentWorkspace {
                                 ButtonKind::Plain
                             })
                             .size(ButtonSize::Mini)
-                            .theme(self.theme(cx))
+                            .theme(theme)
                             .render()
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.provider_settings.default_model = make_default.clone();
-                                    cx.notify();
-                                },
-                            )),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.provider_settings.default_model = make_default.clone();
+                                cx.notify();
+                            })),
                         )
                         .child(
                             IconButton::new(Icon::Close, format!("移除模型 {model}"))
                                 .plain()
-                                .theme(self.theme(cx))
+                                .theme(theme)
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.provider_settings
@@ -505,94 +451,26 @@ impl AgentWorkspace {
                         ),
                 );
             }
-            page = page
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .child("上下文窗口支持 1M、256K（十进制）；留空使用接口值，手动填写优先。"),
-                )
-                .child(models)
-                .child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .gap_3()
-                        .child(div().flex_1().child(field("手动添加模型", &settings.model)))
-                        .child(
-                            div()
-                                .w(px(180.))
-                                .child(field("上下文窗口（tokens）", &settings.new_model_window)),
-                        )
-                        .child(
-                            Button::new("添加")
-                                .kind(ButtonKind::Glass)
-                                .theme(self.theme(cx))
-                                .render()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let model =
-                                        this.provider_settings.model.read(cx).value().to_owned();
-                                    if model.trim().is_empty() {
-                                        this.provider_settings.message =
-                                            Some("请输入模型 ID".into());
-                                        cx.notify();
-                                        return;
-                                    }
-                                    let window = this
-                                        .provider_settings
-                                        .new_model_window
-                                        .read(cx)
-                                        .value()
-                                        .to_owned();
-                                    match parse_context_window(&window) {
-                                        Ok(_) => {
-                                            let model = model.trim().to_owned();
-                                            this.add_model(model.clone(), cx);
-                                            if let Some(input) =
-                                                this.provider_settings.window_inputs.get(&model)
-                                            {
-                                                input.update(cx, |input, cx| {
-                                                    input.set_value(window, cx)
-                                                });
-                                            }
-                                            this.provider_settings
-                                                .new_model_window
-                                                .update(cx, |input, cx| input.set_value("", cx));
-                                        }
-                                        Err(error) => this.provider_settings.message = Some(error),
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("服务中的可用模型"),
-                        )
-                        .child(
-                            Button::new(if settings.discovering.is_some() {
-                                "正在获取…"
-                            } else {
-                                "获取模型列表"
-                            })
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Small)
-                            .theme(self.theme(cx))
-                            .when(settings.discovering.is_some(), |button| button.disabled())
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_models(cx))),
-                        ),
-                );
             let available: Vec<_> = settings.available_models.iter().collect();
+            let mut discover_section = gpui_glint::components::SettingsSection::new(
+                "服务中的可用模型",
+                theme,
+            )
+            .trailing(
+                Button::new(if settings.discovering.is_some() {
+                    "正在获取…"
+                } else {
+                    "获取模型列表"
+                })
+                .kind(ButtonKind::Plain)
+                .size(ButtonSize::Small)
+                .theme(theme)
+                .when(settings.discovering.is_some(), |button| button.disabled())
+                .render()
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_models(cx))),
+            );
             if available.is_empty() && settings.discovering.is_some() {
-                page = page.child(
+                discover_section = discover_section.child(
                     div()
                         .p_3()
                         .rounded(px(10.))
@@ -604,17 +482,17 @@ impl AgentWorkspace {
                                 .lines(5)
                                 .height(12.)
                                 .gap(20.)
-                                .theme(self.theme(cx)),
+                                .theme(theme),
                         ),
                 );
             }
             if !available.is_empty() {
-                page = page.child(
+                discover_section = discover_section.child(
                     div()
                         .id("available-models")
                         .max_h(px(240.))
                         .overflow_y_scroll()
-                        .rounded(px(10.))
+                        .rounded(px(12.))
                         .border_1()
                         .border_color(rgb(p.border))
                         .children(available.into_iter().map(|model| {
@@ -622,23 +500,86 @@ impl AgentWorkspace {
                             available_model_row(
                                 model,
                                 settings.models.contains(model),
-                                self.theme(cx),
+                                theme,
                                 cx.listener(move |this, _, _, cx| this.add_model(add.clone(), cx)),
                             )
                         })),
                 );
             }
+            page = page
+                .child(
+                    gpui_glint::components::SettingsSection::new("已配置模型", theme)
+                        .caption("上下文窗口支持 1M、256K（十进制）；留空使用接口值，手动填写优先。")
+                        .child(models)
+                        .child(
+                            div()
+                                .pt_1()
+                                .flex()
+                                .items_end()
+                                .gap_3()
+                                .child(div().flex_1().child(field("手动添加模型", &settings.model)))
+                                .child(
+                                    div()
+                                        .w(px(180.))
+                                        .child(field("上下文窗口（tokens）", &settings.new_model_window)),
+                                )
+                                .child(
+                                    Button::new("添加")
+                                        .kind(ButtonKind::Glass)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let model = this
+                                                .provider_settings
+                                                .model
+                                                .read(cx)
+                                                .value()
+                                                .to_owned();
+                                            if model.trim().is_empty() {
+                                                this.provider_settings.message =
+                                                    Some("请输入模型 ID".into());
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let window = this
+                                                .provider_settings
+                                                .new_model_window
+                                                .read(cx)
+                                                .value()
+                                                .to_owned();
+                                            match parse_context_window(&window) {
+                                                Ok(_) => {
+                                                    let model = model.trim().to_owned();
+                                                    this.add_model(model.clone(), cx);
+                                                    if let Some(input) = this
+                                                        .provider_settings
+                                                        .window_inputs
+                                                        .get(&model)
+                                                    {
+                                                        input.update(cx, |input, cx| {
+                                                            input.set_value(window, cx)
+                                                        });
+                                                    }
+                                                    this.provider_settings
+                                                        .new_model_window
+                                                        .update(cx, |input, cx| {
+                                                            input.set_value("", cx)
+                                                        });
+                                                }
+                                                Err(error) => {
+                                                    this.provider_settings.message = Some(error)
+                                                }
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .child(discover_section);
         }
         page = page.when_some(settings.message.clone(), |page, message| {
-            page.child(
-                div()
-                    .p_3()
-                    .rounded(px(8.))
-                    .bg(rgb(p.surface_subtle))
-                    .text_size(px(12.))
-                    .child(message),
-            )
+            page.child(gpui_glint::components::SettingsNotice::new(message, theme))
         });
-        self.settings_container(page)
+        page.render()
     }
 }
