@@ -20,6 +20,10 @@ pub(super) fn is_file_link(url: &str) -> bool {
             || url.starts_with("//"))
 }
 
+pub(super) fn is_web_link(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 pub(super) fn file_link_color(dark: bool) -> u32 {
     if dark { 0x82baff } else { 0x1458a0 }
 }
@@ -41,10 +45,18 @@ struct Mark {
 pub(super) struct RichText {
     pub text: String,
     marks: Vec<Mark>,
+    web_link_icons: bool,
 }
 impl RichText {
     pub fn parse(source: &str) -> Self {
-        let mut result = Self::default();
+        Self::parse_with_web_link_icons(source, false)
+    }
+
+    pub fn parse_with_web_link_icons(source: &str, web_link_icons: bool) -> Self {
+        let mut result = Self {
+            web_link_icons,
+            ..Self::default()
+        };
         let mut stack = Vec::new();
         let mut html_stack: Vec<(usize, Format)> = Vec::new();
         for event in Parser::new_ext(source, super::document_markdown::options()) {
@@ -275,6 +287,7 @@ impl RichText {
         let mut sliced = Self {
             text: self.text[range.clone()].to_owned(),
             marks: Vec::new(),
+            web_link_icons: self.web_link_icons,
         };
         for mark in &self.marks {
             let start = mark.range.start.max(range.start);
@@ -461,12 +474,27 @@ impl RichText {
             .collect()
     }
 
-    /// Start offsets of file references that carry a leading icon slot.
+    /// Start offsets of links that carry a leading icon slot.
     pub fn link_starts(&self) -> Vec<usize> {
-        let mut starts: Vec<usize> = self.file_links().map(|(range, _)| range.start).collect();
+        let mut starts: Vec<usize> = self.icon_links().map(|(range, _)| range.start).collect();
         starts.sort_unstable();
         starts.dedup();
         starts
+    }
+
+    pub fn has_web_link_icons(&self) -> bool {
+        self.web_link_icons
+    }
+
+    pub fn web_links(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
+        self.links()
+            .filter(|(range, url)| !range.is_empty() && is_web_link(url))
+    }
+
+    pub fn icon_links(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
+        self.links().filter(|(range, url)| {
+            !range.is_empty() && (is_file_link(url) || (self.web_link_icons && is_web_link(url)))
+        })
     }
 
     pub fn file_links(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
@@ -645,6 +673,12 @@ mod tests {
         assert_eq!(text.icon_slot(range.start), 1);
         let runs = text.runs(range.clone(), &gpui::font("System"), Hsla::default(), false);
         assert!(runs.iter().all(|run| run.underline.is_some()));
+
+        let with_web = RichText::parse_with_web_link_icons("来源：[新浪](https://news.sina.com.cn)", true);
+        let (web_range, web_url) = with_web.web_links().next().unwrap();
+        assert_eq!(web_url, "https://news.sina.com.cn");
+        assert_eq!(with_web.icon_slot(web_range.start), LINK_ICON_SPACES);
+        assert_eq!(with_web.copy_text(0..with_web.text.len()), "来源：新浪");
     }
 
     #[test]

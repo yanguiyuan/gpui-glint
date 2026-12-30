@@ -2,8 +2,14 @@ use super::*;
 
 impl CodeCard {
     #[cfg(feature = "markdown")]
+    pub(crate) fn web_link_icons(mut self, enabled: bool) -> Self {
+        self.web_link_icons = enabled;
+        self
+    }
+
+    #[cfg(feature = "markdown")]
     pub(crate) fn rich_text(mut self, markdown: &str) -> Self {
-        let rich = RichText::parse(markdown);
+        let rich = RichText::parse_with_web_link_icons(markdown, self.web_link_icons);
         self.content = rich.text.clone().into();
         self.selected_range = self.content.len()..self.content.len();
         self.rich = Some(rich);
@@ -41,7 +47,7 @@ impl CodeCard {
     /// Update a streamed preview without replacing its entity or scroll state.
     #[cfg(feature = "markdown")]
     pub(crate) fn sync_rich_text(&mut self, markdown: &str, cx: &mut Context<Self>) {
-        let rich = RichText::parse(markdown);
+        let rich = RichText::parse_with_web_link_icons(markdown, self.web_link_icons);
         if self.rich.as_ref() == Some(&rich) && self.content.as_ref() == rich.text {
             return;
         }

@@ -282,6 +282,8 @@ pub struct CodeCard {
     #[cfg(feature = "markdown")]
     rich: Option<RichText>,
     #[cfg(feature = "markdown")]
+    web_link_icons: bool,
+    #[cfg(feature = "markdown")]
     link_editor: Option<Entity<CodeCard>>,
     /// Project root used to expand relative link destinations in tooltips.
     #[cfg(feature = "markdown")]
@@ -413,6 +415,8 @@ impl CodeCard {
             inherit_style: false,
             #[cfg(feature = "markdown")]
             rich: None,
+            #[cfg(feature = "markdown")]
+            web_link_icons: false,
             #[cfg(feature = "markdown")]
             link_editor: None,
             #[cfg(feature = "markdown")]

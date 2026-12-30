@@ -601,6 +601,7 @@ impl AgentWorkspace {
             .find(|profile| Some(profile.id) == catalog.active)
             .or(catalog.providers.first());
         let mut provider_settings = provider_ui::Settings::new(editing, discovered, cx);
+        web_search_tool_ui::install_web_link_icon_resolver();
         let ws_config = web_search::Config::load(&path).unwrap_or_default();
         provider_settings
             .web_search_base_url

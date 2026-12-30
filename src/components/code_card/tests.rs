@@ -106,6 +106,58 @@
         assert_eq!(events.borrow().as_slice(), &["src/main.rs#L42"; 2]);
     }
 
+    #[cfg(feature = "markdown")]
+    #[gpui::test]
+    fn web_link_icons_reserve_slot_invoke_resolver_and_activate_on_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_flag = called.clone();
+        crate::components::set_web_link_icon_resolver(std::sync::Arc::new(move |url, _, _| {
+            if url == "https://news.sina.com.cn" {
+                called_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            None
+        }));
+        let (editor, window) = cx.add_window_view(|_, cx| {
+            let mut editor = CodeCard::new(cx, "text", "")
+                .web_link_icons(true)
+                .rich_text("来源：[新浪](https://news.sina.com.cn)")
+                .read_only(true);
+            editor.set_preview_links(true, cx);
+            editor
+        });
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let received = events.clone();
+        let _observer = window.new(|cx: &mut Context<()>| {
+            cx.subscribe(&editor, move |_, _, event: &CodeCardEvent, _| {
+                if let CodeCardEvent::LinkActivated(url) = event {
+                    received.borrow_mut().push(url.clone());
+                }
+            })
+            .detach();
+        });
+        window.run_until_parked();
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+        let icon = editor.read_with(window, |editor, _| {
+            let rich = editor.rich.as_ref().unwrap();
+            let (range, _) = rich.web_links().next().unwrap();
+            assert_eq!(rich.copy_text(0..editor.content().len()), "来源：新浪");
+            let (start, line, bounds) = &editor.last_lines[0];
+            link_icon_bounds(
+                line,
+                range.start - start,
+                rich.icon_slot(range.start),
+                bounds.origin,
+                bounds.size.height,
+            )
+            .unwrap()
+            .center()
+        });
+        window.simulate_click(icon, Default::default());
+        assert_eq!(events.borrow().as_slice(), &["https://news.sina.com.cn"]);
+    }
+
     #[gpui::test]
     fn read_only_code_card_hugs_content_instead_of_editor_minimum(cx: &mut gpui::TestAppContext) {
         struct Host(Entity<CodeCard>);

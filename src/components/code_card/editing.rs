@@ -770,7 +770,7 @@ impl CodeCard {
                 return Some(url.to_owned());
             }
         }
-        for (range, url) in rich.file_links() {
+        for (range, url) in rich.icon_links() {
             let link = range.start;
             if link < *start || link >= end {
                 continue;
