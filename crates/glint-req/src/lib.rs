@@ -1209,72 +1209,62 @@ impl ReqWorkspace {
                 .gap_1()
                 .text_color(rgb(tokens.text))
                 .child(Icon::External.render(13.))
-                .child(Icon::ChevronDown.render(11.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.web_links_menu_open = !this.web_links_menu_open;
-                    cx.notify();
-                }));
+                .child(Icon::ChevronDown.render(11.));
 
-            let mut menu_wrapper = div().relative().child(trigger);
-            if menu_open {
-                let mut menu_panel = div()
-                    .id("req-web-links-menu")
-                    .mt_1()
-                    .min_w(px(180.))
-                    .max_w(px(280.))
-                    .p_1()
-                    .rounded(px(8.))
-                    .bg(rgb(tokens.surface))
-                    .border_1()
-                    .border_color(rgb(tokens.border))
-                    .shadow_md()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.web_links_menu_open = false;
-                        cx.notify();
-                    }));
-                for (idx, link) in web_links.iter().enumerate() {
-                    let url = link.url.clone();
-                    let label = link.label.clone();
-                    menu_panel = menu_panel.child(
-                        div()
-                            .id(SharedString::from(format!("req-web-link-{idx}")))
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(|el| el.bg(rgb(tokens.surface_subtle)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens.text))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(rgb(tokens.text_muted))
-                                    .child(Icon::External.render(12.)),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().child(label))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.web_links_menu_open = false;
-                                cx.open_url(&url);
-                                cx.notify();
-                            })),
-                    );
-                }
-                menu_wrapper = menu_wrapper.child(
-                    gpui::deferred(
-                        gpui::anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(menu_panel),
-                    )
-                    .with_priority(20),
+            let mut menu_content = div()
+                .id("req-web-links-menu")
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            for (idx, link) in web_links.iter().enumerate() {
+                let url = link.url.clone();
+                let label = link.label.clone();
+                menu_content = menu_content.child(
+                    div()
+                        .id(SharedString::from(format!("req-web-link-{idx}")))
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(tokens.surface_subtle)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(tokens.text))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(tokens.text_muted))
+                                .child(Icon::External.render(12.)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.web_links_menu_open = false;
+                            cx.open_url(&url);
+                            cx.notify();
+                        })),
                 );
             }
-            header_actions = header_actions.child(menu_wrapper);
+            let weak_toggle = cx.entity().downgrade();
+            header_actions = header_actions.child(
+                gpui_glint::components::Popover::new(
+                    "req-web-links-popover",
+                    trigger,
+                    menu_content,
+                )
+                .trigger_height(26.)
+                .padding(5.)
+                .width(220.)
+                .open(menu_open)
+                .theme(self.theme(cx))
+                .on_open_change(move |open, _, cx| {
+                    let _ = weak_toggle.update(cx, |this, cx| {
+                        this.web_links_menu_open = open;
+                        cx.notify();
+                    });
+                }),
+            );
         }
         let weak_close = cx.entity().downgrade();
 

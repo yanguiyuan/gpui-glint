@@ -200,20 +200,19 @@ pub fn render_secondary_picker_menu(
         })
         .collect();
 
-    let menu = div()
-        .id("secondary-picker-menu")
-        .w(px(220.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.surface))
-        .shadow_lg()
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    let weak_dismiss = cx.entity().downgrade();
+    gpui_glint::components::ContextMenu::new("secondary-picker-menu", position)
+        .width(220.)
+        .theme(theme)
+        .priority(96)
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| this.close_secondary_picker(cx));
+        })
         .child(
             div()
-                .px(px(10.))
-                .py(px(6.))
+                .px(px(8.))
+                .py(px(5.))
+                .mb(px(2.))
                 .border_b_1()
                 .border_color(rgb(p.border))
                 .text_size(px(10.5))
@@ -226,7 +225,6 @@ pub fn render_secondary_picker_menu(
                 .id("secondary-picker-list")
                 .max_h(px(340.))
                 .overflow_y_scroll()
-                .p(px(5.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -273,31 +271,8 @@ pub fn render_secondary_picker_menu(
                             this.open_in_split(target, window, cx);
                         }))
                 })),
-        );
-
-    deferred(
-        div()
-            .absolute()
-            .inset_0()
-            .size_full()
-            .bg(rgba(0x00000008))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.close_secondary_picker(cx);
-                }),
-            )
-            .child(
-                gpui::anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            ),
-    )
-    .with_priority(96)
-    .into_any_element()
+        )
+        .render(cx)
 }
 
 pub fn render_rail_context_menu(
@@ -454,23 +429,24 @@ pub fn render_rail_customizer(
         ),
     ];
 
-    let panel = div()
-        .id("rail-customizer-panel")
-        .absolute()
-        .left(px(54.))
-        .bottom(px(12.))
-        .w(px(256.))
-        .rounded(px(12.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(p.border))
-        .shadow_lg()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
+    let panel = gpui_glint::components::ThemeSurfaceExt::glass_overlay(
+        div()
+            .id("rail-customizer-panel")
+            .absolute()
+            .left(px(54.))
+            .bottom(px(12.))
+            .w(px(256.))
+            .flex()
+            .flex_col()
+            .overflow_hidden(),
+        theme,
+        gpui_glint::components::OverlaySurface::Popover,
+        gpui_glint::desktop::reduce_transparency(cx),
+    )
+    .shadow_xl()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
         .child(
             div()
                 .px(px(12.))
@@ -603,7 +579,6 @@ pub fn render_rail_customizer(
                 .py(px(8.))
                 .border_t_1()
                 .border_color(rgb(p.border))
-                .bg(rgb(p.panel))
                 .text_size(px(10.5))
                 .text_color(rgb(p.text_muted))
                 .child(format!(
@@ -611,6 +586,20 @@ pub fn render_rail_customizer(
                     switcher_shortcut_hint()
                 )),
         );
+
+    let panel_el: AnyElement = if cx.reduce_motion() {
+        panel.into_any_element()
+    } else {
+        use gpui::AnimationExt as _;
+        panel
+            .with_animation(
+                "rail-customizer-enter",
+                gpui::Animation::new(std::time::Duration::from_millis(140))
+                    .with_easing(gpui::ease_out_quint()),
+                |el, t| el.opacity(0.65 + 0.35 * t).mb(px(6. * (1. - t))),
+            )
+            .into_any_element()
+    };
 
     deferred(
         div()
@@ -626,7 +615,13 @@ pub fn render_rail_customizer(
                     this.set_customizer_open(false, cx);
                 }),
             )
-            .child(panel),
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.set_customizer_open(false, cx);
+                }
+            }))
+            .child(panel_el),
     )
     .with_priority(95)
     .into_any_element()
