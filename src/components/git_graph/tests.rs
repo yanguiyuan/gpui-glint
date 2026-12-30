@@ -730,3 +730,37 @@
         }
         let _ = graph;
     }
+
+    #[gpui::test]
+    fn compare_select_includes_remote_branches_without_duplicates(cx: &mut gpui::TestAppContext) {
+        let (graph, window) = cx.add_window_view(|_, cx| {
+            let mut graph = GitGraph::new(cx);
+            graph.set_data(
+                GitGraphData {
+                    current_branch: "feature".into(),
+                    branches: vec!["master".into(), "feature".into()],
+                    remote_branches: vec![
+                        "origin/master".into(),
+                        "origin/adbc_master_v7.0.2609".into(),
+                    ],
+                    compare_branch: "origin/adbc_master_v7.0.2609".into(),
+                    comparison: Some(GitComparison {
+                        current_count: 1,
+                        target_count: 2,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            graph
+        });
+        window.run_until_parked();
+        graph.read_with(cx, |g, cx| {
+            assert_eq!(
+                g.compare.read(cx).value().map(|s| s.as_ref()),
+                Some("origin/adbc_master_v7.0.2609")
+            );
+            assert!(g.comparison_available());
+        });
+    }

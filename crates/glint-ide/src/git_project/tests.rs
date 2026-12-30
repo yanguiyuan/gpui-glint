@@ -732,3 +732,33 @@ async fn stash_and_switch_preserves_stash_when_reapply_conflicts() {
     // git stash pop keeps the stash entry on conflict so user work is never lost.
     assert_eq!(list_stashes(root).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn graph_lists_and_compares_remote_tracking_branches() {
+    let dir = init();
+    let root = dir.path();
+    commit(root, "base");
+
+    git(root, &["checkout", "-b", "release_v7"]);
+    commit(root, "remote-only");
+    let remote_tip = git(root, &["rev-parse", "HEAD"]);
+
+    git(root, &["checkout", "master"]);
+    git(root, &["branch", "-D", "release_v7"]);
+    commit(root, "local-only");
+
+    // Simulate a fetched remote-tracking branch plus an origin/HEAD symref.
+    git(root, &["update-ref", "refs/remotes/origin/release_v7", &remote_tip]);
+    git(
+        root,
+        &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release_v7"],
+    );
+
+    let data = graph(root, "origin/release_v7".into()).await.unwrap();
+    assert_eq!(data.remote_branches, vec!["origin/release_v7".to_owned()]);
+    assert!(data.comparison_error.is_none());
+    let comparison = data.comparison.expect("remote branch comparison should succeed");
+    assert_eq!((comparison.current_count, comparison.target_count), (1, 1));
+    assert_eq!(comparison.current_only[0].summary, "local-only");
+    assert_eq!(comparison.target_only[0].summary, "remote-only");
+}

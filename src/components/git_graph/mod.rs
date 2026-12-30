@@ -5,9 +5,10 @@ mod render;
 mod tests;
 
 mod details_panel;
+mod file_tree;
 mod types;
 pub use types::*;
-use horizontal::*;
+use file_tree::*;
 
 use super::{
     Button, ButtonKind, ButtonSize, ChangeNavigation, ChangeNavigationEvent, ChangeRow,
@@ -293,12 +294,16 @@ impl GitGraph {
     }
     pub fn set_data(&mut self, data: GitGraphData, cx: &mut Context<Self>) {
         self.compare.update(cx, |s, cx| {
-            s.set_options(
-                data.branches
-                    .iter()
-                    .map(|b| SelectOption::new(b.clone(), b.clone())),
-                cx,
-            );
+            let options = data
+                .branches
+                .iter()
+                .chain(
+                    data.remote_branches
+                        .iter()
+                        .filter(|b| !data.branches.contains(b)),
+                )
+                .map(|b| SelectOption::new(b.clone(), b.clone()));
+            s.set_options(options, cx);
             s.set_selected(Some(data.compare_branch.clone().into()), cx);
         });
         let authors: std::collections::BTreeSet<&str> = data

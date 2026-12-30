@@ -1,9 +1,12 @@
 use crate::driver;
 use crate::dsn::parse_dsn;
 use crate::model::{ConnectionConfig, DbKind};
-use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Task, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, Focusable, SharedString, Task, Window, div,
+    prelude::*, px, rgb,
+};
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, FieldRow, SegmentOption, SegmentedControl, SideDrawer,
+    Button, ButtonKind, ButtonSize, FieldRow, FormDialog, SegmentOption, SegmentedControl,
     TextEntry, ToastKind,
 };
 use gpui_glint::theme::{ThemePreset, active_theme};
@@ -441,18 +444,9 @@ impl Render for ConnectionDialog {
                 );
         }
 
-        if let Some(err) = &self.error {
-            fields = fields.child(
-                div()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded(px(6.))
-                    .bg(rgb(p.surface_subtle))
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.tokens().danger))
-                    .child(err.clone()),
-            );
-        } else if let Some(status) = &self.test_status {
+        if self.error.is_none()
+            && let Some(status) = &self.test_status
+        {
             let (color, msg) = match status {
                 Ok(msg) => (theme.tokens().success, msg.clone()),
                 Err(msg) => (theme.tokens().danger, msg.clone()),
@@ -469,77 +463,59 @@ impl Render for ConnectionDialog {
             );
         }
 
-        let footer = div()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.panel))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                Button::new(if self.testing {
-                    "测试中…"
-                } else {
-                    "测试连接"
-                })
-                .kind(ButtonKind::Glass)
-                .size(ButtonSize::Small)
-                .theme(theme)
-                .render()
-                .debug_selector(|| "db-dialog-test".into())
-                .when(!self.testing, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.test_connection(cx)))
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Gray)
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    )
-                    .child(
-                        Button::new("保存")
-                            .kind(ButtonKind::Primary)
-                            .size(ButtonSize::Small)
-                            .theme(theme)
-                            .render()
-                            .debug_selector(|| "db-dialog-save".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-            );
+        let test_button = Button::new(if self.testing {
+            "测试中…"
+        } else {
+            "测试连接"
+        })
+        .kind(ButtonKind::Glass)
+        .when(self.testing, |b| b.disabled())
+        .theme(theme)
+        .render()
+        .debug_selector(|| "db-dialog-test".into())
+        .when(!self.testing, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| this.test_connection(cx)))
+        });
 
-        let weak_close = cx.entity().downgrade();
-        SideDrawer::right("db-connection-drawer", title)
-            .subtitle("切页或分屏时草稿会自动保留")
-            .width(420.)
-            .floating_top(42.)
-            .debug_selector("db-connection-drawer")
-            .close_tooltip("关闭连接抽屉")
-            .close_debug_selector("db-drawer-close")
+        let focus_handles = if self.kind.is_file_based() {
+            vec![
+                self.dsn.read(cx).focus_handle(cx),
+                self.name.read(cx).focus_handle(cx),
+                self.file_path.read(cx).focus_handle(cx),
+            ]
+        } else {
+            vec![
+                self.dsn.read(cx).focus_handle(cx),
+                self.name.read(cx).focus_handle(cx),
+                self.host.read(cx).focus_handle(cx),
+                self.port.read(cx).focus_handle(cx),
+                self.database.read(cx).focus_handle(cx),
+                self.username.read(cx).focus_handle(cx),
+                self.password.read(cx).focus_handle(cx),
+            ]
+        };
+
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
+        FormDialog::new("db-connection-dialog", title)
+            .width(520.)
+            .content_debug_selector("db-connection-dialog")
             .theme(theme)
-            .on_close(move |_, cx| {
-                let _ = weak_close.update(cx, |this, cx| this.cancel(cx));
+            .focus_handles(focus_handles)
+            .error(self.error.clone())
+            .footer_divider(true)
+            .footer_leading(test_button)
+            .submit_label("保存")
+            .cancel_label("取消")
+            .submit_debug_selector("db-dialog-save")
+            .cancel_debug_selector("db-dialog-cancel")
+            .child(fields)
+            .on_cancel(move |_, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| this.cancel(cx));
             })
-            .body(
-                div()
-                    .id("db-connection-drawer-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_4()
-                    .child(fields),
-            )
-            .footer(footer)
+            .on_submit(move |_, cx| {
+                let _ = weak_submit.update(cx, |this, cx| this.save(cx));
+            })
             .render()
     }
 }

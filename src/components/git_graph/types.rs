@@ -56,6 +56,8 @@ pub struct GitBranchFiles {
 pub struct GitGraphData {
     pub current_branch: String,
     pub branches: Vec<String>,
+    /// Remote-tracking branches (e.g. `origin/main`), selectable as comparison targets.
+    pub remote_branches: Vec<String>,
     pub compare_branch: String,
     /// Topological order, children before parents. Hosts may supply a bounded window.
     pub commits: Vec<GitCommit>,

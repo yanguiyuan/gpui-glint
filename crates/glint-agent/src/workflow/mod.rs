@@ -508,7 +508,7 @@ pub struct ExecutionEnv {
 }
 
 impl ExecutionEnv {
-    fn notify(&self, run: &WorkflowRun) {
+    pub(crate) fn notify(&self, run: &WorkflowRun) {
         if let Some(cb) = &self.on_update {
             cb(run.clone());
         }

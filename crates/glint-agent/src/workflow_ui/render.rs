@@ -390,18 +390,6 @@ impl WorkflowView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_selected = self.selected_workflow.is_some();
-        let display_name = {
-            let v = self.name.read(cx).value().trim().to_owned();
-            if v.is_empty() {
-                if has_selected {
-                    "未命名工作流".to_owned()
-                } else {
-                    "新建工作流蓝图".to_owned()
-                }
-            } else {
-                v
-            }
-        };
 
         let mode_pill = |id: &'static str, label: &'static str, target: EditorMode| {
             let active = self.editor_mode == target;
@@ -449,10 +437,16 @@ impl WorkflowView {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(display_name),
+                            .w(px(220.))
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .bg(rgb(p.workspace))
+                            .flex()
+                            .items_center()
+                            .child(div().w_full().min_w_0().child(self.name.clone())),
                     )
                     .child(
                         div()
@@ -510,8 +504,8 @@ impl WorkflowView {
                             .kind(ButtonKind::Gray)
                             .theme(theme)
                             .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_workflow_form(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_workflow_form(window, cx);
                             })),
                     )
                     .child(
@@ -524,8 +518,8 @@ impl WorkflowView {
                         .kind(ButtonKind::Primary)
                         .theme(theme)
                         .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.start_selected_workflow(cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_selected_workflow(window, cx)
                         })),
                     ),
             );
@@ -767,6 +761,19 @@ impl WorkflowView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
+                                .child(
+                                    Button::new("工作流属性")
+                                        .size(ButtonSize::Mini)
+                                        .kind(ButtonKind::Plain)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.selected_node_id = None;
+                                            this.blueprint
+                                                .update(cx, |bp, cx| bp.set_selected_node(None, cx));
+                                            cx.notify();
+                                        })),
+                                )
                                 .when(idx > 0, |row| {
                                     row.child(
                                         Button::new("↑")
@@ -987,7 +994,7 @@ impl WorkflowView {
             let project_label = self
                 .active_project
                 .as_ref()
-                .map(|path| path.display().to_string())
+                .map(gpui_glint::paths::display_path)
                 .unwrap_or_else(|| "未选择项目（请先在会话页打开项目）".into());
             panel = panel
                 .child(
@@ -996,10 +1003,6 @@ impl WorkflowView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("工作流属性与启动"),
                 )
-                .child(field_box(
-                    "工作流名称",
-                    input_shell(self.name.clone().into_any_element()),
-                ))
                 .child(field_box(
                     "用途描述",
                     input_shell(self.description.clone().into_any_element()),
@@ -1167,7 +1170,7 @@ impl WorkflowView {
                         .text_color(rgb(p.text_muted))
                         .child(format!(
                             "项目：{} · 运行 ID：{}",
-                            run.project.display(),
+                            gpui_glint::paths::display_path(&run.project),
                             run.id
                         )),
                 )

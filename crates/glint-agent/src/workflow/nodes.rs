@@ -168,18 +168,93 @@ impl WorkflowNode for AgentNode {
                 }),
                 json!({"role": "user", "content": rendered_prompt}),
             ];
+            let (events_tx, events_rx) = async_channel::unbounded();
+            let mut tool_context = ctx.tool_context;
+            tool_context.events = events_tx;
             let request = provider::Request::start_with_tools(
                 cfg,
                 key,
                 messages,
                 ctx.env.thinking,
-                Some(ctx.tool_context),
+                Some(tool_context),
                 crate::model::ToolBudgetSettings::default(),
             )?;
             let timeout = Duration::from_secs(timeout_seconds.unwrap_or(300));
-            let completion = tokio::time::timeout(timeout, request.response())
-                .await
-                .map_err(|_| format!("Agent 阶段 `{}` 执行超时", ctx.stage.name))??;
+            let stage_idx = ctx.run.current_stage;
+            let mut live_run = ctx.run.clone();
+            let mut blocks: Vec<crate::generation::ContentBlock> = Vec::new();
+            let mut status_line: Option<String> = None;
+            let mut last_notify = std::time::Instant::now()
+                .checked_sub(Duration::from_millis(200))
+                .unwrap_or_else(std::time::Instant::now);
+
+            let mut resp_fut = std::pin::pin!(tokio::time::timeout(timeout, request.response()));
+            let mut events_open = true;
+            let completion = loop {
+                if !events_open {
+                    break resp_fut
+                        .await
+                        .map_err(|_| format!("Agent 阶段 `{}` 执行超时", ctx.stage.name))??;
+                }
+                tokio::select! {
+                    res = &mut resp_fut => {
+                        break res
+                            .map_err(|_| format!("Agent 阶段 `{}` 执行超时", ctx.stage.name))??;
+                    }
+                    ev = events_rx.recv() => {
+                        match ev {
+                            Ok(crate::tools::ToolEvent::Approval { respond, .. }) => {
+                                let _ = respond.send(false);
+                            }
+                            Ok(crate::tools::ToolEvent::Question(_)) => {}
+                            Ok(crate::tools::ToolEvent::Started(call)) => {
+                                status_line = Some(format!("正在调用工具：{}…", call.name));
+                            }
+                            Ok(crate::tools::ToolEvent::RetryStatus(status)) => {
+                                status_line = status;
+                            }
+                            Ok(crate::tools::ToolEvent::Transcript(next)) => {
+                                blocks = next;
+                            }
+                            Ok(crate::tools::ToolEvent::TranscriptAppend { index, suffix }) => {
+                                if let Some(block) = blocks.get_mut(index) {
+                                    match block {
+                                        crate::generation::ContentBlock::Text(t)
+                                        | crate::generation::ContentBlock::Thinking(t) => {
+                                            t.push_str(&suffix);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Ok(_) => continue,
+                            Err(_) => {
+                                events_open = false;
+                                continue;
+                            }
+                        }
+                        if last_notify.elapsed() >= Duration::from_millis(150) {
+                            let mut preview = String::new();
+                            if let Some(status) = &status_line {
+                                preview.push_str(status);
+                                preview.push_str("\n\n");
+                            }
+                            for b in &blocks {
+                                if let crate::generation::ContentBlock::Text(t) = b
+                                    && !t.is_empty()
+                                {
+                                    preview.push_str(t);
+                                }
+                            }
+                            if let Some(slot) = live_run.stage_results.get_mut(stage_idx) {
+                                slot.output = preview;
+                                ctx.env.notify(&live_run);
+                                last_notify = std::time::Instant::now();
+                            }
+                        }
+                    }
+                }
+            };
             Ok(StageOutcome::Completed(completion.text))
         })
     }

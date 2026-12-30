@@ -260,6 +260,9 @@ impl Render for BlueprintGraph {
                 );
             }
 
+            let border_width = if selected { 2.0 } else { 1.0 };
+            let card_radius = 9.0 * zoom.clamp(0.75, 1.15);
+            let inner_radius = (card_radius - border_width).max(0.0);
             let card = div()
                 .id(SharedString::from(format!("bp-node-{}", node.id)))
                 .debug_selector({
@@ -270,8 +273,8 @@ impl Render for BlueprintGraph {
                 .left(px(sx))
                 .top(px(sy))
                 .w(px(width_px))
-                .rounded(px(9.0 * zoom.clamp(0.75, 1.15)))
-                .border(px(if selected { 2.0 } else { 1.0 }))
+                .rounded(px(card_radius))
+                .border(px(border_width))
                 .border_color(border_color)
                 .bg(body_bg)
                 .shadow_md()
@@ -314,6 +317,7 @@ impl Render for BlueprintGraph {
                         .w_full()
                         .h(px(NODE_HEADER_HEIGHT * zoom))
                         .px(px(10.0 * zoom))
+                        .rounded_t(px(inner_radius))
                         .bg(header_bg)
                         .flex()
                         .items_center()
@@ -401,6 +405,7 @@ impl Render for BlueprintGraph {
                             .w_full()
                             .h(px(NODE_SUMMARY_HEIGHT * zoom))
                             .px(px(10.0 * zoom))
+                            .rounded_b(px(inner_radius))
                             .flex()
                             .items_center()
                             .border_t_1()

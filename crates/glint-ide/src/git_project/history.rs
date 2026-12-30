@@ -137,6 +137,26 @@ async fn current_user_name(root: &Path) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+async fn remote_branches(root: &Path) -> Result<Vec<String>, String> {
+    let output = run(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:strip=2)%09%(symref)",
+            "refs/remotes/",
+        ],
+    )
+    .await?;
+    Ok(text(output)?
+        .lines()
+        .filter_map(|line| {
+            let (name, symref) = line.split_once('\t').unwrap_or((line, ""));
+            (symref.is_empty() && !name.is_empty()).then(|| name.to_owned())
+        })
+        .collect())
+}
+
 pub async fn graph_window(
     root: &Path,
     target: String,
@@ -145,11 +165,17 @@ pub async fn graph_window(
     let repo = repository(root)
         .await?
         .ok_or("当前项目尚未初始化 Git 仓库")?;
-    let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
-    let current_user = current_user_name(root).await;
+    let (head, current_user, remote_branches) = tokio::join!(
+        run(root, &["rev-parse", "--verify", "HEAD^{commit}"]),
+        current_user_name(root),
+        remote_branches(root),
+    );
+    let head = head?;
+    let remote_branches = remote_branches?;
     let mut data = GitGraphData {
         current_branch: repo.current,
         branches: repo.branches,
+        remote_branches,
         compare_branch: target.clone(),
         current_user,
         ..Default::default()
@@ -161,21 +187,15 @@ pub async fn graph_window(
     let (commits, has_more) = log(root, "--all", limit).await?;
     data.commits = commits;
     data.has_more = has_more;
-    if !data.branches.contains(&target) {
+    let target_ref = if data.branches.contains(&target) {
+        format!("refs/heads/{target}^{{commit}}")
+    } else if data.remote_branches.contains(&target) {
+        format!("refs/remotes/{target}^{{commit}}")
+    } else {
         data.comparison_error = Some(format!("分支 {target} 不存在，请选择对比分支"));
         return Ok(data);
-    }
-    let target_id = text(
-        run(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/heads/{target}^{{commit}}"),
-            ],
-        )
-        .await?,
-    )?;
+    };
+    let target_id = text(run(root, &["rev-parse", "--verify", &target_ref]).await?)?;
     let range = format!("{target_id}...{head}");
     let counts = text(run(root, &["rev-list", "--left-right", "--count", &range]).await?)?;
     let counts = counts.split_whitespace().collect::<Vec<_>>();
@@ -226,11 +246,17 @@ pub async fn file_history_window(
         .await?
         .ok_or("当前项目尚未初始化 Git 仓库")?;
     let rel_path = repo_relative_path(root, &repo.worktree, path)?;
-    let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
-    let current_user = current_user_name(root).await;
+    let (head, current_user, remote_branches) = tokio::join!(
+        run(root, &["rev-parse", "--verify", "HEAD^{commit}"]),
+        current_user_name(root),
+        remote_branches(root),
+    );
+    let head = head?;
+    let remote_branches = remote_branches?;
     let mut data = GitGraphData {
         current_branch: repo.current,
         branches: repo.branches,
+        remote_branches,
         file_filter: Some(rel_path.clone()),
         current_user,
         ..Default::default()

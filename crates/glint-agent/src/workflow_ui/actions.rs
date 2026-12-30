@@ -462,8 +462,19 @@ impl WorkflowView {
         cx.notify();
     }
 
-    pub(super) fn save_workflow_form(&mut self, cx: &mut Context<Self>) -> Option<Uuid> {
+    pub(super) fn save_workflow_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Uuid> {
         let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            let focus = self.name.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            self.set_workflow_notice("工作流名称不能为空", true, cx);
+            cx.notify();
+            return None;
+        }
         let description = self.description.read(cx).value().trim().to_owned();
         let stages = match self.collect_editor_stages(cx) {
             Ok(stages) => stages,
@@ -531,10 +542,10 @@ impl WorkflowView {
         cx.notify();
     }
 
-    pub(super) fn start_selected_workflow(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_selected_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wf_id = match self.selected_workflow {
             Some(id) => id,
-            None => match self.save_workflow_form(cx) {
+            None => match self.save_workflow_form(window, cx) {
                 Some(id) => id,
                 None => return,
             },
@@ -682,34 +693,41 @@ impl WorkflowView {
         };
         let task = cx.spawn(async move |weak, cx| {
             let mut result_fut = std::pin::pin!(job.result());
-            loop {
+            let mut updates_open = true;
+            let final_result = loop {
+                if !updates_open {
+                    break result_fut.await;
+                }
                 futures_util::select! {
                     update = futures_util::FutureExt::fuse(update_rx.recv()) => {
-                        if let Ok(run) = update {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.upsert_workflow_run_in_ui(run, cx);
-                                cx.notify();
-                            });
+                        match update {
+                            Ok(run) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.upsert_workflow_run_in_ui(run, cx);
+                                    cx.notify();
+                                });
+                            }
+                            Err(_) => updates_open = false,
                         }
                     }
                     result = futures_util::FutureExt::fuse(result_fut.as_mut()) => {
-                        while let Ok(run) = update_rx.try_recv() {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.upsert_workflow_run_in_ui(run, cx);
-                            });
-                        }
-                        let _ = weak.update(cx, |this, cx| {
-                            this.running_tasks.remove(&run_id);
-                            match result {
-                                Ok(run) => this.upsert_workflow_run_in_ui(run, cx),
-                                Err(err) => this.set_workflow_notice(err, true, cx),
-                            }
-                            cx.notify();
-                        });
-                        break;
+                        break result;
                     }
                 }
+            };
+            while let Ok(run) = update_rx.try_recv() {
+                let _ = weak.update(cx, |this, cx| {
+                    this.upsert_workflow_run_in_ui(run, cx);
+                });
             }
+            let _ = weak.update(cx, |this, cx| {
+                this.running_tasks.remove(&run_id);
+                match final_result {
+                    Ok(run) => this.upsert_workflow_run_in_ui(run, cx),
+                    Err(err) => this.set_workflow_notice(err, true, cx),
+                }
+                cx.notify();
+            });
         });
         self.running_tasks.insert(run_id, task);
         cx.notify();

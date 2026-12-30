@@ -380,7 +380,7 @@ impl WorkflowView {
             .map(|d| d.key.clone())
             .or_else(|| Some(blueprint_bridge::START_NODE_ID.to_owned()));
 
-        let name = cx.new(|cx| TextEntry::new(cx, "工作流名称", init_name.clone()));
+        let name = cx.new(|cx| TextEntry::new(cx, "输入工作流名称", init_name.clone()));
         let description = cx.new(|cx| TextEntry::new(cx, "简短描述流水线用途", init_desc));
         let stages_json = cx.new(|cx| {
             let mut editor = PromptEditor::new(cx, "JSON 阶段数组…").min_rows(16);
