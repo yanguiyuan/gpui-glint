@@ -81,6 +81,11 @@ L4 Foundation / UI Kit（gpui-glint 通用视觉与交互原语，零业务概�
 4. **Task 归属与工作区切换收口**
    - 页面级异步任务放在对应 `FeatureView` 内随视图销毁；应用级常驻服务（如 `mcp_server`）挂在顶层宿主上。
    - 在工作区切换（`*self = next`）前，必须显式调用子实体停止方法（如 `stop_all_services(cx)`），不要依赖 GPUI `Entity` 的延迟 drop 时机释放端口或线程。
+5. **可替换读取与写入**
+   - 列表、详情等独立读取各自持有一个 `gpui_glint::components::TaskSlot`。启动时用 `begin()` 取得代号，再用 `attach` 绑定任务。缓存等中间结果先检查 `is_current`，最终结果先检查 `finish`，过期的成功和错误都应丢弃。加载指示直接读取 `is_loading()`。
+   - 切换上层对象时对下级读取调用 `cancel()`，同时清理不再适用的内容。即使用户从 A 切到 B 又回到 A，第一轮 A 的结果也不能覆盖新请求。可参考 `glint-req` 的数据源、列表与详情联动。
+   - 取消 GPUI 任务无法撤销已经执行的外部操作。写入应单独管理提交顺序和完成通知，刷新时核对当前选择，避免将用户带回提交时的页面。
+   - `glint-agent/src/schedule_ui` 展示了页面与常驻任务的分工。日历视图负责刷新和编辑，侧栏观察视图，宿主持有调度器。切页后调度器仍需运行。
 
 ---
 
@@ -99,3 +104,13 @@ L4 Foundation / UI Kit（gpui-glint 通用视觉与交互原语，零业务概�
 - ❌ L4 根 crate `gpui-glint` 中出现业务名词（`Proxy*`、`OAuth*`、`Env*`、`Mcp*`、`Request*`）。
 - ❌ L2 子实体中出现 `Workbench` 类型引用或在 `render` 中反向更新宿主。
 - ❌ 多个功能页面共享同一份 `error: Option<String>` 或 `next_row: u64`。
+
+## 6. 架构增量检查
+
+在仓库内运行 `cargo xtask arch-check`，CI 使用同一命令。规则测试使用 `cargo test -p xtask --locked`。检查读取 Cargo 元数据和各包 `src` 下的 Rust 语法树，不启动 GPUI。
+
+- **依赖方向**。检查普通本地依赖，包含可选依赖。允许工作台装配、依赖 `glint-runtime` 和 UI 模块使用 `gpui-glint`。其他边按包名逐对审核。
+- **领域边界**。检查 `glint-runtime`、`glint-plugin`、`glint-plugin-registry` 及业务包中 `domain`、`model`、`storage`、`database`、`repository`、`runner`、`*_service` 模块及其子目录，排除 `*_ui`。检查直接的 GPUI、平台及组件库引用，保留 `gpui_glint::paths` 与 `gpui_glint::process` 工具路径。
+- **命名与宿主规模**。业务包的非宿主顶层 `Render` 实现放入 `*_ui` 文件或目录。根组件库检查第 5 节列出的类型前缀。以 `Workspace` 或 `Workbench` 结尾的宿主超过 40 个字段或 1 个固有实现块时，按存量上限检查。
+
+`xtask/architecture-baseline.txt` 按依赖边、文件与引用库、类型或宿主计数记录存量。失败时优先修正新增代码。迁移后在同一变更中删除已消除的条目、调低计数。确需增加例外时在评审中说明原因。工具不展开宏、不解析间接重导出，也不能判断运行时借用和服务生命周期，仍需按第 3、5 节评审。

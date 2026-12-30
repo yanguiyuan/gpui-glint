@@ -163,7 +163,9 @@ impl AgentWorkspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.page = crate::Page::Calendar;
                             this.layout.show_auxiliary_sidebar = true;
-                            this.edit_schedule(id, cx);
+                            this.schedule
+                                .view
+                                .update(cx, |view, cx| view.edit_schedule(id, cx));
                             this.refresh_calendar(cx);
                             cx.notify();
                         })),

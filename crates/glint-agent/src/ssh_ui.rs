@@ -1,50 +1,67 @@
 //! Connect to a remote directory without mounting or copying the workspace.
 use super::*;
-use gpui_glint::components::InputField;
+use gpui_glint::components::{InputField, TaskSlot};
 
-pub struct State {
-    pub open: bool,
+pub(super) enum SshEvent {
+    Connected(PathBuf),
+    Cancelled,
+}
+
+impl gpui::EventEmitter<SshEvent> for SshDialog {}
+
+pub(super) struct SshDialog {
+    return_focus: Option<gpui::FocusHandle>,
     host: Entity<TextEntry>,
     directory: Entity<TextEntry>,
-    task: Option<Task<()>>,
+    task: TaskSlot,
     error: Option<String>,
 }
-impl State {
-    pub fn new(cx: &mut Context<AgentWorkspace>) -> Self {
+impl SshDialog {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            open: false,
+            return_focus: None,
             host: cx.new(|cx| TextEntry::new(cx, "ssh user@example.com", "")),
             directory: cx.new(|cx| TextEntry::new(cx, "远程目录，例如 ~/projects/demo", "~")),
-            task: None,
+            task: TaskSlot::default(),
             error: None,
         }
     }
-}
-impl AgentWorkspace {
-    pub(crate) fn open_ssh_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace_picker = None;
-        self.ssh_ui.open = true;
-        self.ssh_ui.error = None;
-        window.focus(&self.ssh_ui.host.focus_handle(cx), cx);
+    pub(super) fn is_open(&self) -> bool {
+        self.return_focus.is_some()
+    }
+
+    pub(super) fn open(
+        &mut self,
+        focus: gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_focus = Some(focus);
+        self.error = None;
+        window.focus(&self.host.focus_handle(cx), cx);
         cx.notify();
     }
+
     fn close_ssh_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ssh_ui.task = None;
-        self.ssh_ui.open = false;
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.task.cancel();
+        if let Some(focus) = self.return_focus.take() {
+            window.focus(&focus, cx);
+            cx.emit(SshEvent::Cancelled);
+        }
         cx.notify();
     }
+
     fn connect_ssh_project(&mut self, cx: &mut Context<Self>) {
-        if self.ssh_ui.task.is_some() {
+        if !self.is_open() || self.task.is_loading() {
             return;
         }
         let remote = match ssh_project::Remote::parse(
-            self.ssh_ui.host.read(cx).value(),
-            self.ssh_ui.directory.read(cx).value(),
+            self.host.read(cx).value(),
+            self.directory.read(cx).value(),
         ) {
             Ok(remote) => remote,
             Err(error) => {
-                self.ssh_ui.error = Some(error);
+                self.error = Some(error);
                 cx.notify();
                 return;
             }
@@ -52,65 +69,71 @@ impl AgentWorkspace {
         let job = match provider::Job::start(remote.connect()) {
             Ok(job) => job,
             Err(error) => {
-                self.ssh_ui.error = Some(error);
+                self.error = Some(error);
                 cx.notify();
                 return;
             }
         };
-        self.ssh_ui.error = None;
-        self.ssh_ui.task = Some(cx.spawn(async move |weak, cx| {
+        self.error = None;
+        let generation = self.task.begin();
+        let task = cx.spawn(async move |weak, cx| {
             let result = job.result().await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.ssh_ui.task.take() {
-                    task.detach();
+                if !this.task.finish(generation) {
+                    return;
                 }
                 match result {
                     Ok(remote) => {
-                        this.ssh_ui.open = false;
-                        this.choose_project(remote.uri(), cx);
+                        this.return_focus = None;
+                        cx.emit(SshEvent::Connected(remote.uri()));
                     }
-                    Err(error) => this.ssh_ui.error = Some(error),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.task.attach(generation, task);
         cx.notify();
     }
-    pub(crate) fn ssh_project_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+}
+
+impl Render for SshDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = gpui_glint::theme::active_theme(cx);
         let weak_cancel = cx.entity().downgrade();
         let weak_submit = cx.entity().downgrade();
-        let busy = self.ssh_ui.task.is_some();
+        let busy = self.task.is_loading();
         gpui_glint::components::FormDialog::new("ssh-project-dialog", "打开 SSH 项目")
             .width(520.)
-            .theme(self.theme(cx))
+            .theme(theme)
             .child(
                 InputField::new("SSH 连接")
                     .label("SSH 连接")
-                    .control(self.ssh_ui.host.clone())
-                    .theme(self.theme(cx))
+                    .control(self.host.clone())
+                    .theme(theme)
                     .render(),
             )
             .child(
                 InputField::new("远程项目目录")
                     .label("远程项目目录")
-                    .control(self.ssh_ui.directory.clone())
-                    .theme(self.theme(cx))
+                    .control(self.directory.clone())
+                    .theme(theme)
                     .render(),
             )
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(self.theme(cx).palette().text_muted))
+                    .text_color(rgb(theme.palette().text_muted))
                     .child("使用系统 SSH 密钥、ssh-agent 和 ~/.ssh/config。远端需要 python3；留空目录或填写 ~ 将打开远程主目录。"),
             )
-            .error(self.ssh_ui.error.clone())
+            .error(self.error.clone())
             .submit_label(if busy { "连接中…" } else { "连接并打开" })
             .submit_disabled(busy)
             .cancel_debug_selector("cancel-ssh-project")
             .submit_debug_selector("connect-ssh-project")
             .focus_handles([
-                self.ssh_ui.host.focus_handle(cx),
-                self.ssh_ui.directory.focus_handle(cx),
+                self.host.focus_handle(cx),
+                self.directory.focus_handle(cx),
             ])
             .on_cancel(move |window, cx| {
                 let _ = weak_cancel.update(cx, |this, cx| this.close_ssh_project(window, cx));
@@ -147,24 +170,29 @@ mod tests {
         let open = window.debug_bounds("open-ssh-project").unwrap();
         window.simulate_click(open.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| assert!(h.ssh_ui.open));
-        host.update(window, |h, cx| {
-            h.ssh_ui.host.update(cx, |input, cx| {
+        let dialog = host.read_with(window, |h, _| h.ssh_dialog.clone());
+        dialog.update(window, |d, cx| {
+            assert!(d.is_open());
+            d.host.update(cx, |input, cx| {
                 input.set_value("ssh -o Bad=option host", cx)
             })
         });
         let connect = window.debug_bounds("connect-ssh-project").unwrap();
         window.simulate_click(connect.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert!(h.ssh_ui.error.is_some());
-            assert!(h.ssh_ui.task.is_none());
+        dialog.read_with(window, |d, _| {
+            assert!(d.error.is_some());
+            assert!(!d.task.is_loading());
         });
+        // Simulate an in-flight connection without contacting a remote host.
+        let pending = dialog.update(window, |d, _| d.task.begin());
         let cancel = window.debug_bounds("cancel-ssh-project").unwrap();
         window.simulate_click(cancel.center(), gpui::Modifiers::default());
         window.run_until_parked();
+        assert!(window.debug_bounds("connect-ssh-project").is_none());
+        dialog.update(window, |d, _| assert!(!d.task.finish(pending)));
         host.read_with(window, |h, cx| {
-            assert!(!h.ssh_ui.open);
+            assert!(!h.ssh_dialog.read(cx).is_open());
             assert_eq!(h.composer.read(cx).value(cx).as_ref(), "keep draft");
             assert!(h.history.active().project.is_none());
         });

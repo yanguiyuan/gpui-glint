@@ -447,7 +447,7 @@ impl AgentWorkspace {
                 Bar::text("伙伴", format!("{} 个伙伴", self.cached_partners(cx).len()))
             }
             Page::Channels => self.channels.status_bar(),
-            Page::Calendar => self.schedule.status_bar(cx),
+            Page::Calendar => self.schedule.view.read(cx).status_bar(cx),
             Page::Workflows => self.workflow_ui.read(cx).status_bar(),
             Page::Settings => Bar::text(
                 format!("设置  ›  {}", self.provider_settings.section.title()),
@@ -873,7 +873,7 @@ impl Render for AgentWorkspace {
                     } else if self.page == crate::Page::Settings {
                         self.settings_sidebar(cx).into_any_element()
                     } else if self.page == crate::Page::Calendar {
-                        self.calendar_sidebar(cx).into_any_element()
+                        self.schedule.sidebar.clone().into_any_element()
                     } else if self.page == Page::Chat {
                         self.sidebar(cx).into_any_element()
                     } else {
@@ -902,7 +902,7 @@ impl Render for AgentWorkspace {
                     } else if self.page == crate::Page::Settings {
                         self.settings_page(cx)
                     } else if self.page == crate::Page::Calendar {
-                        self.calendar_page(cx)
+                        div().size_full().child(self.schedule.view.clone())
                     } else if self.page == crate::Page::Workflows {
                         div().size_full().child(self.workflow_ui.clone())
                     } else {
@@ -1100,8 +1100,8 @@ impl Render for AgentWorkspace {
                         .into_any_element()
                 }
             })
-            .when(self.ssh_ui.open, |root| {
-                root.child(self.ssh_project_dialog(cx))
+            .when(self.ssh_dialog.read(cx).is_open(), |root| {
+                root.child(self.ssh_dialog.clone())
             })
             .when(self.project_actions.editor.is_some(), |root| {
                 root.child(self.project_action_editor(window, cx))

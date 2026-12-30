@@ -288,7 +288,7 @@ impl Render for TableTabView {
                         .justify_center()
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
-                        .child(if self.loading {
+                        .child(if self.load.is_loading() {
                             "正在加载数据…".to_owned()
                         } else {
                             self.error

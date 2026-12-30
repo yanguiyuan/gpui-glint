@@ -286,6 +286,30 @@ pub struct WorkItemDetail {
     pub transitions: Vec<TransitionOption>,
 }
 
+impl WorkItemDetail {
+    pub(crate) fn merge_enrichment(&mut self, blocks: Vec<EnrichResult>) {
+        for block in blocks {
+            for link in block.web_links {
+                let url = link.url.trim();
+                if !url.is_empty() && !self.item.web_links.iter().any(|x| x.url.trim() == url) {
+                    self.item.web_links.push(link);
+                }
+            }
+            for field in block.fields {
+                if !field.name.trim().is_empty()
+                    && !field.value.trim().is_empty()
+                    && !self
+                        .fields
+                        .iter()
+                        .any(|x| x.name == field.name && x.value == field.value)
+                {
+                    self.fields.push(field);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListRequest {
     pub view_id: String,

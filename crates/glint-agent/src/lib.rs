@@ -117,7 +117,7 @@ use gpui::{
 };
 use gpui_glint::{
     components::{
-        AppLayout, Button, ButtonKind, ButtonSize, Calendar, CalendarEvent, Composer, ComposerChip,
+        AppLayout, Button, ButtonKind, ButtonSize, Composer, ComposerChip,
         ComposerContextEntry, ComposerContextSection, ComposerEvent, ComposerSubmission,
         GlintAssets, GroupList, GroupListEvent, Icon, IconButton, Popover, SearchInput,
         SegmentOption, SegmentedControl, ShimmerText, TextEntry, Tooltip, bind_composer_keys,
@@ -257,7 +257,7 @@ pub struct AgentWorkspace {
     terminal_ui: terminal_ui::State,
     background_tasks: background_tasks_ui::State,
     project_actions: project_actions::State,
-    ssh_ui: ssh_ui::State,
+    ssh_dialog: Entity<ssh_ui::SshDialog>,
     channels: channels::ui::State,
     page: crate::Page,
     host_tools: Option<std::sync::Arc<dyn host_tools::HostTools>>,
@@ -270,7 +270,7 @@ pub struct AgentWorkspace {
     queued_requests: std::collections::HashMap<u64, (Uuid, provider::Config)>,
     group_list: Entity<GroupList>,
     session_context_menu: Option<project_ui::SessionContextMenu>,
-    schedule: schedule_ui::State,
+    schedule: schedule_ui::ScheduleHost,
     workflow_ui: Entity<workflow_ui::WorkflowView>,
 
     vault: Entity<glint_vault::VaultPage>,
@@ -632,7 +632,7 @@ impl AgentWorkspace {
             memory_ui::MemoryView::new(memory.clone(), initial_memory_project, cx)
         });
         let group_list = cx.new(|_| GroupList::new(project_ui::session_groups(&history, "", None)));
-        let schedule = schedule_ui::State::new(&path, cx);
+        let schedule = schedule_ui::ScheduleHost::new(&path, cx);
         let workflow_ui = cx.new(|cx| workflow_ui::WorkflowView::new(&path, cx));
         let draft = history.active().draft.clone();
         let initial_external = history
@@ -719,8 +719,15 @@ impl AgentWorkspace {
                 }
             },
         );
+        let ssh_dialog = cx.new(ssh_ui::SshDialog::new);
         let mut subscriptions = vec![
             recall_subscription,
+            cx.subscribe(&ssh_dialog, |this, _, event: &ssh_ui::SshEvent, cx| {
+                if let ssh_ui::SshEvent::Connected(path) = event {
+                    this.choose_project(path.clone(), cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe(&outline, |this, _, event: &outline::Jump, cx| {
                 this.layout.message_layout.pin = None;
                 this.layout.scroll.scroll_to_top_of_item(event.0);
@@ -816,15 +823,7 @@ impl AgentWorkspace {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&schedule.calendar, |this, _, event: &CalendarEvent, cx| {
-                match event {
-                    CalendarEvent::DateSelected(_) => {
-                        this.schedule.editor.open = false;
-                    }
-                    CalendarEvent::MonthChanged(_) => {}
-                }
-                cx.notify();
-            }),
+            cx.subscribe(&schedule.view, Self::handle_schedule_event),
             cx.subscribe(
                 &composer,
                 |this, _, event: &ComposerEvent, cx| match event {
@@ -1092,7 +1091,7 @@ impl AgentWorkspace {
             terminal_ui: terminal_ui::State::new(history.terminal_default_position),
             background_tasks: Default::default(),
             project_actions: project_actions::State::new(&path, cx),
-            ssh_ui: ssh_ui::State::new(cx),
+            ssh_dialog,
             channels: channels::ui::State::new(&path, cx),
             host_tools: None,
             focus: cx.focus_handle(),

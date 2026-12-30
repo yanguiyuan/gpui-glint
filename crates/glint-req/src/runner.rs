@@ -432,15 +432,25 @@ pub fn fetch_list(
     source: &SourceConfig,
     req: &ListRequest,
 ) -> Result<ListResponse, String> {
+    let resp = read_list(db_path, source, req)?;
+    if source.kind == SourceKind::Plugin {
+        let _ = storage::save_cached_list(db_path, source.id, &req.view_id, &resp);
+    }
+    Ok(resp)
+}
+
+/// UI callers must verify the request is current before updating the shared cache.
+pub(crate) fn read_list(
+    db_path: &Path,
+    source: &SourceConfig,
+    req: &ListRequest,
+) -> Result<ListResponse, String> {
     match source.kind {
         SourceKind::Local => storage::local_list(db_path, source.id, &req.view_id),
         SourceKind::Plugin => {
             let input = serde_json::to_value(req).map_err(|e| e.to_string())?;
             let val = invoke_plugin_hook(source, HOOK_LIST, input)?;
-            let resp: ListResponse =
-                serde_json::from_value(val).map_err(|e| format!("解析工作项列表失败：{e}"))?;
-            let _ = storage::save_cached_list(db_path, source.id, &req.view_id, &resp);
-            Ok(resp)
+            serde_json::from_value(val).map_err(|e| format!("解析工作项列表失败：{e}"))
         }
     }
 }

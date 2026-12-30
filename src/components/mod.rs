@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod apple_preview;
 mod background_tasks;
+mod task_slot;
+pub use task_slot::TaskSlot;
 mod badge;
 mod blueprint;
 pub use blueprint::{
