@@ -6,7 +6,7 @@
 
 use crate::ast_engine::run_ast_grep_rules;
 use crate::diff_collector::collect_diffs;
-use crate::engine::{dispatch_rules_for_file, run_pattern_rules};
+use crate::engine::CompiledRuleSet;
 use crate::fingerprint::resolve_repo_fingerprint;
 use crate::model::{DiffFilterMode, ReviewRule, ReviewTarget, RuleEngine, RuleScope, Severity};
 use crate::pack_sync::{bind_pack_to_project, subscribe_pack};
@@ -752,14 +752,19 @@ fn handle_run_review(
     let mut ast_rule_ids = std::collections::HashSet::new();
     let mut active_ast_rules: Vec<&ReviewRule> = Vec::new();
 
+    let compiled_rules = CompiledRuleSet::new(&rules);
     for file in &files {
-        let (pattern_rules, ast_rules, _) = dispatch_rules_for_file(file, &rules);
-        for r in &pattern_rules {
-            pattern_rule_ids.insert(r.id.clone());
+        let dispatched = compiled_rules.dispatch_for_file(file);
+        for r in &dispatched.pattern_rules {
+            pattern_rule_ids.insert(r.rule().id.clone());
         }
-        findings.extend(run_pattern_rules(file, &pattern_rules, DiffFilterMode::Added));
+        findings.extend(compiled_rules.run_pattern_rules(
+            file,
+            &dispatched.pattern_rules,
+            DiffFilterMode::Added,
+        ));
 
-        for r in ast_rules {
+        for r in dispatched.ast_rules {
             if ast_rule_ids.insert(r.id.clone()) {
                 active_ast_rules.push(r);
             }

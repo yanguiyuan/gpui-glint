@@ -773,22 +773,27 @@ impl ReviewWorkspace {
                     let mut ai_cached_findings = 0usize;
                     let mut ai_cached_model: Option<String> = None;
 
+                    let compiled_rules = engine::CompiledRuleSet::new(&scan_rules);
                     for file in &files {
-                        let (pattern_rules, ast_rules, ai_rules) =
-                            engine::dispatch_rules_for_file(file, &scan_rules);
-                        for r in &pattern_rules {
-                            applied_pattern_ids.insert(r.id.clone());
+                        let dispatched = compiled_rules.dispatch_for_file(file);
+                        for r in &dispatched.pattern_rules {
+                            applied_pattern_ids.insert(r.rule().id.clone());
                         }
-                        for f in engine::run_pattern_rules(file, &pattern_rules, filter_mode) {
+                        for f in compiled_rules.run_pattern_rules(
+                            file,
+                            &dispatched.pattern_rules,
+                            filter_mode,
+                        ) {
                             if !suppressed.contains(&f.fingerprint) {
                                 findings.push(f);
                             }
                         }
-                        for r in ast_rules {
+                        for r in dispatched.ast_rules {
                             if applied_ast_ids.insert(r.id.clone()) {
                                 matched_ast_rules.push(r.clone());
                             }
                         }
+                        let ai_rules = dispatched.ai_rules;
                         if include_ai && !ai_rules.is_empty() {
                             for r in &ai_rules {
                                 applied_ai_ids.insert(r.id.clone());
