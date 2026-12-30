@@ -1741,3 +1741,61 @@
             assert_eq!(doc.blocks[1].kind(), super::DocumentBlockKind::Code);
         });
     }
+
+    #[gpui::test]
+    fn web_link_icons_builder_rebuilds_initial_and_streamed_preview_views(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use gpui::{px, size};
+
+        let (doc, window) = cx.add_window_view(|_, cx| {
+            DocumentEditor::new(cx, "- 参考（[新浪](https://news.sina.com.cn)）。")
+                .web_link_icons(true)
+                .embedded_preview()
+        });
+        window.simulate_resize(size(px(640.), px(320.)));
+        window.run_until_parked();
+
+        doc.read_with(window, |doc, cx| {
+            let block_id = doc.blocks[0].id;
+            let inline = &doc.views[&block_id].inline;
+            let slot = inline
+                .iter()
+                .find_map(|card| {
+                    card.read(cx)
+                        .web_link_icon_slot_for_test("https://news.sina.com.cn")
+                })
+                .expect("initial markdown link should be rendered in an inline CodeCard");
+            assert!(slot.0, "CodeCard.web_link_icons should be enabled");
+            assert!(slot.1, "RichText.has_web_link_icons should be enabled");
+            assert!(slot.2 > 0, "expected reserved icon slot before web link");
+        });
+
+        let (streamed, window2) = cx.add_window_view(|_, cx| {
+            DocumentEditor::new(cx, "")
+                .web_link_icons(true)
+                .embedded_preview()
+        });
+        window2.simulate_resize(size(px(640.), px(320.)));
+        window2.run_until_parked();
+        streamed.update(window2, |doc, cx| {
+            doc.sync_preview_markdown("来源（[百度](https://www.baidu.com)）。", cx);
+        });
+        window2.run_until_parked();
+
+        streamed.read_with(window2, |doc, cx| {
+            let block_id = doc.blocks[0].id;
+            let inline = &doc.views[&block_id].inline;
+            let slot = inline
+                .iter()
+                .find_map(|card| {
+                    card.read(cx)
+                        .web_link_icon_slot_for_test("https://www.baidu.com")
+                })
+                .expect("streamed markdown link should be rendered in an inline CodeCard");
+            assert!(slot.0, "CodeCard.web_link_icons should be enabled");
+            assert!(slot.1, "RichText.has_web_link_icons should be enabled");
+            assert!(slot.2 > 0, "expected reserved icon slot before web link");
+        });
+    }

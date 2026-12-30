@@ -7,6 +7,17 @@ impl CodeCard {
         self
     }
 
+    #[cfg(all(test, feature = "markdown"))]
+    pub(crate) fn web_link_icon_slot_for_test(&self, url: &str) -> Option<(bool, bool, usize)> {
+        let rich = self.rich.as_ref()?;
+        let (range, _) = rich.web_links().find(|(_, link)| *link == url)?;
+        Some((
+            self.web_link_icons,
+            rich.has_web_link_icons(),
+            rich.icon_slot(range.start),
+        ))
+    }
+
     #[cfg(feature = "markdown")]
     pub(crate) fn rich_text(mut self, markdown: &str) -> Self {
         let rich = RichText::parse_with_web_link_icons(markdown, self.web_link_icons);
