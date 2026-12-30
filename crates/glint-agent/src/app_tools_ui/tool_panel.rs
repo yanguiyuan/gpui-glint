@@ -11,6 +11,7 @@ impl AgentWorkspace {
         let theme = self.theme(cx);
         let p = theme.palette();
         let mut cache = self.tool_panels.borrow_mut();
+        let mut pending_favicons = None;
         let signature = tool_signature(record);
         let is_edit = matches!(record.call.name.as_str(), "write_file" | "replace_in_file")
             || record.change.is_some();
@@ -83,6 +84,17 @@ impl AgentWorkspace {
                 && !record.call.name.starts_with("glint_review_")
                 && tool_succeeded(record))
             .then(|| record.clone());
+            let web_search_record = (record.call.name == "web_search" && tool_succeeded(record))
+                .then(|| record.clone());
+            let web_search_parsed = web_search_record
+                .as_ref()
+                .and_then(crate::web_search_tool_ui::parse_web_search);
+            if let Some(parsed) = &web_search_parsed {
+                let urls = crate::web_search_tool_ui::favicon_urls(parsed);
+                if !urls.is_empty() {
+                    pending_favicons = Some((urls, entry.panel.downgrade()));
+                }
+            }
             // A running call with nothing to show yet renders a skeleton where
             // the "waiting for the tool" placeholder sentence used to sit.
             let pending_body = record.result == "执行中…"
@@ -550,6 +562,31 @@ impl AgentWorkspace {
                         },
                         cx,
                     );
+                } else if let Some(parsed) = web_search_parsed.clone() {
+                    let summary = presentation.summary.clone();
+                    panel.set_summary_content(
+                        move |_, _| {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().truncate().child(summary.clone()))
+                                .when_some(
+                                    crate::web_search_tool_ui::render_site_avatar_group(
+                                        &parsed.items,
+                                        20.,
+                                        6,
+                                        p.canvas,
+                                        theme,
+                                    ),
+                                    |row, group| row.child(group),
+                                )
+                                .into_any_element()
+                        },
+                        cx,
+                    );
                 }
                 panel.set_content(
                     move |_, cx| {
@@ -825,6 +862,20 @@ impl AgentWorkspace {
                             {
                                 return api_preview;
                             }
+                            if !pending_body
+                                && let Some(ws_preview) = web_search_record.as_ref().and_then(
+                                    |rec| {
+                                        crate::web_search_tool_ui::render_web_search_tool_preview(
+                                            rec,
+                                            &result_scroll,
+                                            &output_scrollbar,
+                                            theme,
+                                        )
+                                    },
+                                )
+                            {
+                                return ws_preview;
+                            }
                             div()
                                 .relative()
                                 .w_full()
@@ -890,6 +941,10 @@ impl AgentWorkspace {
         let panel = entry.panel.clone();
         if inserted {
             self.prune_tool_panels(&mut cache, &panel_key);
+        }
+        drop(cache);
+        if let Some((urls, panel_weak)) = pending_favicons {
+            crate::web_search_tool_ui::ensure_favicons_loaded(urls, panel_weak, cx);
         }
         panel
     }

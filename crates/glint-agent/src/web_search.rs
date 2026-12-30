@@ -459,6 +459,7 @@ fn format_response(parsed: Value, query: Option<&str>, need_content: bool) -> Re
             "title",
             "url",
             "site_name",
+            "site_icon",
             "date",
             "authority",
             "rerank_score",
@@ -1028,6 +1029,7 @@ mod tests {
                 "title": "DeepSeek News",
                 "url": "https://example.com/news",
                 "site_name": "Example",
+                "site_icon": "https://example.com/favicon.ico",
                 "date": "2026-12-31T08:00:00+08:00",
                 "authority": 3,
                 "rerank_score": 2.5,
@@ -1050,6 +1052,7 @@ mod tests {
         .unwrap();
         let out: Value = serde_json::from_str(&res).unwrap();
         assert_eq!(out["total"], 1);
+        assert_eq!(out["results"][0]["site_icon"], "https://example.com/favicon.ico");
         assert_eq!(out["truncated"], true);
         assert_eq!(out["results"][0]["content_truncated"], true);
         assert!(out["results"][0]["content"].as_str().unwrap().chars().count() <= MAX_ITEM_CONTENT_CHARS + 1);

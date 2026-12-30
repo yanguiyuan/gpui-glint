@@ -98,6 +98,7 @@ mod todo;
 mod tool_registry;
 mod tools;
 mod web_search;
+mod web_search_tool_ui;
 mod trajectory;
 mod undo;
 mod workflow;
