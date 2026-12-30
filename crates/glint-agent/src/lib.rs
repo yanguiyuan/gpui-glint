@@ -255,7 +255,7 @@ pub struct AgentWorkspace {
     project_workspace_seq: u64,
     project_tabs_ui: projects_page::ProjectTabsUiState,
     terminal_ui: terminal_ui::State,
-    background_tasks: background_tasks_ui::State,
+    background_tasks: background_tasks_ui::BackgroundTasksHost,
     project_actions: project_actions::State,
     ssh_dialog: Entity<ssh_ui::SshDialog>,
     channels: channels::ui::State,
@@ -316,8 +316,7 @@ pub struct AgentWorkspace {
     quick_reply_jobs: std::collections::HashMap<Uuid, Task<()>>,
     save: storage::SaveState,
     context_models: Option<Task<()>>,
-    partners_ui: partner_ui::State,
-    partner_worker: Option<Task<()>>,
+    partners_ui: partner_ui::PartnerHost,
     memory_runtime: MemoryRuntime,
     memory_ui: Entity<memory_ui::MemoryView>,
     skills_ui: Entity<skills_ui::SkillsView>,
@@ -720,7 +719,16 @@ impl AgentWorkspace {
             },
         );
         let ssh_dialog = cx.new(ssh_ui::SshDialog::new);
+        let focus = cx.focus_handle();
+        let partners_ui = partner_ui::PartnerHost::new(
+            path.clone(),
+            schedule.schedules.clone(),
+            focus.clone(),
+            composer.focus_handle(cx),
+            cx,
+        );
         let mut subscriptions = vec![
+            cx.subscribe(&partners_ui.view, Self::handle_partner_event),
             recall_subscription,
             cx.subscribe(&ssh_dialog, |this, _, event: &ssh_ui::SshEvent, cx| {
                 if let ssh_ui::SshEvent::Connected(path) = event {
@@ -1089,12 +1097,12 @@ impl AgentWorkspace {
             project_workspace_seq: 0,
             project_tabs_ui: projects_page::ProjectTabsUiState::default(),
             terminal_ui: terminal_ui::State::new(history.terminal_default_position),
-            background_tasks: Default::default(),
+            background_tasks: background_tasks_ui::BackgroundTasksHost::new(cx),
             project_actions: project_actions::State::new(&path, cx),
             ssh_dialog,
             channels: channels::ui::State::new(&path, cx),
             host_tools: None,
-            focus: cx.focus_handle(),
+            focus,
             host_shell: None,
             host_split_pane: false,
             page: crate::Page::Chat,
@@ -1179,8 +1187,7 @@ impl AgentWorkspace {
             quick_reply_jobs: Default::default(),
             save: storage::SaveState::new(&path),
             context_models: None,
-            partners_ui: partner_ui::State::new(cx),
-            partner_worker: None,
+            partners_ui,
             memory_runtime: MemoryRuntime {
                 repository: memory,
                 recall_runner,

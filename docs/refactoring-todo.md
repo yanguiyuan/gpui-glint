@@ -99,12 +99,13 @@
   - [x] **第五波 B**：`request_config_ui.rs`（675 行）+ `pair_ui.rs` 表格状态与单测 → `request_config_ui/{mod,pairs,views,host,tests}.rs`（独立 `RequestConfigView` + `RequestConfigEvent` + `RequestConfigHostContext` + `PairTableContext`，移除 23 个分散宿主字段，分离 `row_subscriptions`/`table_subscriptions`，零反向引用）
   - [x] **第六波**：`plugin_ui/request_config.rs`（700 行）→ `plugin_ui/{before_actions,host}.rs`（独立 `BeforeActionsView` + `BeforeActionsEvent` + `BeforeActionsHostContext`，直挂 `RequestConfigView` Tab 5，消除 `before_actions_view` 临时通道与 `environment_settings` `RefCell`，3 个安装级设置辅助方法并入 `detail_extensions.rs`）；剩余 `impl Workbench` 文件（`request_editor.rs`、`request_execution.rs`、`request_window.rs`、`background_tasks_ui.rs`、`mcp_ui/`）均为薄 L1 协调/调度/RPC 层，不再持有独立 UI 视图。
   - [ ] `mcp_ui/`、`background_tasks_ui.rs`、`plugin_ui/`
-- [x] **P2-API-2 清理反向耦合与补齐事件协议**：已将 `json_picker.rs` 拆分为纯 L3 `json_path.rs`（零 `use gpui`）与单向 L2 `json_picker_ui.rs`（`ExtractorCell` + `ExtractorCellEvent`），实现全 crate **0 处 `WeakEntity<Workbench>`**；并已确认 `directory_ui.rs`、`proxy_capture_ui.rs`、`request_preview_ui.rs`、`tool_history_sidebar.rs`、`version_diff.rs` 均为无反向引用的独立实体。
+- [x] **P2-API-2 清理反向耦合与补齐事件协议**：已将 `json_picker.rs` 拆分为纯 L3 `json_path.rs`（零 `use gpui`）与单向 L2 `json_picker_ui.rs`（`ExtractorCell` + `ExtractorCellEvent`），实现全 crate **0 处 `WeakEntity<Workbench>`**；并已确认 `directory_ui.rs`、`proxy_capture_ui.rs`、`request_preview_ui.rs`、`tool_history_ui/`、`version_diff.rs` 均为无反向引用的独立实体。
 
-### 4.3 `crates/glint-agent`（`AgentWorkspace` 85 字段，64 个 `impl` 文件共 41,770 行）
+### 4.3 `crates/glint-agent`（宿主规模上限见 `xtask/architecture-baseline.txt`）
 
 - [ ] **P2-AGENT-1 剩余整页与大型面板实体化**（接续已完成的 `WorkflowView`、`ExternalAgentView`、`McpView`、`MemoryView`、`SkillsView`）：
-  - `provider_ui/`、`partner_ui.rs`（1,643 行）、`schedule_ui.rs`、`channels/ui.rs`、`ssh_ui.rs`、`git_ui.rs`（1,712 行）、`project_ui.rs`（1,775 行）、`edits_ui/`、`subagent_ui.rs`。
+  - 已迁移 `ScheduleView` 与 `ScheduleSidebar`、`SshDialog`、`BackgroundTasksView`、`PartnerView` 与 `PartnerSidebar`。后台调度、伙伴工作线程与跨页任务跳转由宿主协调。
+  - 待迁移 `provider_ui/`、`channels/ui.rs`、`git_ui.rs`、`project_ui.rs`、`edits_ui/`、`subagent_ui.rs`。
 - [x] **P2-AGENT-2 消除子视图反向持有 `WeakEntity<AgentWorkspace>`**：
   - `edits_ui/file_diff.rs`（`FileDiff` + `Summary`）：全部改为 `FileDiffEvent` / `SummaryEvent` + 宿主订阅与 `stage_checked`/`stage_busy` 下推，并消除 `FileDiff::render` 内重入 `workspace.update(...)`。
   - `subagent_ui.rs`（`Summary`）：改为 `SubagentSummaryEvent::Open` + 宿主订阅，并顺带迁移至全局 `ActiveTheme`。
@@ -154,7 +155,7 @@
 
 - [ ] **P3-5 按 crate 批量重命名缺失 `_ui` 后缀的视图文件**：
   - [x] **`glint-db`**：已完成全部旧文件清理（`panels.rs`、`cell_editing.rs`、`connection_dialog.rs`、`links.rs`、`tabs.rs`、`connections.rs`、`render.rs`），所有 L2 视图文件统一为 `*_ui` 后缀
-  - **`glint-api`**：`mcp_result_view.rs`、`request_editor.rs`、`request_window.rs`、`tool_history_sidebar.rs`、`version_diff.rs`、`version_history.rs`、`ui_helpers.rs`（已清理 `json_picker.rs`、`history_ui.rs`、`version_tags.rs`）
+  - **`glint-api`**：`mcp_result_view.rs`、`request_editor.rs`、`request_window.rs`、`version_diff.rs`、`version_history.rs`、`ui_helpers.rs`（已清理 `json_picker.rs`、`history_ui.rs`、`version_tags.rs`，`tool_history_sidebar.rs` 已迁入 `tool_history_ui/`）
   - **`glint-agent`**：`conversation_view.rs`、`file_preview.rs`、`trajectory.rs`、`project_actions.rs`、`workspace_chrome.rs`、`side_chat.rs`、`system_feed.rs`、`message_retry.rs`、`history_rows.rs`、`command_output.rs`、`commit_message.rs`、`outline.rs`、`quick_replies.rs`、`project_context.rs`、`project_grouping.rs`、`channels/ui.rs`
   - **`glint-ide`**：`conflict_view.rs`、`workspace/` 下各视图文件
   - **`glint-app`**：`detail.rs`、`doctor.rs`、`jobs.rs`、`list_view.rs`、`row_view.rs`、`sidebar.rs`、`sources.rs`

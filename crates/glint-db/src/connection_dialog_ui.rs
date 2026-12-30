@@ -1,10 +1,10 @@
 use crate::driver;
 use crate::dsn::parse_dsn;
 use crate::model::{ConnectionConfig, DbKind};
-use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Task, Window, div, prelude::*, px, rgb};
+use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px, rgb};
 use gpui_glint::components::{
     Button, ButtonKind, ButtonSize, FieldRow, SegmentOption, SegmentedControl, SideDrawer,
-    TextEntry, ToastKind,
+    TaskSlot, TextEntry, ToastKind,
 };
 use gpui_glint::theme::{ThemePreset, active_theme};
 use uuid::Uuid;
@@ -26,11 +26,11 @@ pub struct ConnectionDialog {
     database: Entity<TextEntry>,
     username: Entity<TextEntry>,
     password: Entity<TextEntry>,
-    testing: bool,
+    test: TaskSlot,
     test_status: Option<Result<String, String>>,
     parse_hint: Option<String>,
     error: Option<String>,
-    _test_task: Option<Task<()>>,
+    test_inputs: Vec<Subscription>,
 }
 
 impl EventEmitter<ConnectionDialogEvent> for ConnectionDialog {}
@@ -84,11 +84,11 @@ impl ConnectionDialog {
             database,
             username,
             password,
-            testing: false,
+            test: TaskSlot::default(),
             test_status: None,
             parse_hint: None,
             error: None,
-            _test_task: None,
+            test_inputs: Vec::new(),
         }
     }
 
@@ -105,7 +105,7 @@ impl ConnectionDialog {
         };
         self.kind = parsed.kind;
         self.error = None;
-        self.test_status = None;
+        self.clear_test();
 
         if parsed.kind.is_file_based() {
             let fp = parsed.file_path.clone();
@@ -159,7 +159,7 @@ impl ConnectionDialog {
             return;
         }
         self.kind = kind;
-        self.test_status = None;
+        self.clear_test();
         self.parse_hint = None;
         self.error = None;
         let cur_name = self.name.read(cx).value().trim().to_owned();
@@ -227,7 +227,14 @@ impl ConnectionDialog {
         Ok(cfg)
     }
 
+    fn clear_test(&mut self) {
+        self.test.cancel();
+        self.test_inputs.clear();
+        self.test_status = None;
+    }
+
     fn test_connection(&mut self, cx: &mut Context<Self>) {
+        self.clear_test();
         let config = match self.to_config(cx) {
             Ok(c) => c,
             Err(err) => {
@@ -237,27 +244,45 @@ impl ConnectionDialog {
             }
         };
         self.error = None;
-        self.testing = true;
-        self.test_status = None;
+        let generation = self.test.begin();
+        // Ignore focus and selection notifications. Invalidate both pending and
+        // completed tests when an actual connection parameter changes.
+        self.test_inputs = [
+            &self.file_path, &self.host, &self.port, &self.database, &self.username, &self.password,
+        ]
+        .into_iter()
+        .map(|field| {
+            let tested = field.read(cx).value().to_owned();
+            cx.observe(field, move |this, field, cx| {
+                if field.read(cx).value() != tested {
+                    this.clear_test();
+                    cx.notify();
+                }
+            })
+        })
+        .collect();
         cx.notify();
 
-        self._test_task = Some(cx.spawn(async move |weak, cx| {
+        let task = cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { driver::test_connection(&config) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.testing = false;
+                if !this.test.finish(generation) {
+                    return;
+                }
                 this.test_status = Some(result);
                 cx.notify();
             });
-        }));
+        });
+        self.test.attach(generation, task);
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
         match self.to_config(cx) {
             Ok(config) => {
-                self._test_task = None;
+                self.clear_test();
                 cx.emit(ConnectionDialogEvent::Saved(config));
             }
             Err(err) => {
@@ -268,7 +293,7 @@ impl ConnectionDialog {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        self._test_task = None;
+        self.clear_test();
         cx.emit(ConnectionDialogEvent::Closed);
     }
 
@@ -480,7 +505,7 @@ impl Render for ConnectionDialog {
             .justify_between()
             .gap_2()
             .child(
-                Button::new(if self.testing {
+                Button::new(if self.test.is_loading() {
                     "测试中…"
                 } else {
                     "测试连接"
@@ -490,7 +515,7 @@ impl Render for ConnectionDialog {
                 .theme(theme)
                 .render()
                 .debug_selector(|| "db-dialog-test".into())
-                .when(!self.testing, |b| {
+                .when(!self.test.is_loading(), |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.test_connection(cx)))
                 }),
             )
@@ -541,5 +566,38 @@ impl Render for ConnectionDialog {
             )
             .footer(footer)
             .render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn connection_result_only_applies_to_tested_inputs(cx: &mut gpui::TestAppContext) {
+        let cfg = ConnectionConfig::sqlite("sample", ":memory:");
+        let dialog = cx.new(|cx| ConnectionDialog::edit_connection(&cfg, cx));
+        let path = dialog.update(cx, |d, cx| {
+            d.test_connection(cx);
+            d.file_path.clone()
+        });
+        cx.run_until_parked();
+        path.update(cx, |_, cx| cx.notify());
+        dialog.update(cx, |d, _| {
+            assert!(matches!(d.test_status, Some(Ok(_))));
+        });
+        path.update(cx, |input, cx| input.set_value("", cx));
+        dialog.update(cx, |d, cx| {
+            assert!(d.test_status.is_none());
+            d.file_path.update(cx, |e, cx| e.set_value(":memory:", cx));
+            d.test_connection(cx);
+            assert!(d.test.is_loading());
+            d.set_kind(DbKind::Postgres, cx);
+        });
+        cx.run_until_parked();
+        dialog.update(cx, |d, _| {
+            assert!(!d.test.is_loading());
+            assert!(d.test_status.is_none());
+        });
     }
 }

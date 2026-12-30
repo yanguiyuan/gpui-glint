@@ -199,7 +199,7 @@ impl AgentWorkspace {
                 )
             })
             .when(!self.background_tasks.host, |bar| {
-                bar.child(self.background_tasks_menu(cx))
+                bar.child(self.background_tasks.view.clone())
             })
     }
 
@@ -490,7 +490,7 @@ impl AgentWorkspace {
                 .iter()
                 .find(|p| group.header.id.as_ref() == format!("partner:{}", p.id))
             {
-                group.header.avatar = Some(self.partner_avatar_model(partner));
+                group.header.avatar = Some(self.partners_ui.view.read(cx).partner_avatar_model(partner));
             }
         }
         fn count_group_items(groups: &[gpui_glint::components::GroupListGroup]) -> usize {
@@ -694,6 +694,7 @@ impl AgentWorkspace {
 
 impl Render for AgentWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bind_background_tasks(window, cx);
         self.sync_panel_repositories(window, cx);
         self.sync_terminal_theme(cx);
         self.sync_bottom_terminal_animation(cx);
@@ -896,7 +897,7 @@ impl Render for AgentWorkspace {
                     } else if self.page == crate::Page::Channels {
                         div().size_full().child(self.channels_page(cx))
                     } else if self.page == crate::Page::Partners {
-                        self.partners_page(window, cx)
+                        self.partners_ui.render(cx)
                     } else if self.page == crate::Page::Vault {
                         div().size_full().child(self.vault.clone())
                     } else if self.page == crate::Page::Settings {

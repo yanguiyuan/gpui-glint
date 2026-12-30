@@ -1,15 +1,14 @@
 //! Native companion settings view and interactions.
 use super::*;
 
-impl AgentWorkspace {
+impl PartnerView {
     fn partner_model_draft(&self, cx: &App) -> Option<crate::partner_model::Selection> {
-        let key = self.partners_ui.model.read(cx).value()?;
+        let key = self.model.read(cx).value()?;
         let (id, model) = key.split_once(':')?;
         Some(crate::partner_model::Selection {
             provider_id: Uuid::parse_str(id).ok()?,
             model: model.into(),
             thinking: self
-                .partners_ui
                 .thinking
                 .read(cx)
                 .value()
@@ -26,10 +25,10 @@ impl AgentWorkspace {
         let p = self.theme(cx).palette();
         let id = partner.id;
         let selection = self.partner_model_draft(cx);
-        let dirty = selection.as_ref() != self.history.partner_models.get(&id)
-            || self.partners_ui.name.read(cx).value() != partner.name
-            || self.partners_ui.avatar.read(cx).value() != partner.avatar
-            || self.partners_ui.description.read(cx).value() != partner.description;
+        let dirty = selection.as_ref() != self.partner_models.get(&id)
+            || self.name.read(cx).value() != partner.name
+            || self.avatar.read(cx).value() != partner.avatar
+            || self.description.read(cx).value() != partner.description;
         div()
             .max_w(px(600.))
             .w_full()
@@ -52,15 +51,15 @@ impl AgentWorkspace {
             )
             .child(div().flex().flex_col().gap_3()
                 .child(self.partner_section("模型"))
-                .child(div().debug_selector(|| "partner-model-setting".into()).child(self.partners_ui.model.clone()))
-                .child(div().debug_selector(|| "partner-thinking-setting".into()).child(self.partners_ui.thinking.clone()))
+                .child(div().debug_selector(|| "partner-model-setting".into()).child(self.model.clone()))
+                .child(div().debug_selector(|| "partner-thinking-setting".into()).child(self.thinking.clone()))
                 .child(div().text_size(px(11.)).text_color(rgb(p.text_muted))
                     .child("为这位伙伴选择供应商、模型与思考强度；新请求和会话压缩使用此配置。")))
             .child(self.partner_avatar_settings(partner, cx))
             .child(
                 InputField::new("名字可以以后再起")
                     .label("名字")
-                    .control(self.partners_ui.name.clone())
+                    .control(self.name.clone())
                     .theme(self.theme(cx))
                     .render()
                     .w_full()
@@ -94,7 +93,7 @@ impl AgentWorkspace {
                             .border_color(rgb(p.border))
                             .bg(rgb(p.panel))
                             .p_3()
-                            .child(self.partners_ui.description.clone()),
+                            .child(self.description.clone()),
                     )
                     .child(
                         div()
@@ -118,21 +117,21 @@ impl AgentWorkspace {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let result = this.partner_repo().update(
                                     id,
-                                    this.partners_ui.name.read(cx).value(),
-                                    this.partners_ui.avatar.read(cx).value(),
-                                    this.partners_ui.description.read(cx).value(),
+                                    this.name.read(cx).value(),
+                                    this.avatar.read(cx).value(),
+                                    this.description.read(cx).value(),
                                 );
                                 if result.is_ok() {
                                     if let Some(selection) = this.partner_model_draft(cx) {
-                                        this.history.partner_models.insert(id, selection);
+                                        this.partner_models.insert(id, selection);
                                     } else {
-                                        this.history.partner_models.remove(&id);
+                                        this.partner_models.remove(&id);
                                     }
-                                    this.save(cx);
+                                    cx.emit(PartnerEvent::ModelChanged(id, this.partner_models.get(&id).cloned()));
                                     this.refresh_partner_snapshot(cx);
-                                    this.sync_skill_context(cx);
+                                    cx.emit(PartnerEvent::CatalogChanged);
                                 }
-                                this.partners_ui.notice =
+                                this.notice =
                                     Some(result.err().unwrap_or_else(|| "设定已保存".into()));
                                 cx.notify();
                             })),
@@ -154,7 +153,7 @@ impl AgentWorkspace {
                     .child(div().text_size(px(12.)).text_color(rgb(p.text_muted)).child("将设定、头像、人格、全部记忆、经历和唤醒计划保存到一个迁移文件。导入时创建新伙伴，唤醒计划默认暂停。"))
                     .child(div().child(
                         Button::new("导出伙伴").icon(Icon::Download).theme(self.theme(cx))
-                            .when(self.partners_ui.transfer_task.is_some(), |button| button.disabled())
+                            .when(self.transfer_task.is_some(), |button| button.disabled())
                             .render().id("export-partner-settings").debug_selector(|| "export-partner-settings".into())
                             .on_click(cx.listener(move |this,_,_,cx| this.export_partner_file(id,cx)))
                     ))

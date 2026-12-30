@@ -26,7 +26,7 @@ impl BackgroundTaskState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BackgroundTask {
     pub id: String,
     pub label: String,

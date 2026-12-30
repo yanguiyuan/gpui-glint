@@ -185,19 +185,7 @@ pub fn render_secondary_picker_menu(
     let p = theme.palette();
     let entries: Vec<_> = NAV_ENTRIES
         .iter()
-        .filter(|e| {
-            e.route.module() != primary_route.module()
-                || matches!(
-                    (primary_route, e.route),
-                    (
-                        Route::Agent(glint_agent::Page::Chat),
-                        Route::Agent(glint_agent::Page::Projects)
-                    ) | (
-                        Route::Agent(glint_agent::Page::Projects),
-                        Route::Agent(glint_agent::Page::Chat)
-                    )
-                )
-        })
+        .filter(|e| primary_route.split_with(e.route) != crate::navigation::SplitTarget::Navigate)
         .collect();
 
     let weak_dismiss = cx.entity().downgrade();

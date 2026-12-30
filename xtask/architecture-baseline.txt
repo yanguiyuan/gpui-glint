@@ -25,7 +25,7 @@ host-fields glint-api/src/workbench.rs Workbench 76
 host-fields glint-mdeditor/src/workspace/mod.rs MarkdownWorkspace 47
 host-fields glint-review/src/review_ui/mod.rs ReviewWorkspace 42
 host-fields glint-workbench/src/main.rs Workbench 49
-host-impls glint-agent AgentWorkspace 69
+host-impls glint-agent AgentWorkspace 61
 host-impls glint-api ApiWorkspace 2
 host-impls glint-api Workbench 27
 host-impls glint-db DbWorkbench 2
@@ -37,14 +37,12 @@ host-impls glint-workbench Workbench 3
 ui-name glint-agent/src/history_rows.rs HistoryRows
 ui-name glint-agent/src/outline.rs ConversationOutline
 ui-name glint-api/src/request_window.rs RequestWindow
-ui-name glint-api/src/tool_history_sidebar.rs ToolHistorySidebar
 ui-name glint-api/src/version_diff.rs VersionDiff
 ui-name glint-app/src/render.rs Applications
 ui-name glint-ide/src/conflict_view.rs ConflictView
 ui-name glint-ide/src/workspace/render.rs ProjectFiles
 ui-name glint-vault/src/ui/render.rs VaultPage
 ui-name glint-web/src/actions_menu.rs ActionsMenuPopup
-ui-name glint-workbench/src/background_tasks.rs Tasks
 ui-name glint-workbench/src/boot.rs WorkbenchHost
 ui-name glint-workbench/src/desktop_adapter.rs Panel
 ui-name glint-workbench/src/navigation.rs Navigation

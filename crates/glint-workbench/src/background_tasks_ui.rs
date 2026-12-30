@@ -4,29 +4,30 @@ use std::time::{Duration, Instant};
 
 const THROTTLE_INTERVAL: Duration = Duration::from_millis(150);
 
-type TaskSignature = Vec<(String, gpui_glint::components::BackgroundTaskState, String)>;
+pub(super) enum BackgroundTasksEvent {
+    OpenChanged(bool),
+    Selected(String),
+}
 
-pub(super) struct Tasks {
+impl EventEmitter<BackgroundTasksEvent> for BackgroundTasksView {}
+
+pub(super) struct BackgroundTasksView {
     api: gpui::WeakEntity<glint_api::Workbench>,
     agent: gpui::WeakEntity<glint_agent::AgentWorkspace>,
     apps: Option<gpui::WeakEntity<glint_app::Applications>>,
-    owner: gpui::WeakEntity<Workbench>,
     open: bool,
     cached_tasks: Vec<BackgroundTask>,
-    last_signature: Option<TaskSignature>,
     last_refresh: Instant,
     pending_refresh: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl Tasks {
-    fn collect_snapshot(&self, cx: &App) -> (Vec<BackgroundTask>, TaskSignature) {
+impl BackgroundTasksView {
+    fn collect_snapshot(&self, cx: &App) -> Vec<BackgroundTask> {
         let mut tasks = Vec::new();
-        let mut sig_items = Vec::new();
         if let Some(agent) = self.agent.upgrade() {
             for mut task in agent.read(cx).background_tasks(cx) {
                 task.id = format!("agent/{}", task.id);
-                sig_items.push((task.id.clone(), task.state, task.detail.clone()));
                 tasks.push(task);
             }
         }
@@ -34,27 +35,24 @@ impl Tasks {
             let api_ref = api.read(cx);
             for mut task in api_ref.background_tasks(cx) {
                 task.id = format!("api/{}", task.id);
-                sig_items.push((task.id.clone(), task.state, task.detail.clone()));
                 tasks.push(task);
             }
         }
         if let Some(apps) = self.apps.as_ref().and_then(|a| a.upgrade()) {
             for mut task in apps.read(cx).background_tasks() {
                 task.id = format!("apps/{}", task.id);
-                sig_items.push((task.id.clone(), task.state, task.detail.clone()));
                 tasks.push(task);
             }
         }
-        (tasks, sig_items)
+        tasks
     }
 
     fn refresh_now(&mut self, cx: &mut Context<Self>) {
         self.pending_refresh = None;
-        let (tasks, sig) = self.collect_snapshot(cx);
+        let tasks = self.collect_snapshot(cx);
         self.last_refresh = Instant::now();
-        if self.last_signature.as_ref() != Some(&sig) {
+        if self.cached_tasks != tasks {
             self.cached_tasks = tasks;
-            self.last_signature = Some(sig);
             cx.notify();
         }
     }
@@ -85,10 +83,9 @@ impl Tasks {
         if self.apps.as_ref().and_then(|a| a.upgrade()).as_ref() == Some(&apps) {
             return;
         }
-        self._subscriptions
-            .push(cx.observe(&apps, |this, _, cx| {
-                this.schedule_refresh(cx);
-            }));
+        self._subscriptions.push(cx.observe(&apps, |this, _, cx| {
+            this.schedule_refresh(cx);
+        }));
         self.apps = Some(apps.downgrade());
         self.refresh_now(cx);
     }
@@ -96,7 +93,6 @@ impl Tasks {
     pub(super) fn new(
         api: Entity<glint_api::Workbench>,
         agent: Entity<glint_agent::AgentWorkspace>,
-        owner: gpui::WeakEntity<Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
@@ -111,25 +107,20 @@ impl Tasks {
             api: api.downgrade(),
             agent: agent.downgrade(),
             apps: None,
-            owner,
             open: false,
             cached_tasks: Vec::new(),
-            last_signature: None,
             last_refresh: Instant::now(),
             pending_refresh: None,
             _subscriptions: subscriptions,
         };
-        let (tasks, sig) = this.collect_snapshot(cx);
-        this.cached_tasks = tasks;
-        this.last_signature = Some(sig);
+        this.cached_tasks = this.collect_snapshot(cx);
         this
     }
 }
 
-impl Render for Tasks {
+impl Render for BackgroundTasksView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let owner = self.owner.clone();
-        let owner_for_open = self.owner.clone();
+        let select = cx.weak_entity();
         let weak = cx.entity().downgrade();
         BackgroundTasksMenu::new(self.cached_tasks.clone())
             .theme(gpui_glint::theme::active_theme(cx))
@@ -140,40 +131,13 @@ impl Render for Tasks {
                     if open {
                         this.refresh_now(cx);
                     }
+                    cx.emit(BackgroundTasksEvent::OpenChanged(open));
                     cx.notify();
-                });
-                let _ = owner_for_open.update(cx, |this, cx| {
-                    this.set_tasks_menu_open(open, cx);
                 });
             })
-            .on_select(move |id, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    if let Some(id) = id.strip_prefix("api/") {
-                        this.dispatch(
-                            Action::Navigate(Route::Api(glint_api::Page::Requests)),
-                            window,
-                            cx,
-                        );
-                        this.api
-                            .update(cx, |api, cx| api.focus_background_task(id, window, cx));
-                        this.set_route_and_persist(Route::Api(this.api.read(cx).page()), false, cx);
-                    } else if let Some(id) = id.strip_prefix("apps/") {
-                        this.dispatch(Action::Navigate(Route::Apps), window, cx);
-                        if let Some(apps) = &this.apps {
-                            apps.update(cx, |page, cx| page.focus_background_task(id, cx));
-                        }
-                    } else if let Some(id) = id.strip_prefix("agent/") {
-                        this.deactivate_leaving_route(
-                            Route::Agent(glint_agent::Page::Chat),
-                            window,
-                            cx,
-                        );
-                        this.agent
-                            .update(cx, |agent, cx| agent.focus_background_task(id, window, cx));
-                        this.set_route_and_persist(Route::Agent(this.agent.read(cx).page()), false, cx);
-                    }
-                    this.sync_navigation(cx);
-                    cx.notify();
+            .on_select(move |id, _, cx| {
+                let _ = select.update(cx, |_, cx| {
+                    cx.emit(BackgroundTasksEvent::Selected(id.to_owned()));
                 });
             })
             .render()

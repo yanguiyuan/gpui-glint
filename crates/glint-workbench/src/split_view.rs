@@ -17,7 +17,8 @@ impl Workbench {
     pub(super) fn sync_shell_modes(&self, cx: &mut Context<Self>) {
         let is_split = self.secondary_route.is_some();
         let sec_route = self.secondary_route.unwrap_or(self.route);
-        for kind in ModuleKind::ALL {
+        for descriptor in navigation::MODULES {
+            let kind = descriptor.home.module();
             let mode = if self.popouts.contains_key(&kind) {
                 ShellMode::PopoutWindow
             } else if is_split {
@@ -248,17 +249,8 @@ impl Workbench {
     }
 
     pub(crate) fn open_in_split(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
-        // Chat + Projects share the single AgentWorkspace entity: route to built-in side-by-side mode!
-        if matches!(
-            (self.route, target),
-            (
-                Route::Agent(glint_agent::Page::Chat),
-                Route::Agent(glint_agent::Page::Projects)
-            ) | (
-                Route::Agent(glint_agent::Page::Projects),
-                Route::Agent(glint_agent::Page::Chat)
-            )
-        ) {
+        let split = self.route.split_with(target);
+        if split == navigation::SplitTarget::ProjectAgent {
             if self.secondary_route.is_some() {
                 self.close_split(window, cx);
             }
@@ -273,7 +265,7 @@ impl Workbench {
             return;
         }
         // Prevent mounting the exact same module entity in both panes.
-        if target.module() == self.route.module() {
+        if split == navigation::SplitTarget::Navigate {
             self.dispatch(Action::Navigate(target), window, cx);
             return;
         }
@@ -352,11 +344,7 @@ impl Workbench {
             .rev()
             .copied()
             .find(|r| r.module() != self.route.module())
-            .unwrap_or(match self.route.module() {
-                ModuleKind::Agent => Route::Db,
-                ModuleKind::Db | ModuleKind::Api => Route::Agent(glint_agent::Page::Projects),
-                _ => Route::Agent(glint_agent::Page::Chat),
-            });
+            .unwrap_or_else(|| self.route.module().descriptor().split_fallback);
         self.open_in_split(target, window, cx);
     }
 
@@ -453,24 +441,18 @@ impl Workbench {
             // If the main window was displaying the module that just popped out, switch
             // the main window to a recent non-popped route so it never lands on a dead-end
             // placeholder without navigation chrome.
-            if self.route.module() == module {
-                let fallback = self
-                    .route_back
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|r| r.module() != module && !self.popouts.contains_key(&r.module()))
-                    .unwrap_or_else(|| {
-                        if module == ModuleKind::Agent {
-                            Route::Api(glint_api::Page::Requests)
-                        } else {
-                            Route::Agent(glint_agent::Page::Chat)
-                        }
-                    });
-                if !self.popouts.contains_key(&fallback.module()) {
-                    self.activate_route_entity(fallback, window, cx);
-                    self.set_route_and_persist(fallback, false, cx);
+            if self.route.module() == module
+                && let Some(fallback) = navigation::popout_fallback(
+                    &self.route_back,
+                    self.secondary_route,
+                    |kind| self.popouts.contains_key(&kind),
+                )
+            {
+                if self.secondary_route == Some(fallback) {
+                    self.secondary_route = None;
                 }
+                self.activate_route_entity(fallback, window, cx);
+                self.set_route_and_persist(fallback, false, cx);
             }
             self.sync_shell_modes(cx);
             self.persist_layout_state();
