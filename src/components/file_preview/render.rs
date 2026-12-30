@@ -231,50 +231,107 @@ impl Render for FilePreview {
             .children(self.tree_context_menu(window, cx))
             .when(
                 self.content_only
-                    && self.search_open
+                    && (self.search_open || self.search_closing)
                     && !self.markdown_preview
                     && matches!(self.page, Page::File(_)),
                 |root| {
-                    root.child(
-                        div()
-                            .absolute()
-                            .top(px(8.))
-                            .right(px(12.))
-                            .debug_selector(|| "file-preview-search-capsule".into())
-                            .occlude()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .px_3()
-                            .py_1()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.panel))
-                            .shadow_md()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(self.search_controls(cx))
-                                    .child(
-                                        IconButton::new(Icon::Close, "关闭搜索")
-                                            .plain()
-                                            .theme(theme)
-                                            .render()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.search_open = false;
-                                                this.replace_open = false;
-                                                window.blur();
-                                                cx.notify();
-                                            })),
+                    use gpui::AnimationExt as _;
+                    let leaving = !self.search_open && self.search_closing;
+                    let show_replace = self.editable
+                        && if leaving {
+                            self.search_closing_had_replace
+                        } else {
+                            self.replace_open || self.replace_closing
+                        };
+                    let replace_leaving = !self.replace_open && self.replace_closing;
+                    let replace_anim_rev = self.replace_anim_rev;
+                    let search_anim_rev = self.search_anim_rev;
+                    let capsule = div()
+                        .absolute()
+                        .top(px(8.))
+                        .right(px(12.))
+                        .when(!leaving, |el| {
+                            el.debug_selector(|| "file-preview-search-capsule".into())
+                                .occlude()
+                        })
+                        .when(leaving, |el| {
+                            el.debug_selector(|| "file-preview-search-capsule-closing".into())
+                        })
+                        .flex()
+                        .flex_col()
+                        .px_3()
+                        .py_1()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.panel))
+                        .shadow_md()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(self.search_controls(cx))
+                                .child(
+                                    IconButton::new(Icon::Close, "关闭搜索")
+                                        .plain()
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_search(Some(window), cx);
+                                        })),
+                                ),
+                        )
+                        .when(show_replace && leaving, |capsule| {
+                            capsule.child(div().pt_1().child(self.replace_controls(cx)))
+                        })
+                        .when(show_replace && !leaving, |capsule| {
+                            let row = div()
+                                .overflow_hidden()
+                                .child(div().pt_1().child(self.replace_controls(cx)))
+                                .with_animation(
+                                    (
+                                        if replace_leaving {
+                                            "file-preview-replace-leave"
+                                        } else {
+                                            "file-preview-replace-enter"
+                                        },
+                                        replace_anim_rev,
                                     ),
-                            )
-                            .when(self.editable && self.replace_open, |capsule| {
-                                capsule.child(self.replace_controls(cx))
-                            }),
-                    )
+                                    gpui::Animation::new(if replace_leaving {
+                                        Self::REPLACE_LEAVE_DURATION
+                                    } else {
+                                        Self::REPLACE_ENTER_DURATION
+                                    })
+                                    .with_easing(gpui::ease_out_quint()),
+                                    move |el, t| {
+                                        let factor = if replace_leaving { 1. - t } else { t };
+                                        el.h(px(Self::REPLACE_ROW_HEIGHT * factor)).opacity(factor)
+                                    },
+                                );
+                            capsule.child(row)
+                        })
+                        .with_animation(
+                            (
+                                if leaving {
+                                    "file-preview-search-capsule-leave"
+                                } else {
+                                    "file-preview-search-capsule-enter"
+                                },
+                                search_anim_rev,
+                            ),
+                            gpui::Animation::new(if leaving {
+                                Self::SEARCH_LEAVE_DURATION
+                            } else {
+                                Self::SEARCH_ENTER_DURATION
+                            })
+                            .with_easing(gpui::ease_out_quint()),
+                            move |el, t| {
+                                let factor = if leaving { 1. - t } else { t };
+                                el.top(px(8. - 10. * (1. - factor))).opacity(factor)
+                            },
+                        );
+                    root.child(capsule)
                 },
             )
     }

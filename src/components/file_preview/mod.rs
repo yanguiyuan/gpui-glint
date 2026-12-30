@@ -409,7 +409,14 @@ pub struct FilePreview {
     replace: Entity<TextEntry>,
     search_match: Option<(usize, usize)>,
     search_open: bool,
+    search_closing: bool,
+    search_closing_had_replace: bool,
+    search_anim_rev: u64,
+    search_close_task: Option<gpui::Task<()>>,
     replace_open: bool,
+    replace_closing: bool,
+    replace_anim_rev: u64,
+    replace_close_task: Option<gpui::Task<()>>,
     pending_search: Option<(String, Option<usize>)>,
     pending_line: Option<(usize, usize)>,
     pending_column: Option<usize>,
@@ -498,7 +505,14 @@ impl FilePreview {
             replace,
             search_match: None,
             search_open: false,
+            search_closing: false,
+            search_closing_had_replace: false,
+            search_anim_rev: 0,
+            search_close_task: None,
             replace_open: false,
+            replace_closing: false,
+            replace_anim_rev: 0,
+            replace_close_task: None,
             pending_search: None,
             pending_line: None,
             pending_column: None,
@@ -1418,7 +1432,17 @@ impl FilePreview {
         line: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        self.search_open = !query.is_empty();
+        if !query.is_empty() {
+            if !self.search_open {
+                self.search_open = true;
+                self.search_closing = false;
+                self.search_closing_had_replace = false;
+                self.search_close_task = None;
+                self.search_anim_rev = self.search_anim_rev.wrapping_add(1);
+            }
+        } else {
+            self.close_search(None, cx);
+        }
         self.search
             .update(cx, |search, cx| search.set_value(query.clone(), cx));
         if self.loading_path.is_some() {
@@ -1458,14 +1482,11 @@ impl FilePreview {
                                 .render()
                                 .debug_selector(|| "file-preview-search-trigger".into())
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.search_open = !this.search_open;
                                     if this.search_open {
-                                        use gpui::Focusable;
-                                        window.focus(&this.search.focus_handle(cx), cx);
+                                        this.close_search(Some(window), cx);
                                     } else {
-                                        window.blur();
+                                        this.open_search_and_replace(false, window, cx);
                                     }
-                                    cx.notify();
                                 })),
                         )
                     } else {
@@ -1526,6 +1547,72 @@ impl FilePreview {
         }
     }
 
+    pub(super) const SEARCH_ENTER_DURATION: std::time::Duration =
+        std::time::Duration::from_millis(160);
+    pub(super) const SEARCH_LEAVE_DURATION: std::time::Duration =
+        std::time::Duration::from_millis(130);
+    pub(super) const REPLACE_ENTER_DURATION: std::time::Duration =
+        std::time::Duration::from_millis(150);
+    pub(super) const REPLACE_LEAVE_DURATION: std::time::Duration =
+        std::time::Duration::from_millis(120);
+    pub(super) const REPLACE_ROW_HEIGHT: f32 = 32.;
+
+    pub(super) fn close_search(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        let had_replace = self.editable && self.replace_open;
+        self.search_open = false;
+        self.replace_open = false;
+        self.replace_closing = false;
+        self.replace_close_task = None;
+        if self.content_only {
+            self.search_closing = true;
+            self.search_closing_had_replace = had_replace;
+            self.search_close_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Self::SEARCH_LEAVE_DURATION)
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.search_closing = false;
+                    this.search_closing_had_replace = false;
+                    this.search_close_task = None;
+                    cx.notify();
+                });
+            }));
+        }
+        if let Some(window) = window {
+            window.blur();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_replace_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            if !self.replace_open {
+                self.replace_open = true;
+                self.replace_closing = false;
+                self.replace_close_task = None;
+                self.replace_anim_rev = self.replace_anim_rev.wrapping_add(1);
+            }
+        } else if self.replace_open {
+            self.replace_open = false;
+            if self.content_only && self.search_open {
+                self.replace_closing = true;
+                self.replace_close_task = Some(cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(Self::REPLACE_LEAVE_DURATION)
+                        .await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.replace_closing = false;
+                        this.replace_close_task = None;
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+    }
+
     /// Open the in-file search bar (and optionally the replace row when editable).
     pub fn open_search_and_replace(
         &mut self,
@@ -1536,9 +1623,15 @@ impl FilePreview {
         if self.markdown_preview || !matches!(self.page, Page::File(_)) {
             return;
         }
-        self.search_open = true;
+        if !self.search_open {
+            self.search_open = true;
+            self.search_closing = false;
+            self.search_closing_had_replace = false;
+            self.search_close_task = None;
+            self.search_anim_rev = self.search_anim_rev.wrapping_add(1);
+        }
         if with_replace && self.editable {
-            self.replace_open = true;
+            self.set_replace_open(true, cx);
         }
         use gpui::Focusable;
         if with_replace && self.editable && !self.search.read(cx).value().is_empty() {
@@ -1568,11 +1661,8 @@ impl FilePreview {
                     .h(px(28.))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" && this.content_only {
-                            this.search_open = false;
-                            this.replace_open = false;
-                            window.blur();
+                            this.close_search(Some(window), cx);
                             cx.stop_propagation();
-                            cx.notify();
                         } else if event.keystroke.key == "enter" {
                             this.step_search(event.keystroke.modifiers.shift, cx);
                             cx.stop_propagation();
@@ -1617,8 +1707,9 @@ impl FilePreview {
                         .text_color(rgb(if self.replace_open { p.accent } else { p.text_muted }))
                         .hover(|s| s.bg(rgb(p.surface_subtle)))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.replace_open = !this.replace_open;
-                            if this.replace_open {
+                            let next = !this.replace_open;
+                            this.set_replace_open(next, cx);
+                            if next {
                                 use gpui::Focusable;
                                 window.focus(&this.replace.focus_handle(cx), cx);
                             }
@@ -1645,11 +1736,8 @@ impl FilePreview {
                     .h(px(28.))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" && this.content_only {
-                            this.search_open = false;
-                            this.replace_open = false;
-                            window.blur();
+                            this.close_search(Some(window), cx);
                             cx.stop_propagation();
-                            cx.notify();
                         } else if event.keystroke.key == "enter" {
                             if event.keystroke.modifiers.control || event.keystroke.modifiers.platform
                             {
