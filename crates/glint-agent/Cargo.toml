@@ -48,6 +48,7 @@ strsim = "0.11"
 serde_yaml_ng = "0.10"
 ignore = "0.4"
 grep-regex = "0.1"
+regex = "1"
 grep-searcher = "0.1"
 rmcp = { version = "3.8.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
 tracing.workspace = true

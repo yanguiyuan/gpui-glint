@@ -120,6 +120,41 @@ impl WorkflowView {
                     self.sync_editor_blueprint(false, cx);
                     self.set_workflow_notice("已根据执行连线更新阶段顺序。", false, cx);
                     cx.notify();
+                } else if (edge.from_pin == blueprint_bridge::PIN_EXEC_TRUE
+                    || edge.from_pin == blueprint_bridge::PIN_EXEC_FALSE)
+                    && edge.to_pin == blueprint_bridge::PIN_EXEC_IN
+                {
+                    let target_stage_id = self
+                        .stage_drafts
+                        .iter()
+                        .find(|d| d.key == edge.to_node)
+                        .map(|d| d.id.read(cx).value().trim().to_owned())
+                        .filter(|id| !id.is_empty());
+                    let field_key = if edge.from_pin == blueprint_bridge::PIN_EXEC_TRUE {
+                        "true_target"
+                    } else {
+                        "false_target"
+                    };
+                    if let (Some(target_id), Some(src)) = (
+                        target_stage_id,
+                        self.stage_drafts.iter().find(|d| d.key == edge.from_node),
+                    ) {
+                        for (k, ctrl) in &src.fields {
+                            if k == field_key
+                                && let FieldControl::Text(entry) = ctrl
+                            {
+                                entry.update(cx, |e, cx| e.set_value(target_id.clone(), cx));
+                            }
+                        }
+                        let branch_label = if field_key == "true_target" { "满足" } else { "否则" };
+                        self.sync_editor_blueprint(false, cx);
+                        self.set_workflow_notice(
+                            format!("已将「{branch_label}」分支连接至 `{target_id}`。"),
+                            false,
+                            cx,
+                        );
+                        cx.notify();
+                    }
                 } else if edge.to_pin == blueprint_bridge::PIN_DATA_IN {
                     let token = if edge.from_node == blueprint_bridge::START_NODE_ID
                         && edge.from_pin == blueprint_bridge::PIN_INPUT
@@ -444,6 +479,7 @@ impl WorkflowView {
     pub(super) fn apply_workflow_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
         let spec = match preset {
             "review" => WorkflowSpec::preset_code_review(),
+            "review_loop" => WorkflowSpec::preset_review_fix_loop(),
             _ => WorkflowSpec::preset_triage_fix_verify(),
         };
         self.selected_workflow = None;
@@ -600,7 +636,12 @@ impl WorkflowView {
         {
             run.status = RunStatus::Interrupted;
             run.updated_at = chrono::Local::now();
-            if let Some(stage) = run.stage_results.get_mut(run.current_stage) {
+            let slot_idx = run
+                .stage_results
+                .iter()
+                .rposition(|s| s.status == StageStatus::Running)
+                .unwrap_or(run.current_stage);
+            if let Some(stage) = run.stage_results.get_mut(slot_idx) {
                 stage.status = StageStatus::Interrupted;
                 stage.error = Some("用户手动暂停了该工作流，可从断点继续执行。".into());
             }

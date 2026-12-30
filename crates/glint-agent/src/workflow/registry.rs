@@ -217,6 +217,7 @@ impl NodeDescriptor {
 /// Runtime context passed into [`WorkflowNode::execute`].
 pub struct StageExecContext<'a> {
     pub stage: &'a WorkflowStage,
+    pub result_idx: usize,
     pub run: &'a WorkflowRun,
     pub env: &'a ExecutionEnv,
     pub tool_context: ToolContext,
@@ -227,6 +228,11 @@ pub struct StageExecContext<'a> {
 pub enum StageOutcome {
     /// Stage finished normally and produced output for downstream `{{prev}}` / `{{stages.<id>}}`.
     Completed(String),
+    /// Stage finished and directs the runner to jump to `target_stage_id` (or finish if `None`).
+    Branch {
+        output: String,
+        target_stage_id: Option<String>,
+    },
     /// Stage pauses execution durably and waits for human approval with the rendered prompt.
     WaitApproval(String),
 }

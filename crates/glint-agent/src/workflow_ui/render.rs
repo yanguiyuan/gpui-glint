@@ -486,6 +486,16 @@ impl WorkflowView {
                                 this.apply_workflow_preset("review", cx)
                             })),
                     )
+                    .child(
+                        Button::new("模板：审查循环")
+                            .size(ButtonSize::Small)
+                            .kind(ButtonKind::Glass)
+                            .theme(theme)
+                            .render()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.apply_workflow_preset("review_loop", cx)
+                            })),
+                    )
                     .when(has_selected, |row| {
                         row.child(
                             Button::new("删除")
@@ -1323,10 +1333,15 @@ impl WorkflowView {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(format!(
-                                                "{}. {} ({})",
+                                                "{}. {} ({}){}",
                                                 idx + 1,
                                                 stage.stage_name,
-                                                stage.stage_id
+                                                stage.stage_id,
+                                                if stage.iteration > 1 {
+                                                    format!(" · 第 {} 轮", stage.iteration)
+                                                } else {
+                                                    String::new()
+                                                }
                                             )),
                                     )
                                     .child(

@@ -109,6 +109,25 @@ impl WorkflowSpec {
                 .ok_or_else(|| format!("阶段 `{sid}` 引用了未注册的节点类型 `{}`", stage.kind))?;
             node.validate(sid, &stage.config)?;
         }
+        for stage in &self.stages {
+            if stage.kind == "condition" {
+                for key in ["true_target", "false_target"] {
+                    if let Some(target) = stage
+                        .config
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != nodes::CONDITION_END_TARGET)
+                        && !seen.contains(target)
+                    {
+                        return Err(format!(
+                            "条件分支 `{}` 的跳转目标 `{target}` 不存在",
+                            stage.id
+                        ));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -197,6 +216,55 @@ impl WorkflowSpec {
             updated_at: now,
         }
     }
+
+    pub fn preset_review_fix_loop() -> Self {
+        let now = Local::now();
+        Self {
+            id: Uuid::new_v4(),
+            name: "代码审查 ⇄ Agent 修复循环".into(),
+            description: "代码审查后由 Agent 评估并修改，修改后自动回到代码审查复查，直到评估无需修改或达到最大轮次。".into(),
+            project: None,
+            start_position: None,
+            stages: vec![
+                WorkflowStage::new(
+                    "review_1",
+                    "代码审查",
+                    "code_review",
+                    json!({
+                        "target": "working_tree",
+                        "include_ai": false,
+                        "fail_on_error": false,
+                        "extra_focus": "{{input}}",
+                        "timeout_seconds": 180,
+                    }),
+                ),
+                WorkflowStage::new(
+                    "fix_1",
+                    "Agent 评估与修复",
+                    "agent",
+                    json!({
+                        "prompt": "以下是最新一轮代码审查结果：\n\n{{stages.review_1}}\n\n请逐项评估问题是否属实：\n1. 若有需要修改的真实问题，请直接修改代码修复，并在回复最后一行明确输出 `NEED_FIX`（触发下一轮复查）。\n2. 若全部为误报或已无需要修改的问题，请不要改代码，并在回复最后一行明确输出 `NO_FIX`。",
+                        "timeout_seconds": 300,
+                    }),
+                ),
+                WorkflowStage::new(
+                    "loop_check",
+                    "是否继续复查",
+                    "condition",
+                    json!({
+                        "source": "{{prev}}",
+                        "operator": "contains",
+                        "pattern": "NEED_FIX",
+                        "true_target": "review_1",
+                        "false_target": "__end__",
+                        "max_iterations": 3,
+                    }),
+                ),
+            ],
+            created_at: now,
+            updated_at: now,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,12 +335,18 @@ impl StageStatus {
     }
 }
 
+fn default_iteration() -> usize {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageResult {
     pub stage_id: String,
     pub stage_name: String,
     pub kind_label: String,
     pub status: StageStatus,
+    #[serde(default = "default_iteration")]
+    pub iteration: usize,
     #[serde(default)]
     pub output: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -315,6 +389,7 @@ impl WorkflowRun {
                 stage_name: stage.name.clone(),
                 kind_label: stage.kind_label(),
                 status: StageStatus::Pending,
+                iteration: 1,
                 output: String::new(),
                 error: None,
                 approval_comment: None,
@@ -339,7 +414,7 @@ impl WorkflowRun {
     }
 
     pub fn last_output(&self) -> &str {
-        self.stage_results[..self.current_stage.min(self.stage_results.len())]
+        self.stage_results
             .iter()
             .rev()
             .find(|r| r.status == StageStatus::Completed && !r.output.trim().is_empty())
@@ -348,7 +423,7 @@ impl WorkflowRun {
     }
 
     pub fn last_approval_comment(&self) -> &str {
-        self.stage_results[..self.current_stage.min(self.stage_results.len())]
+        self.stage_results
             .iter()
             .rev()
             .find_map(|r| r.approval_comment.as_deref())
@@ -376,7 +451,9 @@ pub fn render_template(template: &str, run: &WorkflowRun) -> String {
             other => other.strip_prefix("stages.").and_then(|sid| {
                 run.stage_results
                     .iter()
-                    .find(|r| r.stage_id == sid)
+                    .rev()
+                    .find(|r| r.stage_id == sid && r.status == StageStatus::Completed)
+                    .or_else(|| run.stage_results.iter().rev().find(|r| r.stage_id == sid))
                     .map(|r| r.output.as_str())
             }),
         };
@@ -483,7 +560,12 @@ impl Repository {
             if run.status == RunStatus::Running {
                 run.status = RunStatus::Interrupted;
                 run.updated_at = Local::now();
-                if let Some(stage) = run.stage_results.get_mut(run.current_stage)
+                let slot_idx = run
+                    .stage_results
+                    .iter()
+                    .rposition(|s| s.status == StageStatus::Running)
+                    .unwrap_or(run.current_stage);
+                if let Some(stage) = run.stage_results.get_mut(slot_idx)
                     && matches!(stage.status, StageStatus::Running | StageStatus::Pending)
                 {
                     stage.status = StageStatus::Interrupted;
@@ -526,15 +608,48 @@ pub async fn run_from_checkpoint(
     repo.save_run(&run)?;
     env.notify(&run);
 
+    const MAX_WORKFLOW_STEPS: usize = 200;
+    let mut executed_steps = 0usize;
     while run.current_stage < spec.stages.len() {
+        executed_steps += 1;
+        if executed_steps > MAX_WORKFLOW_STEPS {
+            run.status = RunStatus::Failed;
+            run.updated_at = Local::now();
+            if let Some(last) = run.stage_results.last_mut() {
+                last.error = Some(format!(
+                    "工作流单次运行步数超过安全上限 ({MAX_WORKFLOW_STEPS})，已强制中止。"
+                ));
+            }
+            repo.save_run(&run)?;
+            env.notify(&run);
+            return Ok(run);
+        }
+
         let idx = run.current_stage;
         let stage = &spec.stages[idx];
-        if run.stage_results.len() <= idx {
+        let slot_idx = if let Some(existing_idx) = run.stage_results.iter().rposition(|r| {
+            r.stage_id == stage.id
+                && matches!(
+                    r.status,
+                    StageStatus::Pending
+                        | StageStatus::Running
+                        | StageStatus::Interrupted
+                        | StageStatus::Failed
+                )
+        }) {
+            existing_idx
+        } else {
+            let prior_count = run
+                .stage_results
+                .iter()
+                .filter(|r| r.stage_id == stage.id)
+                .count();
             run.stage_results.push(StageResult {
                 stage_id: stage.id.clone(),
                 stage_name: stage.name.clone(),
                 kind_label: stage.kind_label(),
                 status: StageStatus::Pending,
+                iteration: prior_count + 1,
                 output: String::new(),
                 error: None,
                 approval_comment: None,
@@ -542,11 +657,12 @@ pub async fn run_from_checkpoint(
                 finished_at: None,
                 elapsed_ms: 0,
             });
-        }
+            run.stage_results.len() - 1
+        };
 
         let started = Instant::now();
         {
-            let slot = &mut run.stage_results[idx];
+            let slot = &mut run.stage_results[slot_idx];
             slot.status = StageStatus::Running;
             slot.error = None;
             slot.started_at = Some(Local::now());
@@ -556,11 +672,11 @@ pub async fn run_from_checkpoint(
         repo.save_run(&run)?;
         env.notify(&run);
 
-        let stage_result = execute_stage(stage, &run, &env).await;
+        let stage_result = execute_stage(stage, slot_idx, &run, &env).await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match stage_result {
             Ok(StageOutcome::WaitApproval(prompt)) => {
-                let slot = &mut run.stage_results[idx];
+                let slot = &mut run.stage_results[slot_idx];
                 slot.status = StageStatus::WaitingApproval;
                 slot.output = prompt;
                 slot.error = None;
@@ -571,7 +687,7 @@ pub async fn run_from_checkpoint(
                 return Ok(run);
             }
             Ok(StageOutcome::Completed(output)) => {
-                let slot = &mut run.stage_results[idx];
+                let slot = &mut run.stage_results[slot_idx];
                 slot.status = StageStatus::Completed;
                 slot.output = output;
                 slot.error = None;
@@ -582,8 +698,47 @@ pub async fn run_from_checkpoint(
                 repo.save_run(&run)?;
                 env.notify(&run);
             }
+            Ok(StageOutcome::Branch {
+                output,
+                target_stage_id,
+            }) => {
+                let next_stage = match target_stage_id {
+                    None => Ok(spec.stages.len()),
+                    Some(target_id) => spec
+                        .stages
+                        .iter()
+                        .position(|s| s.id == target_id)
+                        .ok_or_else(|| format!("条件跳转目标阶段 `{target_id}` 不存在")),
+                };
+                match next_stage {
+                    Ok(next_idx) => {
+                        let slot = &mut run.stage_results[slot_idx];
+                        slot.status = StageStatus::Completed;
+                        slot.output = output;
+                        slot.error = None;
+                        slot.finished_at = Some(Local::now());
+                        slot.elapsed_ms = elapsed_ms;
+                        run.current_stage = next_idx;
+                        run.updated_at = Local::now();
+                        repo.save_run(&run)?;
+                        env.notify(&run);
+                    }
+                    Err(error) => {
+                        let slot = &mut run.stage_results[slot_idx];
+                        slot.status = StageStatus::Failed;
+                        slot.error = Some(error);
+                        slot.finished_at = Some(Local::now());
+                        slot.elapsed_ms = elapsed_ms;
+                        run.status = RunStatus::Failed;
+                        run.updated_at = Local::now();
+                        repo.save_run(&run)?;
+                        env.notify(&run);
+                        return Ok(run);
+                    }
+                }
+            }
             Err(error) => {
-                let slot = &mut run.stage_results[idx];
+                let slot = &mut run.stage_results[slot_idx];
                 slot.status = StageStatus::Failed;
                 slot.error = Some(error);
                 slot.finished_at = Some(Local::now());
@@ -622,7 +777,12 @@ pub async fn resume_run(
     match run.status {
         RunStatus::WaitingApproval => {
             let idx = run.current_stage;
-            if let Some(slot) = run.stage_results.get_mut(idx) {
+            let slot_idx = run
+                .stage_results
+                .iter()
+                .rposition(|s| s.status == StageStatus::WaitingApproval)
+                .unwrap_or(idx);
+            if let Some(slot) = run.stage_results.get_mut(slot_idx) {
                 slot.approval_comment = comment.filter(|c| !c.trim().is_empty());
                 slot.finished_at = Some(Local::now());
                 if approved {
@@ -655,6 +815,7 @@ pub async fn resume_run(
 
 async fn execute_stage(
     stage: &WorkflowStage,
+    result_idx: usize,
     run: &WorkflowRun,
     env: &ExecutionEnv,
 ) -> Result<StageOutcome, String> {
@@ -662,6 +823,7 @@ async fn execute_stage(
         .ok_or_else(|| format!("未注册的工作流节点类型：`{}`", stage.kind))?;
     let ctx = StageExecContext {
         stage,
+        result_idx,
         run,
         env,
         tool_context: build_stage_tool_context(run, env),
@@ -962,5 +1124,70 @@ mod tests {
         let roundtrip = serde_json::to_value(&stage).unwrap();
         assert_eq!(roundtrip["type"], "code_review");
         assert_eq!(roundtrip["target"], "staged");
+    }
+
+    #[tokio::test]
+    async fn condition_node_loops_until_max_iterations_then_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let anchor = dir.path().join("sessions.json");
+        let repo = Repository::new(anchor.clone());
+        let now = Local::now();
+
+        let echo_need_fix = json!({"command": "echo NEED_FIX", "timeout_seconds": 30});
+
+        let spec = WorkflowSpec {
+            id: Uuid::new_v4(),
+            name: "循环上限测试".into(),
+            description: String::new(),
+            project: Some(dir.path().to_path_buf()),
+            start_position: None,
+            stages: vec![
+                WorkflowStage::new("step1", "模拟评估", "command", echo_need_fix),
+                WorkflowStage::new(
+                    "cond",
+                    "判断是否继续",
+                    "condition",
+                    json!({
+                        "source": "{{prev}}",
+                        "operator": "contains",
+                        "pattern": "NEED_FIX",
+                        "true_target": "step1",
+                        "false_target": "__end__",
+                        "max_iterations": 2,
+                    }),
+                ),
+            ],
+            created_at: now,
+            updated_at: now,
+        };
+        spec.validate().unwrap();
+        repo.save_workflow(&spec).unwrap();
+
+        let run = WorkflowRun::new(&spec, dir.path().to_path_buf(), String::new());
+        let env = ExecutionEnv {
+            anchor,
+            provider: provider::Config::default(),
+            thinking: provider::Thinking::Default,
+            access: Arc::new(Mutex::new(AccessMode::FullAccess)),
+            tool_context: None,
+            on_update: None,
+        };
+        let completed = run_from_checkpoint(&spec, run, env).await.unwrap();
+        assert_eq!(completed.status, RunStatus::Completed);
+        let step1_runs: Vec<_> = completed
+            .stage_results
+            .iter()
+            .filter(|r| r.stage_id == "step1")
+            .collect();
+        let cond_runs: Vec<_> = completed
+            .stage_results
+            .iter()
+            .filter(|r| r.stage_id == "cond")
+            .collect();
+        // Initial pass + 2 looped passes = 3 runs of step1 & cond, then exits cleanly.
+        assert_eq!(step1_runs.len(), 3);
+        assert_eq!(step1_runs[2].iteration, 3);
+        assert_eq!(cond_runs.len(), 3);
+        assert!(cond_runs[2].output.contains("最大循环次数"));
     }
 }

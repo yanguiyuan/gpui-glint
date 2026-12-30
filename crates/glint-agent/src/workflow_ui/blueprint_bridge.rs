@@ -16,6 +16,8 @@ use std::collections::HashSet;
 pub const START_NODE_ID: &str = "__start__";
 pub const PIN_EXEC_IN: &str = "exec_in";
 pub const PIN_EXEC_OUT: &str = "exec_out";
+pub const PIN_EXEC_TRUE: &str = "exec_true";
+pub const PIN_EXEC_FALSE: &str = "exec_false";
 pub const PIN_DATA_IN: &str = "data_in";
 pub const PIN_DATA_OUT: &str = "data_out";
 pub const PIN_INPUT: &str = "input";
@@ -62,6 +64,7 @@ pub fn default_stage_position(index: usize) -> (f32, f32) {
     (x, y)
 }
 
+#[derive(Default)]
 pub struct DraftSnapshot {
     pub key: String,
     pub stage_id: String,
@@ -69,6 +72,8 @@ pub struct DraftSnapshot {
     pub summary: String,
     pub body: String,
     pub kind_id: String,
+    pub true_target: String,
+    pub false_target: String,
     pub position: (f32, f32),
 }
 
@@ -92,6 +97,18 @@ pub fn snapshot_drafts(drafts: &[StageDraft], cx: &App) -> Vec<DraftSnapshot> {
                         .take(44)
                         .collect()
                 });
+            let true_target = cfg
+                .get("true_target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let false_target = cfg
+                .get("false_target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
             DraftSnapshot {
                 key: draft.key.clone(),
                 stage_id,
@@ -103,6 +120,8 @@ pub fn snapshot_drafts(drafts: &[StageDraft], cx: &App) -> Vec<DraftSnapshot> {
                 summary,
                 body,
                 kind_id: draft.kind_id.clone(),
+                true_target,
+                false_target,
                 position: draft.position.unwrap_or_else(|| default_stage_position(idx)),
             }
         })
@@ -154,10 +173,18 @@ pub fn build_editor_blueprint(
             .map(|d| map_tone(d.tone))
             .unwrap_or(NodeTone::Neutral);
 
-        let mut outputs = vec![
-            BlueprintPin::exec_out(PIN_EXEC_OUT),
-            BlueprintPin::new(PIN_DATA_OUT, "output", PinKind::String, PinDirection::Output),
-        ];
+        let mut outputs = if snap.kind_id == "condition" {
+            vec![
+                BlueprintPin::new(PIN_EXEC_TRUE, "满足", PinKind::Exec, PinDirection::Output),
+                BlueprintPin::new(PIN_EXEC_FALSE, "否则", PinKind::Exec, PinDirection::Output),
+                BlueprintPin::new(PIN_DATA_OUT, "output", PinKind::String, PinDirection::Output),
+            ]
+        } else {
+            vec![
+                BlueprintPin::exec_out(PIN_EXEC_OUT),
+                BlueprintPin::new(PIN_DATA_OUT, "output", PinKind::String, PinDirection::Output),
+            ]
+        };
         if let Some(d) = &desc {
             for (pin_id, pin_label) in &d.extra_output_pins {
                 outputs.push(BlueprintPin::new(
@@ -184,16 +211,49 @@ pub fn build_editor_blueprint(
         );
     }
 
-    // Sequential Exec chain matching current stage order.
-    let mut prev_exec = START_NODE_ID.to_owned();
-    for snap in snapshots {
-        edges.push(BlueprintEdge::new(
-            prev_exec.clone(),
-            PIN_EXEC_OUT,
-            snap.key.clone(),
-            PIN_EXEC_IN,
-        ));
-        prev_exec = snap.key.clone();
+    // Exec edges: sequential chain for standard nodes, explicit true/false branches for condition nodes.
+    let mut prev_exec: Option<String> = Some(START_NODE_ID.to_owned());
+    for (idx, snap) in snapshots.iter().enumerate() {
+        if let Some(prev) = prev_exec.take() {
+            edges.push(BlueprintEdge::new(
+                prev,
+                PIN_EXEC_OUT,
+                snap.key.clone(),
+                PIN_EXEC_IN,
+            ));
+        }
+        if snap.kind_id == "condition" {
+            let resolve_target = |target: &str| -> Option<String> {
+                if target == "__end__" {
+                    None
+                } else if target.is_empty() {
+                    snapshots.get(idx + 1).map(|s| s.key.clone())
+                } else {
+                    snapshots
+                        .iter()
+                        .find(|s| s.stage_id == target)
+                        .map(|s| s.key.clone())
+                }
+            };
+            if let Some(t_key) = resolve_target(&snap.true_target) {
+                edges.push(BlueprintEdge::new(
+                    snap.key.clone(),
+                    PIN_EXEC_TRUE,
+                    t_key,
+                    PIN_EXEC_IN,
+                ));
+            }
+            if let Some(f_key) = resolve_target(&snap.false_target) {
+                edges.push(BlueprintEdge::new(
+                    snap.key.clone(),
+                    PIN_EXEC_FALSE,
+                    f_key,
+                    PIN_EXEC_IN,
+                ));
+            }
+        } else {
+            prev_exec = Some(snap.key.clone());
+        }
     }
 
     // Automatically derive data wires from template tokens in each stage body.
@@ -259,10 +319,23 @@ pub fn build_run_blueprint(run: &WorkflowRun, spec: Option<&WorkflowSpec>) -> Bl
             .outputs([BlueprintPin::exec_out(PIN_EXEC_OUT)]),
     );
 
-    let mut prev_id = START_NODE_ID.to_owned();
+    let mut prev_id: Option<String> = Some(START_NODE_ID.to_owned());
     let mut prev_completed = true;
-    for (idx, res) in run.stage_results.iter().enumerate() {
-        let exec_state = match res.status {
+    let stage_count = spec
+        .map(|s| s.stages.len())
+        .unwrap_or_else(|| run.stage_results.len());
+    for idx in 0..stage_count {
+        let stage_spec = spec.and_then(|s| s.stages.get(idx));
+        let res = if let Some(stage) = stage_spec {
+            run.stage_results
+                .iter()
+                .rev()
+                .find(|r| r.stage_id == stage.id)
+        } else {
+            run.stage_results.get(idx)
+        };
+        let status = res.map(|r| r.status).unwrap_or(StageStatus::Pending);
+        let exec_state = match status {
             StageStatus::Pending => NodeExecutionState::Pending,
             StageStatus::Running => NodeExecutionState::Running,
             StageStatus::WaitingApproval => NodeExecutionState::Waiting,
@@ -271,7 +344,7 @@ pub fn build_run_blueprint(run: &WorkflowRun, spec: Option<&WorkflowSpec>) -> Bl
                 NodeExecutionState::Failed
             }
         };
-        let stage_spec = spec.and_then(|s| s.stages.get(idx));
+        let is_condition = stage_spec.is_some_and(|s| s.kind == "condition");
         let (tone, icon) = stage_spec
             .and_then(|s| get_node_descriptor(&s.kind))
             .map(|d| (map_tone(d.tone), map_icon(d.icon)))
@@ -280,13 +353,31 @@ pub fn build_run_blueprint(run: &WorkflowRun, spec: Option<&WorkflowSpec>) -> Bl
             .and_then(|s| s.position)
             .unwrap_or((330.0 + idx as f32 * 280.0, 92.0));
         let node_id = format!("run_stage:{idx}");
-        let elapsed_hint = if res.elapsed_ms > 0 {
-            format!("{:.1}s", res.elapsed_ms as f64 / 1000.0)
+        let stage_name = stage_spec
+            .map(|s| s.name.clone())
+            .or_else(|| res.map(|r| r.stage_name.clone()))
+            .unwrap_or_else(|| format!("阶段 {}", idx + 1));
+        let round_prefix = res
+            .filter(|r| r.iteration > 1)
+            .map(|r| format!("第{}轮 · ", r.iteration))
+            .unwrap_or_default();
+        let elapsed_hint = match res {
+            Some(r) if r.elapsed_ms > 0 => {
+                format!("{round_prefix}{:.1}s", r.elapsed_ms as f64 / 1000.0)
+            }
+            Some(r) => format!("{round_prefix}{}", r.kind_label),
+            None => stage_spec.map(|s| s.kind_label()).unwrap_or_default(),
+        };
+        let outputs = if is_condition {
+            vec![
+                BlueprintPin::new(PIN_EXEC_TRUE, "满足", PinKind::Exec, PinDirection::Output),
+                BlueprintPin::new(PIN_EXEC_FALSE, "否则", PinKind::Exec, PinDirection::Output),
+            ]
         } else {
-            res.kind_label.clone()
+            vec![BlueprintPin::exec_out(PIN_EXEC_OUT)]
         };
         nodes.push(
-            BlueprintNode::new(node_id.clone(), res.stage_name.clone())
+            BlueprintNode::new(node_id.clone(), stage_name)
                 .subtitle(elapsed_hint)
                 .icon(icon)
                 .tone(tone)
@@ -295,22 +386,59 @@ pub fn build_run_blueprint(run: &WorkflowRun, spec: Option<&WorkflowSpec>) -> Bl
                 .removable(false)
                 .execution(exec_state)
                 .inputs([BlueprintPin::exec_in(PIN_EXEC_IN)])
-                .outputs([BlueprintPin::exec_out(PIN_EXEC_OUT)]),
+                .outputs(outputs),
         );
         let wire_active = prev_completed
             && matches!(
-                res.status,
+                status,
                 StageStatus::Completed
                     | StageStatus::Running
                     | StageStatus::WaitingApproval
                     | StageStatus::Failed
             );
-        edges.push(
-            BlueprintEdge::new(prev_id, PIN_EXEC_OUT, node_id.clone(), PIN_EXEC_IN)
-                .active(wire_active),
-        );
-        prev_id = node_id;
-        prev_completed = res.status == StageStatus::Completed;
+        if let Some(prev) = prev_id.take() {
+            edges.push(
+                BlueprintEdge::new(prev, PIN_EXEC_OUT, node_id.clone(), PIN_EXEC_IN)
+                    .active(wire_active),
+            );
+        }
+        if is_condition
+            && let Some(spec_ref) = spec
+            && let Some(stage) = stage_spec
+        {
+            for (pin, key) in [
+                (PIN_EXEC_TRUE, "true_target"),
+                (PIN_EXEC_FALSE, "false_target"),
+            ] {
+                let target = stage
+                    .config
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let target_idx = if target == "__end__" {
+                    None
+                } else if target.is_empty() {
+                    (idx + 1 < spec_ref.stages.len()).then_some(idx + 1)
+                } else {
+                    spec_ref.stages.iter().position(|s| s.id == target)
+                };
+                if let Some(t_idx) = target_idx {
+                    edges.push(
+                        BlueprintEdge::new(
+                            node_id.clone(),
+                            pin,
+                            format!("run_stage:{t_idx}"),
+                            PIN_EXEC_IN,
+                        )
+                        .active(status == StageStatus::Completed),
+                    );
+                }
+            }
+        } else {
+            prev_id = Some(node_id);
+        }
+        prev_completed = status == StageStatus::Completed;
     }
 
     BlueprintData { nodes, edges }

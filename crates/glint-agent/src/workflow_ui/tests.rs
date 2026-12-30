@@ -37,6 +37,7 @@ fn blueprint_bridge_derives_exec_and_template_data_wires() {
             body: "分析 {{input}}".into(),
             kind_id: "agent".into(),
             position: (360.0, 120.0),
+            ..Default::default()
         },
         DraftSnapshot {
             key: "k2".into(),
@@ -46,6 +47,7 @@ fn blueprint_bridge_derives_exec_and_template_data_wires() {
             body: "确认 {{prev}}".into(),
             kind_id: "approval".into(),
             position: (660.0, 120.0),
+            ..Default::default()
         },
         DraftSnapshot {
             key: "k3".into(),
@@ -55,6 +57,7 @@ fn blueprint_bridge_derives_exec_and_template_data_wires() {
             body: "根据 {{stages.triage}} 与 {{approval_comment}} 修复".into(),
             kind_id: "agent".into(),
             position: (960.0, 120.0),
+            ..Default::default()
         },
     ];
     let bp = build_editor_blueprint("测试流程", None, &snapshots);
@@ -88,4 +91,48 @@ fn run_blueprint_maps_stage_statuses() {
     assert_eq!(bp.nodes[2].execution, NodeExecutionState::Running);
     assert!(bp.edges[0].active);
     assert!(bp.edges[1].active);
+}
+
+#[test]
+fn blueprint_bridge_renders_condition_loop_edges() {
+    let snapshots = vec![
+        DraftSnapshot {
+            key: "k1".into(),
+            stage_id: "review_1".into(),
+            title: "代码审查".into(),
+            kind_id: "code_review".into(),
+            position: (360.0, 120.0),
+            ..Default::default()
+        },
+        DraftSnapshot {
+            key: "k2".into(),
+            stage_id: "fix_1".into(),
+            title: "Agent 修复".into(),
+            body: "{{stages.review_1}}".into(),
+            kind_id: "agent".into(),
+            position: (660.0, 120.0),
+            ..Default::default()
+        },
+        DraftSnapshot {
+            key: "k3".into(),
+            stage_id: "loop_check".into(),
+            title: "条件判断".into(),
+            body: "{{prev}}".into(),
+            kind_id: "condition".into(),
+            true_target: "review_1".into(),
+            false_target: "__end__".into(),
+            position: (960.0, 120.0),
+            ..Default::default()
+        },
+    ];
+    let bp = build_editor_blueprint("审查循环", None, &snapshots);
+    assert!(bp.edges.iter().any(|e| {
+        e.from_node == "k3"
+            && e.from_pin == super::blueprint_bridge::PIN_EXEC_TRUE
+            && e.to_node == "k1"
+            && e.to_pin == PIN_EXEC_IN
+    }));
+    assert!(!bp.edges.iter().any(|e| {
+        e.from_node == "k3" && e.from_pin == super::blueprint_bridge::PIN_EXEC_FALSE
+    }));
 }

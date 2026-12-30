@@ -19,6 +19,7 @@ pub fn register_builtin_nodes(registry: &mut NodeRegistry) {
     registry.register(Arc::new(ApprovalNode));
     registry.register(Arc::new(CommandNode));
     registry.register(Arc::new(ScriptNode));
+    registry.register(Arc::new(ConditionNode));
 }
 
 fn cfg_str<'a>(config: &'a Map<String, Value>, key: &str) -> &'a str {
@@ -180,7 +181,7 @@ impl WorkflowNode for AgentNode {
                 crate::model::ToolBudgetSettings::default(),
             )?;
             let timeout = Duration::from_secs(timeout_seconds.unwrap_or(300));
-            let stage_idx = ctx.run.current_stage;
+            let stage_idx = ctx.result_idx;
             let mut live_run = ctx.run.clone();
             let mut blocks: Vec<crate::generation::ContentBlock> = Vec::new();
             let mut status_line: Option<String> = None;
@@ -926,6 +927,202 @@ impl WorkflowNode for ScriptNode {
                 Ok(StageOutcome::Completed(outcome.result))
             } else {
                 Err(outcome.result)
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. ConditionNode (branch & loop router with max_iterations guard)
+// ---------------------------------------------------------------------------
+
+pub const CONDITION_END_TARGET: &str = "__end__";
+
+pub struct ConditionNode;
+
+impl WorkflowNode for ConditionNode {
+    fn kind_id(&self) -> &'static str {
+        "condition"
+    }
+
+    fn descriptor(&self) -> NodeDescriptor {
+        NodeDescriptor {
+            kind_id: "condition",
+            label: "条件分支",
+            template_name: "条件分支 / 循环",
+            category: "逻辑",
+            description: "按文本规则决定继续、结束或回跳至前置节点（支持最大循环次数限制）",
+            icon: NodeIconKind::Workflow,
+            tone: NodeColorTone::Amber,
+            default_id_prefix: "cond",
+            default_stage_name: "条件判断",
+            extra_output_pins: Vec::new(),
+            fields: vec![
+                NodeFieldSpec::segmented(
+                    "operator",
+                    "匹配规则",
+                    vec![
+                        ("contains", "包含"),
+                        ("not_contains", "不包含"),
+                        ("regex", "正则"),
+                        ("non_empty", "非空"),
+                    ],
+                    "contains",
+                ),
+                NodeFieldSpec::text(
+                    "pattern",
+                    "匹配内容 / 正则",
+                    "例如：NEED_FIX / 需要修改",
+                    true,
+                ),
+                NodeFieldSpec::text(
+                    "true_target",
+                    "满足时跳转至阶段 ID",
+                    "例如：review_1（留空=继续下一步，__end__=结束）",
+                    true,
+                ),
+                NodeFieldSpec::text(
+                    "false_target",
+                    "否则跳转至阶段 ID",
+                    "留空=继续下一步，__end__=直接结束",
+                    true,
+                ),
+                NodeFieldSpec::number("max_iterations", "最大循环次数", "次", Some(3), 1, 50),
+                NodeFieldSpec::prompt(
+                    "source",
+                    "判断内容",
+                    "默认判断上一阶段输出 {{prev}}",
+                    "{{prev}}",
+                    false,
+                    true,
+                ),
+            ],
+        }
+    }
+
+    fn validate(&self, stage_id: &str, config: &Map<String, Value>) -> Result<(), String> {
+        let op = cfg_str(config, "operator");
+        let op = if op.is_empty() { "contains" } else { op };
+        let pattern = cfg_str(config, "pattern");
+        match op {
+            "contains" | "not_contains" => {
+                if pattern.trim().is_empty() {
+                    return Err(format!("条件分支 `{stage_id}` 缺少匹配内容"));
+                }
+            }
+            "regex" => {
+                if pattern.trim().is_empty() {
+                    return Err(format!("条件分支 `{stage_id}` 缺少正则表达式"));
+                }
+                regex::Regex::new(pattern)
+                    .map_err(|e| format!("条件分支 `{stage_id}` 正则无效：{e}"))?;
+            }
+            "non_empty" => {}
+            other => {
+                return Err(format!("条件分支 `{stage_id}` 不支持匹配规则 `{other}`"));
+            }
+        }
+        Ok(())
+    }
+
+    fn summarize(&self, config: &Map<String, Value>) -> String {
+        let op = match cfg_str(config, "operator") {
+            "not_contains" => "不含",
+            "regex" => "正则",
+            "non_empty" => "非空",
+            _ => "包含",
+        };
+        let pattern = cfg_str(config, "pattern").trim();
+        let target = cfg_opt_str(config, "true_target").unwrap_or_else(|| "下一步".into());
+        let max_iter = cfg_u64(config, "max_iterations", 3);
+        if op == "non_empty" {
+            format!("非空 → {target} (≤{max_iter}轮)")
+        } else if pattern.is_empty() {
+            format!("{op} → {target} (≤{max_iter}轮)")
+        } else {
+            format!("{op} \"{pattern}\" → {target} (≤{max_iter}轮)")
+        }
+    }
+
+    fn runtime_label(&self, _config: &Map<String, Value>) -> String {
+        "条件分支".to_owned()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        ctx: StageExecContext<'a>,
+        config: &'a Map<String, Value>,
+    ) -> BoxFuture<'a, Result<StageOutcome, String>> {
+        Box::pin(async move {
+            let source_tpl = {
+                let s = cfg_str(config, "source");
+                if s.trim().is_empty() { "{{prev}}" } else { s }
+            };
+            let rendered = render_template(source_tpl, ctx.run);
+            let op = {
+                let s = cfg_str(config, "operator");
+                if s.is_empty() { "contains" } else { s }
+            };
+            let pattern = cfg_str(config, "pattern");
+            let matched = match op {
+                "contains" => rendered.to_lowercase().contains(&pattern.to_lowercase()),
+                "not_contains" => !rendered.to_lowercase().contains(&pattern.to_lowercase()),
+                "regex" => regex::Regex::new(pattern)
+                    .map_err(|e| format!("条件正则无效：{e}"))?
+                    .is_match(&rendered),
+                "non_empty" => !rendered.trim().is_empty(),
+                other => return Err(format!("不支持的条件匹配规则：`{other}`")),
+            };
+
+            let max_iterations = cfg_u64(config, "max_iterations", 3).max(1) as usize;
+            let prior_runs = ctx
+                .run
+                .stage_results
+                .iter()
+                .filter(|r| {
+                    r.stage_id == ctx.stage.id && r.status == super::StageStatus::Completed
+                })
+                .count();
+
+            let true_target = cfg_opt_str(config, "true_target");
+            let false_target = cfg_opt_str(config, "false_target");
+
+            let (chosen_target, note) = if matched {
+                if prior_runs >= max_iterations {
+                    (
+                        false_target.clone(),
+                        format!(
+                            "条件命中（{op} \"{pattern}\"），但已达到最大循环次数 ({max_iterations})，转入否则分支"
+                        ),
+                    )
+                } else {
+                    let dest = true_target.as_deref().unwrap_or("下一步");
+                    (
+                        true_target.clone(),
+                        format!(
+                            "条件命中（{op} \"{pattern}\"）→ 跳转至 {dest}（第 {}/{max_iterations} 轮）",
+                            prior_runs + 1
+                        ),
+                    )
+                }
+            } else {
+                let dest = false_target.as_deref().unwrap_or("下一步");
+                (
+                    false_target.clone(),
+                    format!("条件未命中（{op} \"{pattern}\"）→ 跳转至 {dest}"),
+                )
+            };
+
+            match chosen_target.as_deref() {
+                None => Ok(StageOutcome::Completed(note)),
+                Some(CONDITION_END_TARGET) => Ok(StageOutcome::Branch {
+                    output: note,
+                    target_stage_id: None,
+                }),
+                Some(target) => Ok(StageOutcome::Branch {
+                    output: note,
+                    target_stage_id: Some(target.to_owned()),
+                }),
             }
         })
     }
