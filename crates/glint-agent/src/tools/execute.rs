@@ -288,6 +288,12 @@ async fn execute_inner(call: &ToolCall, context: &ToolContext) -> Result<String,
     if context.registry.is_tool_disabled(&call.name) {
         return Err(format!("工具 {} 已在设置中禁用", call.name));
     }
+    if call.name == "web_search" {
+        return crate::web_search::execute(context, &call.arguments).await;
+    }
+    if call.name == "web_fetch" {
+        return crate::web_search::execute_fetch(context, &call.arguments).await;
+    }
     if context.registry.has_host_tool(&call.name) {
         return context
             .registry

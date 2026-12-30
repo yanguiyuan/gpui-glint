@@ -12,28 +12,93 @@ pub(crate) enum ChatGptAuth {
     SignOut,
 }
 
-fn response_timeout_content(
-    entry: Entity<TextEntry>,
+fn more_settings_content(
+    response_timeout: Entity<TextEntry>,
+    max_output_tokens: Entity<TextEntry>,
     theme: ThemePreset,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyElement {
     move |_, _| {
         let muted = theme.palette().text_muted;
-        div().flex().flex_col().gap_2()
-            .debug_selector(|| "provider-response-timeout".to_owned())
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
-                div().flex().items_center().gap_4()
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .debug_selector(|| "provider-response-timeout".to_owned())
                     .child(
-                        div().w(px(128.)).flex_shrink_0().text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM).text_color(rgb(muted))
-                            .child("响应空闲超时（秒）"),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .w(px(128.))
+                                    .flex_shrink_0()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(muted))
+                                    .child("响应空闲超时（秒）"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    InputField::new("")
+                                        .control(response_timeout.clone())
+                                        .theme(theme)
+                                        .render()
+                                        .w_full(),
+                                ),
+                            ),
                     )
                     .child(
-                        div().flex_1().min_w_0()
-                            .child(InputField::new("").control(entry.clone()).theme(theme).render().w_full()),
+                        div()
+                            .pl(px(144.))
+                            .text_size(px(11.))
+                            .text_color(rgb(muted))
+                            .child("连续未收到数据时的等待上限，默认 180 秒，可设 1–86400 秒。持续输出时不限制总时长。"),
                     ),
             )
-            .child(div().pl(px(144.)).text_size(px(11.)).text_color(rgb(muted))
-                .child("连续未收到数据时的等待上限，默认 180 秒，可设 1–86400 秒。持续输出时不限制总时长。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .debug_selector(|| "provider-max-output-tokens".to_owned())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .w(px(128.))
+                                    .flex_shrink_0()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(muted))
+                                    .child("最大输出 token"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    InputField::new("")
+                                        .control(max_output_tokens.clone())
+                                        .theme(theme)
+                                        .render()
+                                        .w_full(),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(144.))
+                            .text_size(px(11.))
+                            .text_color(rgb(muted))
+                            .child("单次回复输出上限，留空由模型或协议默认决定；可填正整数或 16K、32K（上限 1000000）。"),
+                    ),
+            )
             .into_any_element()
     }
 }
@@ -45,6 +110,15 @@ fn parse_response_timeout(value: &str) -> Result<u64, String> {
         .ok()
         .filter(|seconds| (1..=86400).contains(seconds))
         .ok_or_else(|| "响应空闲超时必须为 1–86400 秒的整数".into())
+}
+
+fn parse_max_output_tokens(value: &str) -> Result<Option<u64>, String> {
+    let err = || "最大输出 token 必须为 1–1000000 的正整数（可用 16K、32K），或留空使用默认".into();
+    match parse_context_window(value).map_err(|_| err())? {
+        None => Ok(None),
+        Some(tokens) if (1..=1_000_000).contains(&tokens) => Ok(Some(tokens)),
+        Some(_) => Err(err()),
+    }
 }
 
 fn parse_context_window(value: &str) -> Result<Option<u64>, String> {
@@ -200,14 +274,20 @@ pub struct Settings {
     pub name: Entity<TextEntry>,
     pub url: Entity<TextEntry>,
     response_timeout: Entity<TextEntry>,
+    max_output_tokens: Entity<TextEntry>,
     more_settings: Entity<CollapsePanel>,
     pub model: Entity<TextEntry>,
     pub key: Entity<TextEntry>,
     pub key_env: Entity<TextEntry>,
+    pub web_search_base_url: Entity<TextEntry>,
+    pub web_search_api_key: Entity<TextEntry>,
+    pub web_search_message: Option<String>,
     use_env: bool,
     pub message: Option<String>,
     pub testing: Option<Task<()>>,
     pub auth_task: Option<Task<()>>,
+    pub deepseek_balances: HashMap<Uuid, Result<provider::DeepSeekBalance, String>>,
+    pub balance_task: Option<Task<()>>,
     chatgpt_account: Option<String>,
 }
 
@@ -226,12 +306,23 @@ impl Settings {
                 config.response_timeout_seconds.to_string(),
             )
         });
+        let max_output_tokens = cx.new(|cx| {
+            TextEntry::new(
+                cx,
+                "跟随模型默认",
+                config
+                    .max_output_tokens
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            )
+        });
         let more_settings = cx.new(|cx| {
             CollapsePanel::new("更多设置")
                 .compact()
                 .guard_line(true)
-                .content(response_timeout_content(
+                .content(more_settings_content(
                     response_timeout.clone(),
+                    max_output_tokens.clone(),
                     gpui_glint::theme::active_theme(cx),
                 ))
         });
@@ -358,6 +449,7 @@ impl Settings {
             name: entry("供应商名称", &config.name),
             url: entry("https://your-provider.example/v1", &config.base_url),
             response_timeout,
+            max_output_tokens,
             more_settings,
             model: entry("输入模型 ID", ""),
             key: entry("输入或替换 API Key", ""),
@@ -365,12 +457,17 @@ impl Settings {
                 "例如 DEEPSEEK_API_KEY",
                 config.api_key_env.as_deref().unwrap_or(""),
             ),
+            web_search_base_url: entry("默认 https://api.deepseek.com", ""),
+            web_search_api_key: entry("留空自动复用 DeepSeek 供应商或环境变量", ""),
+            web_search_message: None,
             use_env: config.api_key_env.is_some(),
             chatgpt_account: chatgpt::saved_account_label(&config),
             original: config,
             message: None,
             testing: None,
             auth_task: None,
+            deepseek_balances: HashMap::new(),
+            balance_task: None,
         }
     }
 
@@ -386,6 +483,7 @@ impl Settings {
         self.discovering = None;
         self.testing = None;
         self.auth_task = None;
+        self.balance_task = None;
         self.selected = Some(config.id);
         self.chatgpt_account = chatgpt::saved_account_label(&config);
         self.kind = config.kind;
@@ -420,12 +518,30 @@ impl Settings {
         self.response_timeout.update(cx, |entry, cx| {
             entry.set_value(config.response_timeout_seconds.to_string(), cx)
         });
+        self.max_output_tokens.update(cx, |entry, cx| {
+            entry.set_value(
+                config
+                    .max_output_tokens
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+                cx,
+            )
+        });
         self.key_env.update(cx, |entry, cx| {
             entry.set_value(config.api_key_env.clone().unwrap_or_default(), cx)
         });
         self.key.update(cx, |entry, cx| entry.set_value(key, cx));
         self.model.update(cx, |entry, cx| entry.set_value("", cx));
         self.original = config;
+    }
+
+    pub(crate) fn is_deepseek(&self, cx: &App) -> bool {
+        self.kind == provider::Kind::Compatible
+            && (self.original.discovery_id.as_deref() == Some("deepseek")
+                || reqwest::Url::parse(self.url.read(cx).value().trim())
+                    .ok()
+                    .and_then(|url| url.host_str().map(provider::is_deepseek_host))
+                    .unwrap_or(false))
     }
 
     pub fn sync_terminal_ai_select(
@@ -447,7 +563,11 @@ impl Settings {
         });
         self.more_settings.update(cx, |panel, cx| {
             panel.set_content(
-                response_timeout_content(self.response_timeout.clone(), theme),
+                more_settings_content(
+                    self.response_timeout.clone(),
+                    self.max_output_tokens.clone(),
+                    theme,
+                ),
                 cx,
             );
         });

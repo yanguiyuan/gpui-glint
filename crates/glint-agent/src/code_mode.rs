@@ -28,6 +28,8 @@ fn readonly(call: &ToolCall) -> bool {
             | "read_file"
             | "search"
             | "search_files"
+            | "web_search"
+            | "web_fetch"
             | "lsp"
             | "session_search"
             | "session_read"

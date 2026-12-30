@@ -321,6 +321,45 @@ impl AgentWorkspace {
                     });
             }
             card = card.row(div().py_2().child(settings.more_settings.clone()));
+            if settings.is_deepseek(cx) {
+                let balance_hint = if settings.balance_task.is_some() {
+                    "正在查询 DeepSeek 账户余额…".to_owned()
+                } else {
+                    match settings
+                        .selected
+                        .and_then(|id| settings.deepseek_balances.get(&id))
+                    {
+                        Some(Ok(balance)) => balance.summary(),
+                        Some(Err(err)) => format!("查询失败：{err}"),
+                        None => "通过 DeepSeek /user/balance 查询当前可用余额与赠金。".to_owned(),
+                    }
+                };
+                card = card.row(
+                    div()
+                        .debug_selector(|| "provider-deepseek-balance".into())
+                        .child(
+                            gpui_glint::components::SettingsFormRow::new(
+                                "账户余额",
+                                Button::new(if settings.balance_task.is_some() {
+                                    "查询中…"
+                                } else {
+                                    "刷新余额"
+                                })
+                                .kind(ButtonKind::Glass)
+                                .size(ButtonSize::Small)
+                                .theme(theme)
+                                .render()
+                                .debug_selector(|| "provider-refresh-balance".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_deepseek_balance(cx)
+                                })),
+                                theme,
+                            )
+                            .hint(balance_hint)
+                            .align_end(),
+                        ),
+                );
+            }
             card = card.row(
                 gpui_glint::components::SettingsFormRow::new(
                     "连接测试",

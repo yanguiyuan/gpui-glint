@@ -2692,5 +2692,99 @@ mod event_burst_tests {
         );
         assert!(events.iter().any(|e|matches!(e,tools::ToolEvent::Transcript(blocks) if matches!(&blocks[0],generation::ContentBlock::Text(text) if text=="999"))));
     }
+
+    #[test]
+    fn web_search_presentation_formats_running_success_and_failure() {
+        let mut record = tools::ToolRecord {
+            call: tools::ToolCall {
+                id: "ws-1".into(),
+                name: "web_search".into(),
+                arguments: serde_json::json!({"query": "DeepSeek Search API"}),
+            },
+            result: "执行中…".into(),
+            success: false,
+            elapsed_ms: 0,
+            live_output: None,
+            nested_tools: Default::default(),
+            subagent: None,
+            change: None,
+        };
+        let running = tool_presentation(&record);
+        assert_eq!(running.summary, "正在联网搜索 DeepSeek Search API");
+
+        record.success = true;
+        record.result = serde_json::json!({
+            "type": "text",
+            "total": 1,
+            "results": [{
+                "title": "网页搜索指南",
+                "url": "https://api-docs.deepseek.com/zh-cn/guides/search",
+                "site_name": "DeepSeek Docs",
+                "date": "2026-12-30T10:00:00+08:00",
+                "snippet": "支持文本搜索与图片搜索。"
+            }]
+        })
+        .to_string();
+        let done = tool_presentation(&record);
+        assert_eq!(done.summary, "已联网搜索 DeepSeek Search API · 1 条结果");
+        assert!(done.body.contains("1. 网页搜索指南（DeepSeek Docs · 2026-12-30）"));
+        assert!(done.body.contains("https://api-docs.deepseek.com/zh-cn/guides/search"));
+        assert!(done.body.contains("支持文本搜索与图片搜索。"));
+
+        record.success = false;
+        record.result = "网页搜索认证失败（HTTP 401）".into();
+        let failed = tool_presentation(&record);
+        assert_eq!(failed.summary, "联网搜索失败 DeepSeek Search API");
+        assert_eq!(failed.body, "网页搜索认证失败（HTTP 401）");
+    }
+
+    #[test]
+    fn web_fetch_presentation_formats_running_success_and_failure() {
+        let mut record = tools::ToolRecord {
+            call: tools::ToolCall {
+                id: "wf-1".into(),
+                name: "web_fetch".into(),
+                arguments: serde_json::json!({"url": "https://api-docs.deepseek.com/zh-cn/guides/fetch/"}),
+            },
+            result: "执行中…".into(),
+            success: false,
+            elapsed_ms: 0,
+            live_output: None,
+            nested_tools: Default::default(),
+            subagent: None,
+            change: None,
+        };
+        assert_eq!(
+            tool_presentation(&record).summary,
+            "正在抓取网页 https://api-docs.deepseek.com/zh-cn/guides/fetch/"
+        );
+
+        record.success = true;
+        record.result = serde_json::json!({
+            "url": "https://api-docs.deepseek.com/zh-cn/guides/fetch/",
+            "title": "网页抓取指南",
+            "content": "# 网页抓取\n正文内容",
+            "total_chars": 100,
+            "offset": 0,
+            "truncated": true,
+            "next_offset": 10
+        })
+        .to_string();
+        let done = tool_presentation(&record);
+        assert_eq!(done.summary, "已抓取网页 网页抓取指南");
+        assert!(done.body.contains("网页抓取指南"));
+        assert!(done.body.contains("https://api-docs.deepseek.com/zh-cn/guides/fetch/"));
+        assert!(done.body.contains("# 网页抓取\n正文内容"));
+        assert!(done.body.contains("offset=10"));
+
+        record.success = false;
+        record.result = "网页抓取被安全策略拒绝（HTTP 403）".into();
+        let failed = tool_presentation(&record);
+        assert_eq!(
+            failed.summary,
+            "抓取网页失败 https://api-docs.deepseek.com/zh-cn/guides/fetch/"
+        );
+        assert_eq!(failed.body, "网页抓取被安全策略拒绝（HTTP 403）");
+    }
 }
 

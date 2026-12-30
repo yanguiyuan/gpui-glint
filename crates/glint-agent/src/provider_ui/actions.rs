@@ -297,6 +297,9 @@ impl AgentWorkspace {
         config.response_timeout_seconds =
             parse_response_timeout(settings.response_timeout.read(cx).value())
                 .unwrap_or(settings.original.response_timeout_seconds);
+        config.max_output_tokens =
+            parse_max_output_tokens(settings.max_output_tokens.read(cx).value())
+                .unwrap_or(settings.original.max_output_tokens);
         config.name = settings.name.read(cx).value().trim().to_owned();
         config.model = settings.default_model.clone();
         config.models = settings.models.clone();
@@ -357,8 +360,10 @@ impl AgentWorkspace {
                 })
         });
         if let Some((config, key, use_env)) = draft {
+            let prefetch = config.clone();
             self.provider_settings.load(config, key, use_env, cx);
             self.provider_settings.section = Section::Provider;
+            self.maybe_prefetch_deepseek_balance(&prefetch, cx);
             window.focus(&self.provider_settings.name.focus_handle(cx), cx);
             cx.notify();
         }
@@ -530,6 +535,7 @@ impl AgentWorkspace {
         let config = self.edited_provider(cx);
         let result = (|| {
             parse_response_timeout(self.provider_settings.response_timeout.read(cx).value())?;
+            parse_max_output_tokens(self.provider_settings.max_output_tokens.read(cx).value())?;
             for model in &self.provider_settings.models {
                 if let Some(input) = self.provider_settings.window_inputs.get(model) {
                     parse_context_window(input.read(cx).value())
@@ -582,6 +588,10 @@ impl AgentWorkspace {
                     .into(),
                 );
                 self.provider_error = None;
+                if config.is_deepseek() {
+                    self.provider_settings.deepseek_balances.remove(&config.id);
+                    self.maybe_prefetch_deepseek_balance(&config, cx);
+                }
                 self.sync_provider(cx);
                 self.record_model_change(previous_model, cx);
             }
@@ -676,6 +686,90 @@ impl AgentWorkspace {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_deepseek_balance(&mut self, cx: &mut Context<Self>) {
+        if self.provider_settings.balance_task.is_some() {
+            self.provider_settings.balance_task = None;
+            cx.notify();
+            return;
+        }
+        let config = self.edited_provider(cx);
+        let id = config.id;
+        let provided = self
+            .provider_settings
+            .key
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let key = if !self.provider_settings.use_env && !provided.is_empty() {
+            Ok(provided)
+        } else {
+            config.key()
+        };
+        match key {
+            Err(error) => {
+                self.provider_settings
+                    .deepseek_balances
+                    .insert(id, Err(error));
+            }
+            Ok(key) => {
+                self.provider_settings.balance_task = Some(cx.spawn(async move |weak, cx| {
+                    let result = match provider::Job::start(provider::fetch_deepseek_balance(
+                        config, key,
+                    )) {
+                        Ok(job) => job.result().await,
+                        Err(error) => Err(error),
+                    };
+                    let _ = weak.update(cx, |this, cx| {
+                        this.provider_settings.balance_task = None;
+                        this.provider_settings
+                            .deepseek_balances
+                            .insert(id, result);
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn maybe_prefetch_deepseek_balance(
+        &mut self,
+        config: &provider::Config,
+        cx: &mut Context<Self>,
+    ) {
+        if !config.is_deepseek()
+            || self
+                .provider_settings
+                .deepseek_balances
+                .contains_key(&config.id)
+        {
+            return;
+        }
+        let Ok(key) = config.key() else {
+            return;
+        };
+        if key.trim().is_empty() {
+            return;
+        }
+        let id = config.id;
+        let config = config.clone();
+        self.provider_settings.balance_task = Some(cx.spawn(async move |weak, cx| {
+            let result = match provider::Job::start(provider::fetch_deepseek_balance(config, key))
+            {
+                Ok(job) => job.result().await,
+                Err(error) => Err(error),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.provider_settings.balance_task = None;
+                this.provider_settings
+                    .deepseek_balances
+                    .insert(id, result);
+                cx.notify();
+            });
+        }));
     }
 
     pub(crate) fn test_provider(&mut self, cx: &mut Context<Self>) {
@@ -827,9 +921,66 @@ impl AgentWorkspace {
         groups
     }
 
+    pub(crate) fn save_web_search_settings(&mut self, cx: &mut Context<Self>) {
+        let base_url = self
+            .provider_settings
+            .web_search_base_url
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let api_key = self
+            .provider_settings
+            .web_search_api_key
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let result = (|| {
+            let config = crate::web_search::Config { base_url };
+            config.save(&self.path)?;
+            if !api_key.is_empty() {
+                crate::web_search::Config::save_key(&self.path, &api_key)?;
+            }
+            Ok::<_, String>(!api_key.is_empty())
+        })();
+        match result {
+            Ok(saved_key) => {
+                if saved_key {
+                    self.provider_settings
+                        .web_search_api_key
+                        .update(cx, |entry, cx| entry.set_value("", cx));
+                }
+                self.provider_settings.web_search_message = Some(
+                    if saved_key {
+                        "已保存网页搜索配置与 API Key。"
+                    } else {
+                        "已保存网页搜索配置。"
+                    }
+                    .into(),
+                );
+            }
+            Err(error) => {
+                self.provider_settings.web_search_message = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_web_search_key(&mut self, cx: &mut Context<Self>) {
+        self.provider_settings.web_search_message = Some(
+            match crate::web_search::Config::remove_key(&self.path) {
+                Ok(()) => "已清除网页搜索专用 API Key。".into(),
+                Err(error) => error,
+            },
+        );
+        cx.notify();
+    }
+
     pub(crate) fn tools_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         use gpui_glint::components::{
-            SettingsCard, SettingsPage, SettingsPageHeader, SettingsRow, SettingsSection,
+            SettingsCard, SettingsFormRow, SettingsPage, SettingsPageHeader, SettingsRow,
+            SettingsSection,
         };
 
         let theme = self.theme(cx);
@@ -886,6 +1037,122 @@ impl AgentWorkspace {
             );
 
         let mut page = SettingsPage::new(header);
+
+        let show_web_search = query.is_empty()
+            || "web_search web_fetch 网页搜索 网页抓取 deepseek search fetch".contains(&query)
+            || "web_search".contains(&query)
+            || "web_fetch".contains(&query)
+            || "网页搜索".contains(&query)
+            || "网页抓取".contains(&query);
+        if show_web_search {
+            let p = theme.palette();
+            let saved_config = crate::web_search::Config::load(&self.path).unwrap_or_default();
+            let source =
+                crate::web_search::key_source(&self.path, self.catalog.active, &saved_config);
+            let source_label = crate::web_search::key_source_label(&source);
+            let status_text = self
+                .provider_settings
+                .web_search_message
+                .clone()
+                .unwrap_or_default();
+            let card = SettingsCard::new(theme)
+                .row(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child(source_label),
+                )
+                .row(
+                    SettingsFormRow::input(
+                        "API 地址",
+                        &self.provider_settings.web_search_base_url,
+                        false,
+                        theme,
+                    )
+                    .hint("默认 https://api.deepseek.com（自动补全 /v1/tools/search 与 /v1/tools/fetch）。"),
+                )
+                .row(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(SettingsFormRow::new(
+                            "API Key",
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        InputField::new("")
+                                            .control(
+                                                self.provider_settings.web_search_api_key.clone(),
+                                            )
+                                            .theme(theme)
+                                            .render()
+                                            .w_full(),
+                                    ),
+                                )
+                                .child(
+                                    IconButton::new(Icon::Trash, "清除网页搜索专用密钥")
+                                        .plain()
+                                        .theme(theme)
+                                        .render()
+                                        .debug_selector(|| "clear-web-search-key".into())
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.clear_web_search_key(cx)
+                                            }),
+                                        ),
+                                ),
+                            theme,
+                        ))
+                        .child(
+                            div()
+                                .pl(px(152.))
+                                .pb_3()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .child(
+                                    "留空保持已有密钥，或自动复用 DeepSeek 供应商 / DEEPSEEK_API_KEY；密钥仅保存在本机 SQLite。",
+                                ),
+                        ),
+                )
+                .row(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            Button::new("保存搜索配置")
+                                .kind(ButtonKind::Glass)
+                                .size(ButtonSize::Small)
+                                .theme(theme)
+                                .render()
+                                .debug_selector(|| "save-web-search-settings".into())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.save_web_search_settings(cx)
+                                    }),
+                                ),
+                        )
+                        .when(!status_text.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(status_text),
+                            )
+                        }),
+                );
+            page = page.child(SettingsSection::new("网页搜索与抓取（DeepSeek Search / Fetch）", theme).child(card));
+        }
 
         for (group_title, items) in groups {
             let filtered: Vec<(String, String)> = items

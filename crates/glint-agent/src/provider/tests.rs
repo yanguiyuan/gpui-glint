@@ -22,6 +22,202 @@
     }
 
     #[test]
+    fn max_output_tokens_defaults_validates_and_controls_request_body() {
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value.as_object_mut().unwrap().remove("max_output_tokens");
+        let mut config: Config = serde_json::from_value(value).unwrap();
+        assert_eq!(config.max_output_tokens, None);
+        config.max_output_tokens = Some(16384);
+        let restored: Config =
+            serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.max_output_tokens, Some(16384));
+        for invalid in [0, 1_000_001] {
+            config.max_output_tokens = Some(invalid);
+            assert!(config.validate().unwrap_err().contains("最大输出 token"));
+        }
+
+        // OpenAI omits max_tokens when unset and sends it when configured.
+        for (limit, expected) in [(None, None), (Some(16384), Some(json!(16384)))] {
+            let (base_url, server) = server(
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
+            );
+            let cfg = Config {
+                base_url,
+                model: "test-model".into(),
+                protocol: Protocol::OpenAi,
+                max_output_tokens: limit,
+                ..Default::default()
+            };
+            let request = Request::start(
+                cfg,
+                "test-only-key".into(),
+                vec![json!({"role":"user","content":"hi"})],
+                Thinking::Default,
+            )
+            .unwrap();
+            assert_eq!(runtime().unwrap().block_on(request.response()).unwrap().text, "ok");
+            let body = server.join().unwrap();
+            assert_eq!(body.get("max_tokens"), expected.as_ref());
+        }
+
+        // Anthropic overrides default 32768 thinking ceiling when max_output_tokens is set.
+        let (base_url, server) = server_for(
+            "post /v1/messages ",
+            "200 OK",
+            r#"{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"#,
+        );
+        let cfg = Config {
+            base_url,
+            model: "deepseek-flash".into(),
+            protocol: Protocol::Anthropic,
+            max_output_tokens: Some(65536),
+            ..Default::default()
+        };
+        let request = Request::start(
+            cfg,
+            "test-only-key".into(),
+            vec![json!({"role":"user","content":"hi"})],
+            Thinking::High,
+        )
+        .unwrap();
+        assert_eq!(runtime().unwrap().block_on(request.response()).unwrap().text, "ok");
+        let body = server.join().unwrap();
+        assert_eq!(body["max_tokens"], json!(65536));
+    }
+
+    #[test]
+    fn non_streaming_openai_preserves_reasoning_and_surfaces_stop_usage() {
+        let (base_url, handle) = server(
+            "200 OK",
+            r#"{"choices":[{"message":{"reasoning":"thought","content":"answer"},"finish_reason":"stop"}]}"#,
+        );
+        let cfg = Config {
+            base_url,
+            model: "test-model".into(),
+            protocol: Protocol::OpenAi,
+            ..Default::default()
+        };
+        let request = Request::start(
+            cfg,
+            "test-only-key".into(),
+            vec![json!({"role":"user","content":"hi"})],
+            Thinking::Default,
+        )
+        .unwrap();
+        let reply = runtime().unwrap().block_on(request.response()).unwrap();
+        assert_eq!(reply.reasoning, "thought");
+        assert!(
+            matches!(&reply.blocks[..], [crate::generation::ContentBlock::Thinking(t), crate::generation::ContentBlock::Text(a)] if t == "thought" && a == "answer")
+        );
+        handle.join().unwrap();
+
+        let (base_url, handle) = server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}],"usage":{"prompt_tokens":1200,"completion_tokens":42,"completion_tokens_details":{"reasoning_tokens":30}}}"#,
+        );
+        let cfg = Config {
+            base_url,
+            model: "test-model".into(),
+            protocol: Protocol::OpenAi,
+            ..Default::default()
+        };
+        let request = Request::start(
+            cfg,
+            "test-only-key".into(),
+            vec![json!({"role":"user","content":"hi"})],
+            Thinking::Default,
+        )
+        .unwrap();
+        let error = runtime().unwrap().block_on(request.response()).unwrap_err();
+        assert!(error.contains("结束原因：length"), "{error}");
+        assert!(error.contains("输入 1200"), "{error}");
+        assert!(error.contains("输出 42（含思考 30）"), "{error}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn deepseek_balance_endpoint_and_fetch_work_for_both_protocols() {
+        for base in [
+            "https://api.deepseek.com",
+            "https://api.deepseek.com/v1",
+            "https://api.deepseek.com/anthropic",
+            "https://api.deepseek.com/anthropic/v1/",
+        ] {
+            let cfg = Config {
+                base_url: base.into(),
+                protocol: Protocol::Anthropic,
+                ..Default::default()
+            };
+            assert!(cfg.is_deepseek(), "{base}");
+            assert_eq!(
+                cfg.deepseek_balance_endpoint().unwrap().unwrap().as_str(),
+                "https://api.deepseek.com/user/balance"
+            );
+        }
+        let non_ds = Config {
+            base_url: "https://api.openai.com/v1".into(),
+            ..Default::default()
+        };
+        assert!(!non_ds.is_deepseek());
+        assert_eq!(non_ds.deepseek_balance_endpoint().unwrap(), None);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (status, body) in [
+                (
+                    "200 OK",
+                    r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"110.00","granted_balance":"10.00","topped_up_balance":"100.00"}]}"#,
+                ),
+                (
+                    "401 Unauthorized",
+                    r#"{"error":{"message":"invalid key sk-ds-secret"}}"#,
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    req.starts_with("GET /user/balance HTTP/1.1"),
+                    "unexpected request: {req}"
+                );
+                assert!(req.to_ascii_lowercase().contains("authorization: bearer sk-ds-secret"));
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let cfg = Config {
+            base_url: format!("http://{addr}/anthropic"),
+            protocol: Protocol::Anthropic,
+            discovery_id: Some("deepseek".into()),
+            ..Default::default()
+        };
+        let balance = runtime()
+            .unwrap()
+            .block_on(fetch_deepseek_balance(cfg.clone(), "sk-ds-secret".into()))
+            .unwrap();
+        assert!(balance.is_available);
+        assert_eq!(balance.compact_total().as_deref(), Some("¥110.00"));
+        assert!(balance.summary().contains("可用"));
+        assert!(balance.summary().contains("充值 ¥100.00"));
+        assert!(balance.summary().contains("赠金 ¥10.00"));
+
+        let err = runtime()
+            .unwrap()
+            .block_on(fetch_deepseek_balance(cfg, "sk-ds-secret".into()))
+            .unwrap_err();
+        assert!(!err.contains("sk-ds-secret"), "{err}");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn retry_reuses_one_tcp_connection_and_stops_on_exhausted_quota() {
         use std::io::{BufRead, BufReader};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

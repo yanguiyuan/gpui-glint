@@ -97,6 +97,7 @@ mod titles;
 mod todo;
 mod tool_registry;
 mod tools;
+mod web_search;
 mod trajectory;
 mod undo;
 mod workflow;
@@ -599,6 +600,10 @@ impl AgentWorkspace {
             .find(|profile| Some(profile.id) == catalog.active)
             .or(catalog.providers.first());
         let mut provider_settings = provider_ui::Settings::new(editing, discovered, cx);
+        let ws_config = web_search::Config::load(&path).unwrap_or_default();
+        provider_settings
+            .web_search_base_url
+            .update(cx, |entry, cx| entry.set_value(ws_config.base_url, cx));
         provider_settings.sync_terminal_ai_select(&catalog, cx);
         provider_settings.message = provider_error.clone();
         provider_settings
