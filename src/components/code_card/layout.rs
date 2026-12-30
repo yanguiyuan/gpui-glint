@@ -388,6 +388,45 @@ pub(crate) fn link_icon_size(font_size: Pixels, slot: Pixels) -> Pixels {
         .max(px(0.))
 }
 
+/// Size of an inline website favicon inside its wider reserved slot, matching
+/// body text height for crisp rounded-square legibility.
+#[cfg(feature = "markdown")]
+pub(crate) fn web_link_icon_size(font_size: Pixels, slot: Pixels) -> Pixels {
+    (font_size * 1.0)
+        .min(px(15.))
+        .min(slot - px(2.))
+        .max(px(0.))
+}
+
+/// Bounds of an inline website favicon drawn inside the reserved slot before a
+/// web link. Mirrors [`link_icon_bounds`] with body-height sizing.
+#[cfg(feature = "markdown")]
+pub(crate) fn web_link_icon_bounds(
+    line: &EditorLine,
+    offset: usize,
+    slot: usize,
+    origin: gpui::Point<Pixels>,
+    line_height: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let reserved = slot.min(offset);
+    let left = line.x_for_index(offset - reserved);
+    let right = line.x_for_index(offset);
+    if right <= left {
+        return None;
+    }
+    let band = right - left;
+    let size = web_link_icon_size(line.font_size, band);
+    if size <= px(0.) {
+        return None;
+    }
+    let baseline = origin.y + (line_height - line.ascent - line.descent) / 2. + line.ascent;
+    let center_y = baseline - line.font_size * 0.34;
+    Some(Bounds::new(
+        point(origin.x + left + (band - size) / 2., center_y - size / 2.),
+        gpui::size(size, size),
+    ))
+}
+
 /// Bounds of the link glyph drawn inside the slot reserved before a link.
 /// `offset` is the link start measured from the beginning of `line`, and
 /// `slot` is the number of spaces reserved for the glyph, so the same geometry
@@ -715,7 +754,7 @@ impl Element for CodeLine {
                     if range.start < self.start || range.start >= end {
                         continue;
                     }
-                    if let Some(bounds) = link_icon_bounds(
+                    if let Some(bounds) = web_link_icon_bounds(
                         &self.line,
                         range.start - self.start,
                         rich.icon_slot(range.start),
@@ -1017,7 +1056,7 @@ impl Element for CodeLine {
                         );
                     }
                     LinkGlyph::Image(image) => {
-                        let radius = icon.bounds.size.width / 2.;
+                        let radius = (icon.bounds.size.width * 0.25).min(px(4.));
                         let _ = window.paint_image(
                             icon.bounds,
                             icon.bounds,

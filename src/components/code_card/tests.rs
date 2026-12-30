@@ -144,15 +144,20 @@
             let (range, _) = rich.web_links().next().unwrap();
             assert_eq!(rich.copy_text(0..editor.content().len()), "来源：新浪");
             let (start, line, bounds) = &editor.last_lines[0];
-            link_icon_bounds(
+            let icon_bounds = web_link_icon_bounds(
                 line,
                 range.start - start,
                 rich.icon_slot(range.start),
                 bounds.origin,
                 bounds.size.height,
             )
-            .unwrap()
-            .center()
+            .unwrap();
+            assert!(
+                icon_bounds.size.width >= px(12.) && icon_bounds.size.width <= px(15.),
+                "expected crisp body-height web icon, got {:?}",
+                icon_bounds.size.width
+            );
+            icon_bounds.center()
         });
         window.simulate_click(icon, Default::default());
         assert_eq!(events.borrow().as_slice(), &["https://news.sina.com.cn"]);

@@ -503,25 +503,31 @@ fn decode_favicon_full(bytes: &[u8]) -> Option<DecodedFavicon> {
     if w == 0 || h == 0 || w > MAX_FAVICON_DIMENSION || h > MAX_FAVICON_DIMENSION {
         return None;
     }
-    let scale = 24.0_f32 / (w.max(h) as f32);
-    let target_w = ((w as f32 * scale).round() as u32).clamp(1, 24);
-    let target_h = ((h as f32 * scale).round() as u32).clamp(1, 24);
-    let resized = image::imageops::resize(
-        &decoded.to_rgba8(),
-        target_w,
-        target_h,
-        image::imageops::FilterType::CatmullRom,
-    );
-    let mut canvas = image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 255, 255, 255]));
-    let offset_x = ((32 - target_w) / 2) as i64;
-    let offset_y = ((32 - target_h) / 2) as i64;
-    image::imageops::overlay(&mut canvas, &resized, offset_x, offset_y);
+    let rgba = decoded.to_rgba8();
+    let render_on_canvas = |max_dim: u32| -> image::RgbaImage {
+        let scale = max_dim as f32 / (w.max(h) as f32);
+        let target_w = ((w as f32 * scale).round() as u32).clamp(1, max_dim);
+        let target_h = ((h as f32 * scale).round() as u32).clamp(1, max_dim);
+        let resized = image::imageops::resize(
+            &rgba,
+            target_w,
+            target_h,
+            image::imageops::FilterType::CatmullRom,
+        );
+        let mut canvas = image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 255, 255, 255]));
+        let offset_x = ((32 - target_w) / 2) as i64;
+        let offset_y = ((32 - target_h) / 2) as i64;
+        image::imageops::overlay(&mut canvas, &resized, offset_x, offset_y);
+        canvas
+    };
+    let avatar_canvas = render_on_canvas(24);
     let mut png = Vec::new();
-    image::DynamicImage::ImageRgba8(canvas.clone())
+    image::DynamicImage::ImageRgba8(avatar_canvas)
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .ok()?;
+    // Inline rounded-square web-link icons fill more of the 32x32 canvas;
     // GPUI RenderImage expects BGRA pixel order.
-    let mut bgra = canvas;
+    let mut bgra = render_on_canvas(30);
     for pixel in bgra.pixels_mut() {
         pixel.0.swap(0, 2);
     }

@@ -13,7 +13,7 @@ use analysis::{
 pub use settings::EditorFeatureSettings;
 use settings::active_editor_settings;
 #[cfg(feature = "markdown")]
-use super::rich_text::{Format, RichText, file_link_color};
+use super::rich_text::{Format, RichText, file_link_color, is_web_link};
 use super::text_completion::{CompletionKey, CompletionState, TextCompletion, completion_menu};
 use super::text_reference::{TextReference, TextReferenceResolver, reference_colors, references};
 use crate::theme::ThemePreset;
