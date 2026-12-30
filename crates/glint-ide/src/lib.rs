@@ -31,6 +31,7 @@ pub mod lsp_installer;
 pub mod lsp_ui;
 pub mod merge_conflicts;
 pub mod notifications;
+pub mod outline_ui;
 pub mod preview_source;
 pub mod project_actions;
 pub mod project_changes;

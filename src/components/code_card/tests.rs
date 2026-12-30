@@ -2002,3 +2002,25 @@ impl Workbench {
         assert_eq!(rm_a, 1.0);
         assert!(!rm_frame);
     }
+
+    #[gpui::test]
+    fn json_valid_cache_tracks_content_and_language(cx: &mut gpui::TestAppContext) {
+        let card = cx.new(|cx| CodeCard::new(cx, "json", r#"{"ok": true}"#));
+        card.read_with(cx, |c, _| {
+            assert_eq!(c.json_valid(), Some(true));
+            assert_eq!(c.json_valid(), Some(true));
+        });
+        card.update(cx, |c, cx| {
+            c.set_content("{invalid", cx);
+            assert_eq!(c.json_valid(), Some(false));
+            assert_eq!(c.json_valid(), Some(false));
+        });
+        card.update(cx, |c, cx| {
+            c.set_content("[1, 2, 3]", cx);
+            assert_eq!(c.json_valid(), Some(true));
+        });
+        card.update(cx, |c, cx| {
+            c.set_language("rust", cx);
+            assert_eq!(c.json_valid(), None);
+        });
+    }

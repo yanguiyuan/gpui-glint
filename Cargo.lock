@@ -3465,6 +3465,7 @@ dependencies = [
  "glint-runtime",
  "gpui-ce",
  "gpui-glint",
+ "gpui_ce_platform",
  "grep-regex",
  "grep-searcher",
  "ignore",

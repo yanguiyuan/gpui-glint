@@ -290,6 +290,7 @@ pub struct CodeCard {
     link_fallback_roots: Vec<std::path::PathBuf>,
     #[cfg(feature = "markdown")]
     link_tooltip_cache: std::cell::RefCell<std::collections::HashMap<String, String>>,
+    json_valid_cache: std::cell::RefCell<Option<(SharedString, bool)>>,
     wrap_width: Pixels,
     document_managed: bool,
     command_mode: bool,
@@ -420,6 +421,7 @@ impl CodeCard {
             link_fallback_roots: Vec::new(),
             #[cfg(feature = "markdown")]
             link_tooltip_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            json_valid_cache: std::cell::RefCell::new(None),
             wrap_width: px(0.),
             document_managed: false,
             command_mode: false,

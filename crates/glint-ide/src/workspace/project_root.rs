@@ -255,6 +255,10 @@ impl ProjectFiles {
         self.split_pane = None;
         self.quick_picker = None;
         self.symbol_outline_task = None;
+        self.symbol_outline_lsp_task = None;
+        self.symbol_outline_debounce = None;
+        self.symbol_outline_sync_key = None;
+        self.symbol_outline.update(cx, |v, cx| v.clear(cx));
         self.lsp_host.clear_all();
         self.lsp_view.update(cx, |view, cx| {
             view.clear_all(cx);

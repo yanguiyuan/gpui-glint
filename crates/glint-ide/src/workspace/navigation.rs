@@ -59,6 +59,165 @@ impl ProjectFiles {
         );
     }
 
+    pub(super) fn active_file_path(&self) -> Option<String> {
+        let doc = self.active.and_then(|idx| self.documents.get(idx))?;
+        matches!(doc.view, DocumentView::File(_)).then(|| doc.path.clone())
+    }
+
+    pub(super) fn show_symbol_outline_panel(&self) -> bool {
+        self.active_file_path().is_some()
+            && (self.symbol_outline_open
+                || self
+                    .symbol_outline_closing_until
+                    .is_some_and(|until| until > std::time::Instant::now()))
+    }
+
+    pub fn toggle_symbol_outline(&mut self, cx: &mut Context<Self>) {
+        self.set_symbol_outline_open(!self.symbol_outline_open, cx);
+    }
+
+    pub fn set_symbol_outline_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.symbol_outline_open == open {
+            return;
+        }
+        self.symbol_outline_open = open;
+        if open {
+            self.symbol_outline_closing_until = None;
+            self.symbol_outline_close_task = None;
+            self.sync_active_symbol_outline(cx);
+        } else {
+            let delay = Duration::from_millis(190);
+            self.symbol_outline_closing_until = Some(std::time::Instant::now() + delay);
+            self.symbol_outline_close_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.symbol_outline_closing_until = None;
+                    this.symbol_outline_close_task = None;
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_active_symbol_outline(&mut self, cx: &mut Context<Self>) {
+        let Some((path, view)) = self
+            .active
+            .and_then(|idx| self.documents.get(idx))
+            .and_then(|doc| match &doc.view {
+                DocumentView::File(view) => Some((doc.path.clone(), view.clone())),
+                _ => None,
+            })
+        else {
+            if self.symbol_outline_sync_key.take().is_some() {
+                self.symbol_outline_debounce = None;
+                self.symbol_outline_lsp_task = None;
+                self.symbol_outline.update(cx, |v, cx| v.clear(cx));
+            }
+            return;
+        };
+
+        let content = view.read(cx).current_content(cx);
+        let offset = view
+            .read(cx)
+            .cursor_offset(cx)
+            .unwrap_or(0)
+            .min(content.len());
+        let cursor_line = content.as_bytes()[..offset]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count()
+            + 1;
+        self.symbol_outline
+            .update(cx, |outline, cx| outline.set_cursor_line(cursor_line, cx));
+
+        let same_content = self
+            .symbol_outline_sync_key
+            .as_ref()
+            .is_some_and(|(cached_path, cached_content)| {
+                cached_path == &path
+                    && std::ptr::eq(cached_content.as_ptr(), content.as_ptr())
+                    && cached_content.len() == content.len()
+            });
+        if same_content {
+            return;
+        }
+
+        let path_changed = self
+            .symbol_outline_sync_key
+            .as_ref()
+            .is_none_or(|(cached_path, _)| cached_path != &path);
+        self.symbol_outline_sync_key = Some((path.clone(), content.clone()));
+        self.symbol_outline_lsp_task = None;
+
+        if path_changed {
+            self.symbol_outline_debounce = None;
+            let local = crate::lsp::extract_local_symbols(Path::new(&path), content.as_ref());
+            let target_path = path.clone();
+            self.symbol_outline.update(cx, |outline, cx| {
+                outline.set_symbols(Some(target_path), local, false, cx);
+            });
+            self.request_symbol_outline_lsp_upgrade(path, content, cx);
+        } else {
+            let target_path = path;
+            self.symbol_outline_debounce = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    let local =
+                        crate::lsp::extract_local_symbols(Path::new(&target_path), content.as_ref());
+                    let p = target_path.clone();
+                    this.symbol_outline.update(cx, |outline, cx| {
+                        outline.set_symbols(Some(p), local, false, cx);
+                    });
+                    this.request_symbol_outline_lsp_upgrade(target_path, content, cx);
+                    this.symbol_outline_debounce = None;
+                });
+            }));
+        }
+    }
+
+    fn request_symbol_outline_lsp_upgrade(
+        &mut self,
+        path: String,
+        source: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::settings::active_feature_toggles(cx).lsp_enabled
+            || !self
+                .root()
+                .is_some_and(|root| !ssh_project::is_remote(root))
+        {
+            return;
+        }
+        let Some(server) = self.tools.server(Path::new(&path)) else {
+            return;
+        };
+        let Ok(session) = self.definitions(server, Path::new(&path)) else {
+            return;
+        };
+        let Ok(job) = session.document_symbols(path.clone(), source) else {
+            return;
+        };
+        self.symbol_outline_lsp_task = Some(cx.spawn(async move |weak, cx| {
+            if let Ok(symbols) = job.result().await
+                && !symbols.is_empty()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.active_file_path().as_deref() != Some(path.as_str()) {
+                        return;
+                    }
+                    this.symbol_outline.update(cx, |outline, cx| {
+                        outline.set_symbols(Some(path), symbols, true, cx);
+                    });
+                    this.symbol_outline_lsp_task = None;
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     pub(super) fn open_symbol_outline_picker(
         &mut self,
         window: &mut Window,
@@ -69,11 +228,23 @@ impl ProjectFiles {
             return;
         };
         let document = &self.documents[index];
-        let DocumentView::File(_) = &document.view else {
+        let DocumentView::File(view) = &document.view else {
             return;
         };
         let path = document.path.clone();
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        let (is_loading, live) = {
+            let preview = view.read(cx);
+            (preview.is_loading(), preview.current_content(cx))
+        };
+        let allow_local_disk_fallback = self
+            .root()
+            .is_none_or(|root| !ssh_project::is_remote(root));
+        let source = resolve_symbol_picker_source(
+            is_loading,
+            live.as_ref(),
+            &path,
+            allow_local_disk_fallback,
+        );
         let local_items = crate::lsp::extract_local_symbols(Path::new(&path), &source)
             .into_iter()
             .map(|sym| QuickPickerItem {
@@ -387,5 +558,56 @@ impl ProjectFiles {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+fn resolve_symbol_picker_source(
+    is_loading: bool,
+    live_content: &str,
+    path: &str,
+    allow_local_disk_fallback: bool,
+) -> String {
+    if is_loading && allow_local_disk_fallback {
+        std::fs::read_to_string(path).unwrap_or_default()
+    } else {
+        live_content.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_symbol_picker_source;
+
+    #[test]
+    fn resolve_symbol_picker_source_respects_loading_state() {
+        let unique = format!(
+            "glint-ide-nav-symbol-test-{}-{}.rs",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(unique);
+        std::fs::write(&path, "fn stale() {}\n").expect("write temp file");
+        let path_str = path.to_string_lossy().into_owned();
+
+        // Loaded buffer that the user cleared without saving must stay empty.
+        assert_eq!(
+            resolve_symbol_picker_source(false, "", &path_str, true),
+            ""
+        );
+        // Still-loading local buffer may fall back to disk.
+        assert_eq!(
+            resolve_symbol_picker_source(true, "", &path_str, true),
+            "fn stale() {}\n"
+        );
+        // Remote loading buffer must not attempt local disk fallback.
+        assert_eq!(
+            resolve_symbol_picker_source(true, "", &path_str, false),
+            ""
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }

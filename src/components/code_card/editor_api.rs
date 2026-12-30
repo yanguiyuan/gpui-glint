@@ -791,8 +791,18 @@ impl CodeCard {
     }
 
     pub fn json_valid(&self) -> Option<bool> {
-        self.is_json()
-            .then(|| serde_json::from_str::<serde_json::Value>(&self.content).is_ok())
+        if !self.is_json() {
+            return None;
+        }
+        if let Some((cached, valid)) = self.json_valid_cache.borrow().as_ref()
+            && std::ptr::eq(cached.as_ptr(), self.content.as_ptr())
+            && cached.len() == self.content.len()
+        {
+            return Some(*valid);
+        }
+        let valid = crate::components::json_folding::is_valid_json(&self.content);
+        *self.json_valid_cache.borrow_mut() = Some((self.content.clone(), valid));
+        Some(valid)
     }
 
     pub fn format_json(&mut self, cx: &mut Context<Self>) -> bool {

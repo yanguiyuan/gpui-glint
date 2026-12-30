@@ -594,6 +594,10 @@ impl FilePreview {
         cx.notify();
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.loading_path.is_some() || matches!(self.page, Page::Loading)
+    }
+
     pub fn saved_content(&self) -> Option<&str> {
         (self.loading_path.is_none() && matches!(self.page, Page::File(_)))
             .then_some(self.saved_content.as_str())

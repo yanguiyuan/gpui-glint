@@ -30,4 +30,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync"
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

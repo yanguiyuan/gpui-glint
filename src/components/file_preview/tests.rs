@@ -1317,3 +1317,41 @@
             assert_eq!(entries.len(), 2);
         });
     }
+
+    #[gpui::test]
+    fn is_loading_tracks_loading_and_cleared_editable_buffer(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx).editable(true));
+        view.update(window, |preview, cx| {
+            preview.set_loading("demo.rs".into(), cx);
+        });
+        view.read_with(window, |preview, _| {
+            assert!(preview.is_loading());
+        });
+
+        view.update(window, |preview, cx| {
+            preview.set_file(
+                "demo.rs".into(),
+                None,
+                "rust".into(),
+                "fn original() {}\n".into(),
+                cx,
+            );
+        });
+        view.read_with(window, |preview, cx| {
+            assert!(!preview.is_loading());
+            assert_eq!(preview.current_content(cx), "fn original() {}\n");
+        });
+
+        view.update(window, |preview, cx| {
+            let Page::File(Some(editor)) = &preview.page else {
+                panic!("file editor expected");
+            };
+            editor.update(cx, |editor, cx| {
+                editor.set_content("", cx);
+            });
+        });
+        view.read_with(window, |preview, cx| {
+            assert!(!preview.is_loading());
+            assert_eq!(preview.current_content(cx), "");
+        });
+    }
