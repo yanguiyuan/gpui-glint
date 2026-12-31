@@ -551,7 +551,7 @@ impl GitGraph {
                                 .text_color(rgb(p.text_muted))
                                 .child("对比"),
                         )
-                        .child(self.compare.clone()),
+                        .child(div().flex_1().min_w_0().child(self.compare.clone())),
                 )
                 .child(
                     SegmentedControl::new([

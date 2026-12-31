@@ -109,6 +109,7 @@ fn load_hunk_diff(source: &Source) -> Option<Change> {
     let mut args = vec![
         "--literal-pathspecs",
         "diff",
+        "--diff-algorithm=histogram",
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",

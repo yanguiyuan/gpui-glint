@@ -44,7 +44,11 @@ pub fn parse_unified_hunks(raw_diff: &str) -> Vec<DiffHunk> {
         let (new_start, new_count) = parts.next().map(parse_range).unwrap_or((0, 0));
         let mut added = 0usize;
         let mut removed = 0usize;
-        let mut patch = String::new();
+        let estimated_len = file_headers.iter().map(|h| h.len() + 1).sum::<usize>()
+            + header.len()
+            + 1
+            + body.iter().map(|l| l.len() + 1).sum::<usize>();
+        let mut patch = String::with_capacity(estimated_len);
         for h in file_headers {
             patch.push_str(h);
             patch.push('\n');
@@ -97,9 +101,16 @@ pub fn parse_unified_hunks(raw_diff: &str) -> Vec<DiffHunk> {
 pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLine> {
     use gpui_glint::components::{DiffLine, DiffLineKind};
 
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(raw_diff.len() / 48);
     let mut old_line: Option<usize> = None;
     let mut new_line: Option<usize> = None;
+
+    let make_line_text = |content: &str| -> gpui::SharedString {
+        let mut s = String::with_capacity(content.len() + 1);
+        s.push_str(content);
+        s.push('\n');
+        s.into()
+    };
 
     for raw in raw_diff.lines() {
         if let Some(rest) = raw.strip_prefix("@@ ") {
@@ -118,7 +129,7 @@ pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLin
                 kind: DiffLineKind::Added,
                 old_number: None,
                 new_number: Some(*new_no),
-                text: format!("{content}\n").into(),
+                text: make_line_text(content),
             });
             *new_no += 1;
         } else if let Some(content) = raw.strip_prefix('-') {
@@ -126,7 +137,7 @@ pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLin
                 kind: DiffLineKind::Deleted,
                 old_number: Some(*old_no),
                 new_number: None,
-                text: format!("{content}\n").into(),
+                text: make_line_text(content),
             });
             *old_no += 1;
         } else if let Some(content) = raw.strip_prefix(' ') {
@@ -134,7 +145,7 @@ pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLin
                 kind: DiffLineKind::Context,
                 old_number: Some(*old_no),
                 new_number: Some(*new_no),
-                text: format!("{content}\n").into(),
+                text: make_line_text(content),
             });
             *old_no += 1;
             *new_no += 1;

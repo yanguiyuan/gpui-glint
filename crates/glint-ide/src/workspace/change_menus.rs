@@ -123,7 +123,7 @@ impl ProjectFiles {
 
     pub(super) fn change_action_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let action = self.change_action.as_ref()?;
-        Some(render_change_action_dialog(
+        Some(build_change_action_confirm_dialog(
             ChangeMenuIds::PROJECT,
             self.theme(cx),
             action,

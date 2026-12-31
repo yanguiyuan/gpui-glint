@@ -79,7 +79,12 @@ pub struct GitGraph {
 impl EventEmitter<GitGraphEvent> for GitGraph {}
 impl GitGraph {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let compare = cx.new(|cx| Select::new([], cx).searchable(true).width(160.));
+        let compare = cx.new(|cx| {
+            Select::new([], cx)
+                .searchable(true)
+                .full_width(true)
+                .width(280.)
+        });
         let subscription = cx.subscribe(&compare, |_, _, event: &SelectEvent, cx| {
             let SelectEvent::Changed(branch) = event;
             cx.emit(GitGraphEvent::CompareBranch(branch.to_string()));
@@ -242,6 +247,10 @@ impl GitGraph {
     pub fn set_horizontal(&mut self, horizontal: bool, cx: &mut Context<Self>) {
         if self.horizontal != horizontal {
             self.horizontal = horizontal;
+            self.compare.update(cx, |s, cx| {
+                s.set_full_width(!horizontal, cx);
+                s.set_width(if horizontal { 240. } else { 280. }, cx);
+            });
             cx.notify();
         }
     }

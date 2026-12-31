@@ -24,7 +24,7 @@ use crate::conflict_view::{ConflictResolved, ConflictView};
 use crate::file_loader::{self as file_preview, Loaded, Target};
 use crate::git_changes_ui::{
     ChangeMenuIds, ChangeOrigin, CommitFooterIds, CommitFooterProps, GitChangeFileAction,
-    GitCommitEvent, GitCommitState, build_change_menu_entries, render_change_action_dialog,
+    GitCommitEvent, GitCommitState, build_change_action_confirm_dialog, build_change_menu_entries,
     render_change_context_menu, render_commit_footer,
 };
 use crate::git_project;

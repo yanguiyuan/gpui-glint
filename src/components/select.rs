@@ -160,6 +160,10 @@ impl Select {
         self.full_width = full_width;
         self
     }
+    pub fn set_full_width(&mut self, full_width: bool, cx: &mut Context<Self>) {
+        self.full_width = full_width;
+        cx.notify();
+    }
     pub fn set_min_width(&mut self, width: f32, cx: &mut Context<Self>) {
         self.min_width = width.max(0.);
         cx.notify();
@@ -432,6 +436,9 @@ impl Render for Select {
                 el.cursor_pointer()
                     .hover(move |s| s.bg(rgb(p.surface_subtle)))
             })
+            .when_some((!self.open && option.is_some()).then(|| label.clone()), move |el, tip| {
+                el.tooltip(move |_, cx| super::tooltip::tooltip_view(tip.clone(), theme, cx))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -571,8 +578,12 @@ impl Render for Select {
                 } else {
                     ("select-suboption", depth * 10_000 + index)
                 };
+                let option_tip = o.label.clone();
                 div()
                     .id(row_id)
+                    .tooltip(move |_, cx| {
+                        super::tooltip::tooltip_view(option_tip.clone(), theme, cx)
+                    })
                     .h(px(30.))
                     .flex_shrink_0()
                     .px(px(9.))

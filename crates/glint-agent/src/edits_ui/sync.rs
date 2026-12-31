@@ -338,7 +338,10 @@ impl AgentWorkspace {
                         if let Some((branch, root, head, has_conflicts, conflict_versions, stamp)) =
                             statistics
                         {
-                            if !background {
+                            let changed =
+                                conflict_versions != this.edits_ui.workspace_conflict_versions;
+                            let stamp_changed = stamp != this.edits_ui.workspace_stamp;
+                            if !background || changed || stamp_changed {
                                 this.git_commit.update(cx, |state, cx| {
                                     state.refresh_summary(requested_root.clone(), cx);
                                 });
@@ -346,8 +349,6 @@ impl AgentWorkspace {
                             this.edits_ui.workspace_branch = branch;
                             this.edits_ui.workspace_watch_root = Some(root.clone());
                             this.edits_ui.workspace_stamp = stamp;
-                            let changed =
-                                conflict_versions != this.edits_ui.workspace_conflict_versions;
                             this.edits_ui.workspace_conflict_versions = conflict_versions;
                             if has_conflicts && (!background || changed) {
                                 this.start_workspace_conflicts(root.clone(), revision, cx);

@@ -2,7 +2,7 @@ use super::*;
 use crate::edits::Change;
 use crate::git_changes_ui::{
     ChangeMenuIds, ChangeOrigin, CommitFooterIds, CommitFooterProps, GitChangeFileAction,
-    build_change_menu_entries, render_change_action_dialog, render_change_context_menu,
+    build_change_action_confirm_dialog, build_change_menu_entries, render_change_context_menu,
     render_commit_footer,
 };
 use crate::project_changes::StagingQueue;
@@ -112,6 +112,7 @@ mod file_diff;
 mod prefetch;
 mod sidebar;
 mod staging;
+mod summary_card;
 mod sync;
 #[cfg(test)]
 mod tests;

@@ -263,8 +263,7 @@ mod diff_card;
 #[cfg(feature = "diff")]
 pub use diff_card::{
     DiffAnnotationSeverity, DiffCard, DiffCardEvent, DiffColors, DiffHunkAction, DiffLine,
-    DiffLineAnnotation, DiffLineKind, DiffStyle,
-    PreparedDiff,
+    DiffLineAnnotation, DiffLineKind, DiffStyle, LARGE_DIFF_LINE_THRESHOLD, PreparedDiff,
     diff_lines,
 };
 

@@ -392,3 +392,166 @@ pub async fn commit_and_push_staged(
     sync_branch(root).await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitOperationKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl GitOperationKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Merge => "合并",
+            Self::Rebase => "变基",
+            Self::CherryPick => "拣选",
+            Self::Revert => "还原",
+        }
+    }
+
+    pub const fn continue_label(self) -> &'static str {
+        match self {
+            Self::Merge => "完成合并",
+            Self::Rebase => "继续变基",
+            Self::CherryPick => "继续拣选",
+            Self::Revert => "继续还原",
+        }
+    }
+
+    pub const fn abort_label(self) -> &'static str {
+        match self {
+            Self::Merge => "中止合并",
+            Self::Rebase => "中止变基",
+            Self::CherryPick => "中止拣选",
+            Self::Revert => "中止还原",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitOperationState {
+    pub kind: GitOperationKind,
+    pub unresolved_conflicts: usize,
+    pub default_message: Option<String>,
+}
+
+fn read_merge_message(git_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(git_dir.join("MERGE_MSG")).ok()?;
+    let cleaned = raw
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub async fn git_operation_state(root: &Path) -> Result<Option<GitOperationState>, String> {
+    let Some(repo) = repository(root).await? else {
+        return Ok(None);
+    };
+    if crate::ssh_project::is_remote(&repo.worktree) {
+        return Ok(None);
+    }
+    let work_root = &repo.worktree;
+    let raw_git_dir = text(run(work_root, &["rev-parse", "--git-dir"]).await?)?;
+    let git_dir = PathBuf::from(&raw_git_dir);
+    let git_dir = if git_dir.is_absolute() {
+        git_dir
+    } else {
+        work_root.join(git_dir)
+    };
+
+    let kind = if git_dir.join("MERGE_HEAD").exists() {
+        GitOperationKind::Merge
+    } else if git_dir.join("rebase-merge").exists()
+        || git_dir.join("rebase-apply").exists()
+        || git_dir.join("REBASE_HEAD").exists()
+    {
+        GitOperationKind::Rebase
+    } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
+        GitOperationKind::CherryPick
+    } else if git_dir.join("REVERT_HEAD").exists() {
+        GitOperationKind::Revert
+    } else {
+        return Ok(None);
+    };
+
+    let unmerged = text(run(work_root, &["diff", "--name-only", "--diff-filter=U"]).await?)?;
+    let unresolved_conflicts = unmerged
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    let default_message = (kind == GitOperationKind::Merge)
+        .then(|| read_merge_message(&git_dir))
+        .flatten();
+
+    Ok(Some(GitOperationState {
+        kind,
+        unresolved_conflicts,
+        default_message,
+    }))
+}
+
+pub async fn continue_git_operation(
+    root: &Path,
+    kind: GitOperationKind,
+    custom_message: Option<&str>,
+) -> Result<String, String> {
+    let Some(state) = git_operation_state(root).await? else {
+        return Err("当前没有进行中的合并或变基操作".into());
+    };
+    if state.unresolved_conflicts > 0 {
+        return Err(format!(
+            "仍有 {} 个冲突文件未解决，请先解决并暂存后再继续",
+            state.unresolved_conflicts
+        ));
+    }
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let work_root = &repo.worktree;
+    let active_kind = state.kind;
+    let _ = kind;
+    match active_kind {
+        GitOperationKind::Merge => {
+            if let Some(msg) = custom_message.map(str::trim).filter(|m| !m.is_empty()) {
+                text(run(work_root, &["commit", "-m", msg]).await?)?;
+            } else {
+                text(run(work_root, &["commit", "--no-edit"]).await?)?;
+            }
+        }
+        GitOperationKind::Rebase => {
+            text(run(work_root, &["-c", "core.editor=true", "rebase", "--continue"]).await?)?;
+        }
+        GitOperationKind::CherryPick => {
+            text(
+                run(
+                    work_root,
+                    &["-c", "core.editor=true", "cherry-pick", "--continue"],
+                )
+                .await?,
+            )?;
+        }
+        GitOperationKind::Revert => {
+            text(run(work_root, &["-c", "core.editor=true", "revert", "--continue"]).await?)?;
+        }
+    }
+    Ok(format!("已{}", active_kind.continue_label()))
+}
+
+pub async fn abort_git_operation(root: &Path, kind: GitOperationKind) -> Result<String, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let work_root = &repo.worktree;
+    let active_kind = git_operation_state(work_root)
+        .await?
+        .map_or(kind, |state| state.kind);
+    let args: &[&str] = match active_kind {
+        GitOperationKind::Merge => &["merge", "--abort"],
+        GitOperationKind::Rebase => &["rebase", "--abort"],
+        GitOperationKind::CherryPick => &["cherry-pick", "--abort"],
+        GitOperationKind::Revert => &["revert", "--abort"],
+    };
+    text(run(work_root, args).await?)?;
+    Ok(format!("已{}", active_kind.abort_label()))
+}
+

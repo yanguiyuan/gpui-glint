@@ -1,13 +1,16 @@
 //! Git I/O shared by the composer branch picker and GitGraph. Never force checkout.
 mod branches;
 mod history;
+#[cfg(test)]
+mod operation_tests;
 mod stash;
 #[cfg(test)]
 mod tests;
 
 pub use branches::{
-    BranchSyncStatus, LastCommitSummary, branch_sync_status, commit_and_push_staged,
-    create_worktree, last_commit_summary, remove_worktree, select_branch, select_worktree,
+    BranchSyncStatus, GitOperationKind, GitOperationState, LastCommitSummary, abort_git_operation,
+    branch_sync_status, commit_and_push_staged, continue_git_operation, create_worktree,
+    git_operation_state, last_commit_summary, remove_worktree, select_branch, select_worktree,
     stash_and_switch_branch, sync_branch, worktree_path,
 };
 #[cfg(test)]
@@ -120,7 +123,7 @@ async fn run(root: &Path, args: &[&str]) -> Result<Output, String> {
             .collect::<Vec<_>>()
             .join(" ");
         remote.command(&format!(
-            "cd -- {} && GIT_TERMINAL_PROMPT=0 git {argv}",
+            "cd -- {} && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true git {argv}",
             crate::ssh_project::quote(&remote.directory)
         ))
     } else {
@@ -128,7 +131,10 @@ async fn run(root: &Path, args: &[&str]) -> Result<Output, String> {
         command.current_dir(root).args(args);
         command
     };
-    command.env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true")
+        .kill_on_drop(true);
     tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
         .await
         .map_err(|_| "Git 操作超时".to_owned())?

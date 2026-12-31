@@ -332,6 +332,22 @@ impl CodeCard {
     /// Locate the first match on or after a one-based source line.
     pub fn reveal_search_at_line(&mut self, line: usize, cx: &mut Context<Self>) -> Option<usize> {
         let offset = self.source_line_start(line);
+        self.reveal_search_at_offset(offset, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_selection_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.selected_range = range;
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
+    /// Locate the first match at or after a byte offset in the current content.
+    pub fn reveal_search_at_offset(
+        &mut self,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         let matches = self.cached_search_matches();
         if matches.is_empty() {
             return None;

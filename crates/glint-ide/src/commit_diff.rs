@@ -96,11 +96,16 @@ impl CommitDiff {
         self.fallback = None;
         match result {
             Ok(lines) => {
+                // Disable soft-wrap by default for massive diffs (e.g. 20k+ lines) so
+                // scrolling never triggers full-document height recalculations; users can
+                // still re-enable wrapping manually from the toolbar.
+                let effective_soft_wrap =
+                    soft_wrap && lines.len() < gpui_glint::components::LARGE_DIFF_LINE_THRESHOLD;
                 if let Some(card) = existing_card {
                     card.update(cx, |card, cx| {
                         card.set_lines(lines, cx);
                         card.set_diff_style(diff_style, cx);
-                        card.set_soft_wrap(soft_wrap, cx);
+                        card.set_soft_wrap(effective_soft_wrap, cx);
                     });
                     self.card = Some(card);
                     return;
@@ -135,7 +140,7 @@ impl CommitDiff {
                         .left_title(left_title)
                         .right_title(right_title)
                         .diff_style(diff_style)
-                        .soft_wrap(soft_wrap)
+                        .soft_wrap(effective_soft_wrap)
                         .header_visible(false)
                         .bridge_topbar_visible(bridge_topbar_visible)
                         .fill_height(fill_height)
