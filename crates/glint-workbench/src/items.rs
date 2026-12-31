@@ -13,9 +13,9 @@ use glint_platform::resource::{OpenerRegistry, ResourceId};
 use glint_platform::snapshot::{CURRENT_SNAPSHOT_VERSION, LayoutSnapshot, SnapshotItem, SplitAxis};
 use glint_platform::workspace::{ItemId, WindowId, WorkspaceId, WorkspaceSession};
 use glint_workbench_core::dock::DockLayout;
-use glint_workbench_core::pane::{CloseOutcome, PaneId, TabWorkspace};
+use glint_workbench_core::pane::{CloseOutcome, DirtyItemEntry, OpenMode, PaneId, TabWorkspace};
 use glint_workbench_core::split_tree::SplitTree;
-use gpui::{AnyView, App, AppContext, SharedString};
+use gpui::{AnyView, App, AppContext, SharedString, Window};
 
 #[allow(dead_code)]
 pub const LEGACY_ROUTE_ITEM_TYPE: &str = "legacy.route";
@@ -30,6 +30,9 @@ pub(crate) struct PendingClosePrompt {
     pub title: SharedString,
     pub resource: Option<ResourceId>,
     pub error: Option<String>,
+    /// When `Some`, this prompt was triggered by closing the main window and
+    /// lists all unique dirty items across panes.
+    pub window_close_items: Option<Vec<DirtyItemEntry>>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +60,7 @@ pub(crate) struct PlatformHostState {
     #[allow(dead_code)]
     pub item_registry: ItemRegistry,
     pub pending_close: Option<PendingClosePrompt>,
+    pub allow_window_close: bool,
 }
 
 impl PlatformHostState {
@@ -83,7 +87,79 @@ impl PlatformHostState {
             docks,
             item_registry,
             pending_close: None,
+            allow_window_close: false,
         }
+    }
+
+    /// Open (or focus an existing tab for) an API request in the active pane as an `ApiRequestItem`.
+    pub(crate) fn open_api_request(
+        &mut self,
+        workspace: &str,
+        request_id: &str,
+        name: &str,
+        method: &str,
+        url: &str,
+        cx: &mut App,
+    ) -> Option<(PaneId, ItemId, bool)> {
+        let ws_id = WorkspaceId::new(if workspace.trim().is_empty() {
+            "default"
+        } else {
+            workspace
+        })
+        .ok()
+        .unwrap_or_else(|| self.workspace_session.epoch().workspace.clone());
+        let id = self.tabs.allocate_item_id();
+        let draft = cx.new(|_| {
+            RequestDraftModel::new(ws_id, request_id.to_owned(), name.to_owned(), method, url)
+        });
+        let item: Box<dyn ItemHandle> = Box::new(ApiRequestItem::new(
+            id,
+            draft,
+            RequestExecutionSlot::new(),
+            cx,
+        ));
+        let pane_id = self.tabs.active_pane_id();
+        self.tabs
+            .open_in_pane(pane_id, item, OpenMode::ReuseExisting)
+            .map(|(opened_id, reused)| (pane_id, opened_id, reused))
+    }
+
+    /// Check all panes for unsaved dirty items when the main window is closing.
+    /// Returns `true` if closing may proceed immediately, or `false` after opening
+    /// a merged cross-pane confirmation prompt.
+    pub(crate) fn begin_window_close(&mut self, cx: &App) -> bool {
+        if self.allow_window_close {
+            return true;
+        }
+        let dirty = self.tabs.dirty_items(cx);
+        if dirty.is_empty() {
+            return true;
+        }
+        let first = dirty[0].clone();
+        self.pending_close = Some(PendingClosePrompt {
+            pane_id: first.pane_id,
+            item_id: first.item_id,
+            title: first.title,
+            resource: first.resource,
+            error: None,
+            window_close_items: Some(dirty),
+        });
+        false
+    }
+
+    /// Dispatch a primary keyboard action (such as `Ctrl+Enter`) strictly to the
+    /// currently focused heterogeneous item.
+    pub(crate) fn dispatch_primary_action(&self, window: &Window, cx: &mut App) -> bool {
+        for pane in self.tabs.panes() {
+            if let Some(item) = pane.active_item()
+                && item
+                    .focus_handle(cx)
+                    .is_some_and(|handle| handle.is_focused(window))
+            {
+                return item.trigger_primary_action(cx);
+            }
+        }
+        false
     }
 
     pub(crate) fn update_split_drag(&mut self, cursor_x: f32, cursor_y: f32) -> bool {
@@ -143,6 +219,7 @@ impl PlatformHostState {
                     title,
                     resource,
                     error: None,
+                    window_close_items: None,
                 });
             }
             CloseOutcome::SaveFailed {
@@ -173,6 +250,7 @@ impl PlatformHostState {
                         title,
                         resource,
                         error: Some(error.to_string()),
+                        window_close_items: None,
                     });
                 }
             }
@@ -517,6 +595,105 @@ mod tests {
             assert_eq!(snapshot.docks.len(), 3);
             assert!(host.split_tree.collapse_pane(bottom_pane));
             assert_eq!(host.split_tree.leaf_count(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn open_api_request_reuses_existing_tab_and_window_close_merges_dirty_items(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+
+            // Double-clicking a collection/history entry opens an ApiRequestItem and reuses it.
+            let (pane1, first_id, reused1) = host
+                .open_api_request(
+                    "demo",
+                    "req-1",
+                    "List Users",
+                    "GET",
+                    "https://api.example.com/users",
+                    cx,
+                )
+                .expect("first open succeeds");
+            assert!(!reused1);
+            let (_, second_id, reused2) = host
+                .open_api_request(
+                    "demo",
+                    "req-1",
+                    "List Users",
+                    "GET",
+                    "https://api.example.com/users",
+                    cx,
+                )
+                .expect("second open reuses tab");
+            assert!(reused2);
+            assert_eq!(first_id, second_id);
+
+            // Clean tabs allow immediate window close.
+            assert!(host.begin_window_close(cx));
+
+            // Open a dirty request in pane 1, duplicate it into pane 2, and add a second dirty item in pane 2.
+            let shared_draft = cx.new(|_| {
+                let mut d = RequestDraftModel::new(
+                    WorkspaceId::new("demo").unwrap(),
+                    "req-dirty-shared",
+                    "Shared Dirty",
+                    "POST",
+                    "https://api.example.com/orders",
+                );
+                d.mark_edited("POST", "https://api.example.com/orders");
+                d
+            });
+            let shared_item_a = ApiRequestItem::new(
+                host.tabs.allocate_item_id(),
+                shared_draft,
+                RequestExecutionSlot::new(),
+                cx,
+            );
+            let shared_item_b = shared_item_a.duplicate_view(host.tabs.allocate_item_id(), cx);
+            host.tabs
+                .open_in_pane(pane1, Box::new(shared_item_a), OpenMode::ReuseExisting);
+
+            let pane2 = host
+                .split_active_pane(SplitAxis::Horizontal)
+                .expect("split succeeds");
+            host.tabs
+                .open_in_pane(pane2, Box::new(shared_item_b), OpenMode::ReuseExisting);
+
+            let other_dirty = cx.new(|_| {
+                let mut d = RequestDraftModel::new(
+                    WorkspaceId::new("demo").unwrap(),
+                    "req-dirty-other",
+                    "Other Dirty",
+                    "PUT",
+                    "https://api.example.com/profile",
+                );
+                d.mark_edited("PUT", "https://api.example.com/profile");
+                d
+            });
+            let other_item = ApiRequestItem::new(
+                host.tabs.allocate_item_id(),
+                other_dirty,
+                RequestExecutionSlot::new(),
+                cx,
+            );
+            host.tabs
+                .open_in_pane(pane2, Box::new(other_item), OpenMode::ReuseExisting);
+
+            // Window close blocks and deduplicates the shared dirty resource across panes (2 unique items, not 3).
+            assert!(!host.begin_window_close(cx));
+            let prompt = host
+                .pending_close
+                .as_ref()
+                .expect("merged window close prompt should be set");
+            let merged = prompt
+                .window_close_items
+                .as_ref()
+                .expect("window_close_items should be populated");
+            assert_eq!(merged.len(), 2);
+            assert_eq!(merged[0].title.as_ref(), "Shared Dirty");
+            assert_eq!(merged[1].title.as_ref(), "Other Dirty");
         });
     }
 }

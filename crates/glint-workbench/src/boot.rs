@@ -134,13 +134,22 @@ impl WorkbenchHost {
         let WorkbenchState::Ready(app) = &self.state else {
             return true;
         };
-        app.update(cx, |workbench, cx| {
+        let can_close = app.update(cx, |workbench, cx| {
+            if !workbench.platform.begin_window_close(cx) {
+                workbench.sync_web_occlusion(cx);
+                cx.notify();
+                return false;
+            }
             if let Some(window) = window {
                 workbench.persisted_state.capture_window_bounds(window);
             }
             workbench.persist_layout_state();
             workbench.close_all_popouts(cx);
+            true
         });
+        if !can_close {
+            return false;
+        }
         let api = app.read(cx).api.clone();
         api.update(cx, |api, cx| api.flush(cx));
         #[cfg(feature = "markdown")]

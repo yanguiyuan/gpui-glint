@@ -84,6 +84,12 @@ pub trait ItemHandle: 'static {
     fn snapshot(&self, _cx: &App) -> Option<SnapshotItem> {
         None
     }
+
+    /// Trigger the item's primary execute/submit action (for example, `Ctrl+Enter`
+    /// sending an API request). Returns `true` when the item handled the action.
+    fn trigger_primary_action(&self, _cx: &mut App) -> bool {
+        false
+    }
 }
 
 /// Factory creating a new item view for a registered item type.

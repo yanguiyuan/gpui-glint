@@ -73,7 +73,7 @@ mod workspace_ui;
 
 pub use hosting::{Page, PreloadedWorkbench, preload_workbench};
 use ui_helpers::{method_color, record_time, status_label, tab_button};
-pub use api_ui::ApiView;
+pub use api_ui::{ApiHistorySummary, ApiRequestSummary, ApiView};
 /// Compatibility name for existing embedders. New hosts should use [ApiView].
 pub use api_ui::ApiView as Workbench;
 pub use navigation::NAVIGATION;

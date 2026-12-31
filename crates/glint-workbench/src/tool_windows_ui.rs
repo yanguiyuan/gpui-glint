@@ -1,18 +1,221 @@
 //! Built-in business tool window adapters (API Collections, API History,
 //! Project Terminal, Git Log) registered into `glint_workbench_core::dock::DockLayout`.
 
+use crate::Workbench;
+use crate::tab_bar_ui;
 use glint_platform::dock::ToolWindowHandle;
 use glint_platform::snapshot::DockSide;
 use glint_workbench_core::dock::DockLayout;
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, px, rgb,
+    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    div, px, rgb,
 };
 
 pub const TOOL_API_COLLECTIONS: &str = "api.collections";
 pub const TOOL_API_HISTORY: &str = "api.history";
 pub const TOOL_PROJECT_TERMINAL: &str = "tool.terminal";
 pub const TOOL_GIT_LOG: &str = "tool.git_log";
+
+struct ApiCollectionsToolView {
+    api: Entity<glint_api::ApiView>,
+    workbench: WeakEntity<Workbench>,
+}
+
+impl Render for ApiCollectionsToolView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = gpui_glint::theme::active_theme(cx).palette();
+        let summaries = self.api.read(cx).collection_request_summaries();
+        let workbench = self.workbench.clone();
+
+        if summaries.is_empty() {
+            return div()
+                .id("dock-api-collections-list")
+                .size_full()
+                .p(px(12.))
+                .text_size(px(11.5))
+                .text_color(rgb(p.text_muted))
+                .child("暂无已保存的 API 请求");
+        }
+
+        let rows = summaries.into_iter().enumerate().map(|(idx, item)| {
+            let wb_weak = workbench.clone();
+            let workspace = item.workspace.clone();
+            let request_id = item.request_id.clone();
+            let name = item.name.clone();
+            let method = item.method.clone();
+            let url = item.url.clone();
+            let subtitle = if item.collection.is_empty() {
+                item.url.clone()
+            } else {
+                format!("{} · {}", item.collection, item.url)
+            };
+            div()
+                .id(("dock-api-collection-row", idx))
+                .w_full()
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if event.click_count >= 2 {
+                        let _ = wb_weak.update(cx, |wb, cx| {
+                            tab_bar_ui::open_api_request_tab(
+                                wb,
+                                &workspace,
+                                &request_id,
+                                &name,
+                                &method,
+                                &url,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.accent))
+                                .child(item.method),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .child(item.name),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.text_muted))
+                        .truncate()
+                        .child(subtitle),
+                )
+        });
+
+        div()
+            .id("dock-api-collections-list")
+            .size_full()
+            .p(px(8.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(rows)
+    }
+}
+
+struct ApiHistoryToolView {
+    api: Entity<glint_api::ApiView>,
+    workbench: WeakEntity<Workbench>,
+}
+
+impl Render for ApiHistoryToolView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = gpui_glint::theme::active_theme(cx).palette();
+        let summaries = self.api.read(cx).recent_history_summaries(40);
+        let workbench = self.workbench.clone();
+
+        if summaries.is_empty() {
+            return div()
+                .id("dock-api-history-list")
+                .size_full()
+                .p(px(12.))
+                .text_size(px(11.5))
+                .text_color(rgb(p.text_muted))
+                .child("暂无请求执行历史");
+        }
+
+        let rows = summaries.into_iter().enumerate().map(|(idx, item)| {
+            let wb_weak = workbench.clone();
+            let workspace = item.workspace.clone();
+            let request_id = item.request_id.clone();
+            let name = item.name.clone();
+            let method = item.method.clone();
+            let url = item.url.clone();
+            let meta = format!("{} · {}", item.status_label, item.time);
+            div()
+                .id(("dock-api-history-row", idx))
+                .w_full()
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if event.click_count >= 2 {
+                        let _ = wb_weak.update(cx, |wb, cx| {
+                            tab_bar_ui::open_api_request_tab(
+                                wb,
+                                &workspace,
+                                &request_id,
+                                &name,
+                                &method,
+                                &url,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.accent))
+                                .child(item.method),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .child(item.name),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.text_muted))
+                        .truncate()
+                        .child(meta),
+                )
+        });
+
+        div()
+            .id("dock-api-history-list")
+            .size_full()
+            .p(px(8.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(rows)
+    }
+}
 
 struct ToolBridgeView {
     title: SharedString,
@@ -100,17 +303,15 @@ impl ToolWindowHandle for BuiltInToolWindow {
 /// - Bottom dock: Project Terminal (`tool.terminal`), Git Log (`tool.git_log`)
 pub(crate) fn register_builtin_tool_windows(
     docks: &mut DockLayout,
+    workbench: WeakEntity<Workbench>,
     api: Entity<glint_api::ApiView>,
     agent: Entity<glint_agent::AgentWorkspace>,
     cx: &mut App,
 ) {
-    let api_for_collections = api.clone();
     let collections_view: AnyView = cx
-        .new(|_| ToolBridgeView {
-            title: "集合".into(),
-            status: Box::new(move |cx| {
-                format!("API 页面: {:?}", api_for_collections.read(cx).page())
-            }),
+        .new(|_| ApiCollectionsToolView {
+            api: api.clone(),
+            workbench: workbench.clone(),
         })
         .into();
     docks.dock_tool(
@@ -124,12 +325,8 @@ pub(crate) fn register_builtin_tool_windows(
         )),
     );
 
-    let api_for_history = api;
     let history_view: AnyView = cx
-        .new(|_| ToolBridgeView {
-            title: "历史".into(),
-            status: Box::new(move |cx| format!("API 页面: {:?}", api_for_history.read(cx).page())),
-        })
+        .new(|_| ApiHistoryToolView { api, workbench })
         .into();
     docks.dock_tool(
         DockSide::Left,

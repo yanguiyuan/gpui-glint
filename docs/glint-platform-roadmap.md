@@ -30,7 +30,7 @@ flowchart TD
 | M0 | 已迁入，原生窗口待手验 | 原有 20 个页面可导航，双栏和旧布局仍可用 |
 | M1 | 代码已完成，实机待手验 | 关闭 Markdown 模块后宿主可编译启动，旧布局可打开；独立核心无业务依赖 |
 | M2 | 进行中（契约、命令鉴权与资源打开已接线） | 通过资源标识定位文件和请求，切换工作区不串写结果 |
-| M3 | 进行中（核心 Tab 模型、关闭协商与 API RequestItem 已落地） | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
+| M3 | 代码已完成，实机待手验 | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
 | H | 进行中（无 UI 引擎已统一接管非流式与 SSE 流式执行） | 同一请求经 GUI 与无界面入口得到等价结果 |
 | M4 | 进行中（递归分屏树、Dock/ToolWindow 与跨窗移交协议已落地） | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
 | M5 | 首版后 | 数据库、Web、Agent、Git 等通过统一贡献接入 |
@@ -87,7 +87,7 @@ flowchart TD
 - [x] 在 [glint-platform/src/item.rs](../crates/glint-platform/src/item.rs) 落地 `ItemHandle`、`ItemRegistry`、`CloseAction`/`CloseDecision` 与 `SaveError`，在 [glint-workbench-core/src/pane.rs](../crates/glint-workbench-core/src/pane.rs) 实现异构 `Pane` 与 `TabWorkspace`（MRU 焦点恢复、置顶/拖拽排序、跨栏移动保留 `ItemId` 与视图状态、共享文档仅最后一个脏视图触发关闭提示、保存失败保留视图），并在 [items.rs](../crates/glint-workbench/src/items.rs) 聚合 `PlatformHostState` 与 `LegacyRouteItem` / `MarkdownResourceItem` 适配器接入 `Workbench`。
 - [x] 在 [glint-api/src/request_item_ui.rs](../crates/glint-api/src/request_item_ui.rs) 实现 `RequestDraftModel`、`RequestItemView`、`RequestExecutionSlot` 与 `ApiRequestItem`（草稿、执行实例与视图选择分离；复制视图分配新 `ItemId` 共享草稿；`glint-http` 执行、取消、轨迹与历史记录单次写入）。
 - [x] 将 `Workbench` 渲染层 TabBar 与脏文档关闭确认弹窗（[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs)）接入 `PlatformHostState::tabs`，支持点击切换并恢复 `FocusHandle`、保存/不保存/取消与保存失败错误提示，并同步原生 WebView 遮挡状态；无打开 Tab 时无缝回退至原有路由视图。
-- [ ] 打通 API 集合/历史双击直接打开 `ApiRequestItem`、主窗关闭时的跨 Pane 脏文档合并提示与 `Ctrl+Enter` 按当前聚焦 Item 分发。
+- [x] 已打通左栏 API 集合（`api.collections`）与历史（`api.history`）工具窗口双击直接打开/复用 `ApiRequestItem`（[tool_windows_ui.rs](../crates/glint-workbench/src/tool_windows_ui.rs)）、主窗关闭时的跨 Pane 脏文档去重合并确认弹窗（[boot.rs](../crates/glint-workbench/src/boot.rs)、[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs)），以及 `ItemHandle::trigger_primary_action` + `Ctrl+Enter` 按当前聚焦 Item 分发（[item.rs](../crates/glint-platform/src/item.rs)、[request_item_ui.rs](../crates/glint-api/src/request_item_ui.rs)、[main.rs](../crates/glint-workbench/src/main.rs)）。
 
 **验收**　同栏混排文档与请求，拖拽后输入和撤销记录仍在。保存失败、取消关闭、重复打开、关闭活动 Tab、最后一个 Tab 关闭和多窗口恢复均覆盖。按 Ctrl + Enter 只触发当前视图。
 

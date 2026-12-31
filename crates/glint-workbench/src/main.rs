@@ -433,6 +433,7 @@ impl Workbench {
             items::PlatformHostState::new(glint_platform::workspace::WindowId(1));
         tool_windows_ui::register_builtin_tool_windows(
             &mut platform.docks,
+            cx.entity().downgrade(),
             api.clone(),
             agent.clone(),
             cx,
@@ -629,12 +630,13 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &SwitchSlot9, window, cx| {
                 this.switch_slot(9, window, cx);
             }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if this.platform.pending_close.is_some() {
                         tab_bar_ui::confirm_close_tab(
                             this,
                             glint_platform::item::CloseAction::Cancel,
+                            window,
                             cx,
                         );
                         cx.stop_propagation();
@@ -648,6 +650,15 @@ impl Render for Workbench {
                         this.set_customizer_open(false, cx);
                         cx.stop_propagation();
                     }
+                } else if event.keystroke.key == "enter"
+                    && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                    && this.platform.pending_close.is_none()
+                    && this.secondary_picker.is_none()
+                    && this.rail_menu.is_none()
+                    && !this.customizer_open
+                    && this.platform.dispatch_primary_action(window, cx)
+                {
+                    cx.stop_propagation();
                 }
             }))
             .child(content)

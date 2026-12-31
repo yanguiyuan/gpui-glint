@@ -76,14 +76,86 @@ pub(crate) fn request_close_tab(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_api_request_tab(
+    this: &mut Workbench,
+    workspace: &str,
+    request_id: &str,
+    name: &str,
+    method: &str,
+    url: &str,
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+) {
+    if let Some((pane_id, item_id, _)) =
+        this.platform
+            .open_api_request(workspace, request_id, name, method, url, cx)
+    {
+        activate_tab(this, pane_id, item_id, window, cx);
+    }
+}
+
 pub(crate) fn confirm_close_tab(
     this: &mut Workbench,
     action: CloseAction,
+    window: &mut Window,
     cx: &mut Context<Workbench>,
 ) {
     let Some(prompt) = this.platform.pending_close.clone() else {
         return;
     };
+    if let Some(window_items) = prompt.window_close_items {
+        match action {
+            CloseAction::Cancel => {
+                this.platform.pending_close = None;
+                this.sync_web_occlusion(cx);
+                cx.notify();
+            }
+            CloseAction::Discard => {
+                this.platform.allow_window_close = true;
+                this.platform.pending_close = None;
+                this.sync_web_occlusion(cx);
+                window.remove_window();
+            }
+            CloseAction::Save => {
+                let targets: Vec<(PaneId, ItemId)> = window_items
+                    .iter()
+                    .map(|entry| (entry.pane_id, entry.item_id))
+                    .collect();
+                let save_tasks = this.platform.tabs.save_items(&targets, cx);
+                let weak_wb = cx.entity().downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        let mut first_error: Option<String> = None;
+                        for (_, _, task) in save_tasks {
+                            if let Err(err) = task.await
+                                && first_error.is_none()
+                            {
+                                first_error = Some(err.to_string());
+                            }
+                        }
+                        let _ = cx.update(|window, cx| {
+                            let _ = weak_wb.update(cx, |wb, cx| {
+                                if let Some(err) = first_error {
+                                    if let Some(existing) = &mut wb.platform.pending_close {
+                                        existing.error = Some(err);
+                                    }
+                                    cx.notify();
+                                } else {
+                                    wb.platform.allow_window_close = true;
+                                    wb.platform.pending_close = None;
+                                    wb.sync_web_occlusion(cx);
+                                    window.remove_window();
+                                }
+                            });
+                        });
+                    })
+                    .detach();
+            }
+        }
+        return;
+    }
+
     let pane_id = prompt.pane_id;
     let item_id = prompt.item_id;
     match this
@@ -573,9 +645,67 @@ pub(super) fn render_close_confirm_modal(
     let title = prompt.title.clone();
     let resource_hint = prompt.resource.as_ref().map(|r| r.as_str().to_owned());
     let error_text = prompt.error.clone();
+    let window_items = prompt.window_close_items.clone();
+    let is_window_close = window_items.is_some();
+    let heading = if is_window_close {
+        "关闭窗口前保存更改？"
+    } else {
+        "保存更改？"
+    };
+    let save_label = if is_window_close {
+        "全部保存并关闭"
+    } else {
+        "保存并关闭"
+    };
+
+    let body_details = if let Some(items) = window_items {
+        let count = items.len();
+        let rows = items.into_iter().map(|entry| {
+            let line = match entry.resource {
+                Some(uri) => format!("• {} ({})", entry.title, uri.as_str()),
+                None => format!("• {}", entry.title),
+            };
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(p.text_muted))
+                .truncate()
+                .child(line)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("有 {count} 个未保存的项目，关闭窗口前是否全部保存？")),
+            )
+            .children(rows)
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("“{title}” 有未保存的更改，关闭前是否保存？")),
+            )
+            .when_some(resource_hint, |el, uri| {
+                el.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .truncate()
+                        .child(uri),
+                )
+            })
+    };
 
     let panel = div()
-        .w(px(380.))
+        .w(px(400.))
         .p(px(16.))
         .rounded(px(12.))
         .bg(rgb(p.surface))
@@ -592,29 +722,9 @@ pub(super) fn render_close_confirm_modal(
                 .text_size(px(14.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
-                .child("保存更改？"),
+                .child(heading),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("“{title}” 有未保存的更改，关闭前是否保存？")),
-                )
-                .when_some(resource_hint, |el, uri| {
-                    el.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child(uri),
-                    )
-                }),
-        )
+        .child(body_details)
         .when_some(error_text, |el, err| {
             el.child(
                 div()
@@ -647,8 +757,8 @@ pub(super) fn render_close_confirm_modal(
                         .text_color(rgb(p.text_muted))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            confirm_close_tab(this, CloseAction::Cancel, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            confirm_close_tab(this, CloseAction::Cancel, window, cx);
                         }))
                         .child("取消"),
                 )
@@ -664,8 +774,8 @@ pub(super) fn render_close_confirm_modal(
                         .text_color(rgb(p.text))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(p.surface_subtle)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            confirm_close_tab(this, CloseAction::Discard, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            confirm_close_tab(this, CloseAction::Discard, window, cx);
                         }))
                         .child("不保存"),
                 )
@@ -679,10 +789,10 @@ pub(super) fn render_close_confirm_modal(
                         .text_size(px(12.))
                         .text_color(rgb(0xffffff))
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            confirm_close_tab(this, CloseAction::Save, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            confirm_close_tab(this, CloseAction::Save, window, cx);
                         }))
-                        .child("保存并关闭"),
+                        .child(save_label),
                 ),
         );
 
@@ -698,15 +808,15 @@ pub(super) fn render_close_confirm_modal(
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    confirm_close_tab(this, CloseAction::Cancel, cx);
+                    confirm_close_tab(this, CloseAction::Cancel, window, cx);
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    confirm_close_tab(this, CloseAction::Cancel, cx);
+                    confirm_close_tab(this, CloseAction::Cancel, window, cx);
                 }
             }))
             .child(panel),

@@ -465,6 +465,56 @@ impl TabWorkspace {
             },
         }
     }
+
+    /// Collect all dirty items across all panes, deduplicating multiple views of
+    /// the same shared [`ResourceId`] so window close prompts each dirty document once.
+    pub fn dirty_items(&self, cx: &App) -> Vec<DirtyItemEntry> {
+        let mut seen_resources = std::collections::HashSet::new();
+        let mut dirty = Vec::new();
+        for pane in &self.panes {
+            for item in pane.items() {
+                if !item.is_dirty(cx) {
+                    continue;
+                }
+                if let Some(res) = item.resource() {
+                    if !seen_resources.insert(res.as_str().to_owned()) {
+                        continue;
+                    }
+                }
+                dirty.push(DirtyItemEntry {
+                    pane_id: pane.id(),
+                    item_id: item.id(),
+                    title: item.title(cx),
+                    resource: item.resource().cloned(),
+                });
+            }
+        }
+        dirty
+    }
+
+    /// Initiate `save()` for each specified `(pane_id, item_id)` pair.
+    pub fn save_items(
+        &self,
+        targets: &[(PaneId, ItemId)],
+        cx: &mut App,
+    ) -> Vec<(PaneId, ItemId, Task<Result<(), SaveError>>)> {
+        let mut tasks = Vec::new();
+        for &(pane_id, item_id) in targets {
+            if let Some(item) = self.pane(pane_id).and_then(|pane| pane.item(item_id)) {
+                tasks.push((pane_id, item_id, item.save(cx)));
+            }
+        }
+        tasks
+    }
+}
+
+/// Summary of one unique dirty item across panes, used for merged window-close confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirtyItemEntry {
+    pub pane_id: PaneId,
+    pub item_id: ItemId,
+    pub title: SharedString,
+    pub resource: Option<ResourceId>,
 }
 
 #[cfg(test)]

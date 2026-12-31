@@ -26,6 +26,29 @@ pub(crate) struct PairInput {
     pub(crate) note: Entity<TextEntry>,
     pub(crate) expires_in: Entity<TextEntry>,
 }
+/// Lightweight read-only summary of a saved API request for workbench dock tool windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiRequestSummary {
+    pub workspace: String,
+    pub request_id: String,
+    pub name: String,
+    pub collection: String,
+    pub method: String,
+    pub url: String,
+}
+
+/// Lightweight read-only summary of a recent API execution record for workbench dock tool windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiHistorySummary {
+    pub workspace: String,
+    pub request_id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub status_label: String,
+    pub time: String,
+}
+
 /// API feature shared by the desktop host and standalone client.
 pub struct ApiView {
     pub(super) workspace: crate::workspace_service::ApiWorkspace,
@@ -1058,5 +1081,45 @@ impl ApiView {
         }
         self.update
             .update(cx, |panel, cx| panel.launch_ready_installer(cx));
+    }
+
+    /// Return summaries of saved requests across collections for host tool windows.
+    pub fn collection_request_summaries(&self) -> Vec<ApiRequestSummary> {
+        let workspace = self.workspace.storage.workspace_id.clone();
+        self.workspace
+            .entries
+            .values()
+            .map(|entry| ApiRequestSummary {
+                workspace: workspace.clone(),
+                request_id: entry.request.id.clone(),
+                name: entry.request.name.clone(),
+                collection: entry.request.collection.clone(),
+                method: entry.request.draft.method.clone(),
+                url: entry.request.draft.url.clone(),
+            })
+            .collect()
+    }
+
+    /// Return summaries of the most recent execution history records across requests.
+    pub fn recent_history_summaries(&self, limit: usize) -> Vec<ApiHistorySummary> {
+        let workspace = self.workspace.storage.workspace_id.clone();
+        let mut items = Vec::new();
+        for entry in self.workspace.entries.values() {
+            for record in entry.request.history.iter().rev() {
+                items.push(ApiHistorySummary {
+                    workspace: workspace.clone(),
+                    request_id: entry.request.id.clone(),
+                    name: entry.request.name.clone(),
+                    method: record.draft.method.clone(),
+                    url: record.draft.url.clone(),
+                    status_label: record.label.clone(),
+                    time: record.time.clone(),
+                });
+                if items.len() >= limit {
+                    return items;
+                }
+            }
+        }
+        items
     }
 }

@@ -221,8 +221,55 @@ impl RequestItemView {
 
 impl Render for RequestItemView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{InteractiveElement, Styled, px, rgb};
+        let p = gpui_glint::theme::active_theme(cx).palette();
         let draft = self.draft.read(cx);
-        div().child(format!("{} {}", draft.method, draft.url))
+        let title = draft.display_title();
+        let method = draft.method.clone();
+        let url = draft.url.clone();
+        let dirty = draft.dirty;
+        let last_summary = self.execution.last_result().map(|res| {
+            if let Some(err) = res.error {
+                format!("错误: {err} ({} ms)", res.elapsed_ms)
+            } else if let Some(resp) = res.response {
+                format!("HTTP {} · {} ms", resp.status, res.elapsed_ms)
+            } else {
+                format!("{} ms", res.elapsed_ms)
+            }
+        });
+        div()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .child(if dirty {
+                        format!("{title} *")
+                    } else {
+                        title.to_string()
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("{method} {url}")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.text_muted))
+                    .child(
+                        last_summary
+                            .unwrap_or_else(|| "按 Ctrl+Enter 通过 glint-http 发送请求".to_owned()),
+                    ),
+            )
     }
 }
 
@@ -323,6 +370,35 @@ impl ItemHandle for ApiRequestItem {
                 "url": draft.url,
             })),
         })
+    }
+
+    fn trigger_primary_action(&self, cx: &mut App) -> bool {
+        let (method, url) = {
+            let draft = self.draft.read(cx);
+            (draft.method.clone(), draft.url.trim().to_owned())
+        };
+        if url.is_empty() {
+            return false;
+        }
+        let spec = RequestSpec {
+            method,
+            url,
+            headers: Vec::new(),
+            body: glint_http::RequestBody::None,
+            credential_ref: None,
+            skip_tls_verification: false,
+            timeout_ms: 30_000,
+            max_redirects: 10,
+            assertions: Vec::new(),
+        };
+        let slot = self.execution.clone();
+        let weak_view = self.view.downgrade();
+        cx.spawn(async move |cx| {
+            let _ = slot.execute(&spec, &ExecutionContext::default()).await;
+            let _ = weak_view.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        true
     }
 }
 
