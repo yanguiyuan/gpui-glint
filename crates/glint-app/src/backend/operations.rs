@@ -324,7 +324,11 @@ impl MaintenanceOp {
         };
         match self {
             Self::WorkspaceMiseInstall(dir) => {
-                format!("cd {} && {prog} {}", dir.display(), self.args().join(" "))
+                format!(
+                    "cd {} && {prog} {}",
+                    gpui_glint::paths::display_path(dir),
+                    self.args().join(" ")
+                )
             }
             _ => format!("{prog} {}", self.args().join(" ")),
         }

@@ -403,12 +403,15 @@ impl Applications {
             .filter(|(cat, n)| *n > 0 || matches!(cat, Category::Plugins))
             .collect();
         let path_conflicts = self.inventory.path_conflicts(&self.tools);
-        let workspace_missing = self
-            .workspace_report
-            .requirements
-            .iter()
-            .filter(|r| !r.satisfied)
-            .count();
+        let workspace_missing = if self.scanning {
+            0
+        } else {
+            self.workspace_report
+                .requirements
+                .iter()
+                .filter(|r| !r.satisfied)
+                .count()
+        };
         let doctor_issues = path_conflicts.len()
             + usize::from(self.inventory.has_mise() && !self.inventory.mise_shims_in_path)
             + usize::from(

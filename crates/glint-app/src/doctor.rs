@@ -422,7 +422,12 @@ impl Applications {
         let theme = self.theme(cx);
         let t = theme.tokens();
         let report = &self.workspace_report;
-        let missing = report.requirements.iter().filter(|r| !r.satisfied).count();
+        let scanning = self.scanning;
+        let missing = if scanning {
+            0
+        } else {
+            report.requirements.iter().filter(|r| !r.satisfied).count()
+        };
 
         let mut header = div()
             .flex()
@@ -448,7 +453,7 @@ impl Applications {
                                 report
                                     .root
                                     .as_ref()
-                                    .map(|p| p.display().to_string())
+                                    .map(gpui_glint::paths::display_path)
                                     .unwrap_or_else(|| "尚未关联活跃项目目录".into()),
                             ),
                     ),
@@ -536,7 +541,8 @@ impl Applications {
             for (idx, req) in report.requirements.iter().enumerate() {
                 let tool_id = req.tool_id.clone();
                 let requested = req.requested.clone();
-                let can_install = !req.satisfied
+                let can_install = !scanning
+                    && !req.satisfied
                     && self.inventory.has_mise()
                     && self.inventory.registry.contains(&req.tool_id);
                 let tool = self
@@ -598,12 +604,16 @@ impl Applications {
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(if req.satisfied {
+                                    .text_color(rgb(if scanning {
+                                        t.text_muted
+                                    } else if req.satisfied {
                                         t.success
                                     } else {
                                         t.warning
                                     }))
-                                    .child(if req.satisfied {
+                                    .child(if scanning {
+                                        "检测中…".into()
+                                    } else if req.satisfied {
                                         format!(
                                             "已满足 · {}",
                                             req.installed_version.as_deref().unwrap_or("")

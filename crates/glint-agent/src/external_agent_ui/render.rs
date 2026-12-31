@@ -348,6 +348,7 @@ impl gpui::Render for ExternalAgentView {
                             .child(gpui_glint::paths::display_path(found)),
                     );
                 if recipe.package.is_some() {
+                    let found_path = found.clone();
                     row = row.child(
                         Button::new(if installing_agent { "更新中…" } else { "更新" })
                             .icon(Icon::Download)
@@ -358,7 +359,7 @@ impl gpui::Render for ExternalAgentView {
                             .render()
                             .debug_selector(|| "external-agent-quick-install".into())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.install_external_agent(recipe, cx);
+                                this.install_external_agent(recipe, Some(found_path.clone()), cx);
                             })),
                     );
                 }
@@ -411,7 +412,7 @@ impl gpui::Render for ExternalAgentView {
                             .render()
                             .debug_selector(|| "external-agent-quick-install".into())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.install_external_agent(recipe, cx);
+                                this.install_external_agent(recipe, None, cx);
                             })),
                         )
                         .child(

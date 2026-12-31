@@ -206,7 +206,12 @@ impl ExternalAgentView {
         cx.notify();
     }
 
-    pub(crate) fn install_external_agent(&mut self, recipe: InstallRecipe, cx: &mut Context<Self>) {
+    pub(crate) fn install_external_agent(
+        &mut self,
+        recipe: InstallRecipe,
+        installed_path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(package) = recipe.package else {
             cx.open_url(recipe.docs_url);
             return;
@@ -215,14 +220,22 @@ impl ExternalAgentView {
             return;
         }
         let label = recipe.label;
-        let prefer_npm = recipe.prefers_npm();
+        let updating = installed_path.is_some();
+        let prefer_npm = recipe.prefers_npm_for(installed_path.as_deref());
         let pm_hint = self.resolved_package_manager(prefer_npm);
-        let display_cmd = recipe
-            .command_for(pm_hint)
-            .unwrap_or_else(|| format!("npm install -g {package}"));
-        match provider::Job::start(
-            async move { run_package_global_install(package, prefer_npm).await },
-        ) {
+        let display_cmd = if updating {
+            recipe
+                .update_command_for(pm_hint)
+                .unwrap_or_else(|| format!("npm install -g {package}@latest"))
+        } else {
+            recipe
+                .command_for(pm_hint)
+                .unwrap_or_else(|| format!("npm install -g {package}"))
+        };
+        let action_label = if updating { "更新" } else { "安装" };
+        match provider::Job::start(async move {
+            run_package_global_install(package, prefer_npm, installed_path).await
+        }) {
             Err(error) => {
                 self.notice = Some(error);
             }
@@ -230,7 +243,7 @@ impl ExternalAgentView {
                 self.installing_bun = false;
                 self.install_log = None;
                 self.notice = Some(format!(
-                    "正在安装 {label}（{display_cmd}），请稍候…"
+                    "正在{action_label} {label}（{display_cmd}），请稍候…"
                 ));
                 self.installing = Some(cx.spawn(async move |weak, cx| {
                     let result = task.result().await;
@@ -244,7 +257,7 @@ impl ExternalAgentView {
                                     this.install_log = Some(log);
                                 }
                                 this.notice = Some(format!(
-                                    "{label} 已通过 {} 安装完成，正在自动测试连接…",
+                                    "{label} 已通过 {} {action_label}完成，正在自动测试连接…",
                                     pm.label()
                                 ));
                                 this.test_external_agent(cx);
