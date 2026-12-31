@@ -168,6 +168,7 @@ impl CancelToken {
     }
 }
 
+#[derive(Clone)]
 pub struct ExecutionContext {
     pub workspace_id: Option<String>,
     pub variables: Arc<dyn VariableResolver>,
@@ -363,6 +364,56 @@ impl HttpEngine {
     /// Always returns an `ExecutionResult` containing any partial trace collected before failure or cancellation.
     pub async fn execute(spec: RequestSpec, ctx: &ExecutionContext) -> ExecutionResult {
         Self::execute_inner(None, spec, ctx, None).await
+    }
+
+    /// Synchronously execute `spec` on an isolated single-threaded Tokio runtime.
+    /// Safe to invoke from both plain OS threads and inside an existing Tokio runtime,
+    /// enabling headless CLI entrypoints and synchronous credential exchanges (such as OAuth)
+    /// to share the exact same `glint-http` execution path.
+    pub fn execute_blocking(spec: RequestSpec, ctx: &ExecutionContext) -> ExecutionResult {
+        let run_isolated = |spec: RequestSpec, ctx: ExecutionContext| {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(Self::execute(spec, &ctx)),
+                Err(err) => ExecutionResult {
+                    response: None,
+                    traces: vec![TraceEntry {
+                        stage: TraceStage::Error,
+                        elapsed_ms: 0,
+                        message: format!("failed to create async runtime: {err}"),
+                    }],
+                    assertions: Vec::new(),
+                    redacted_request_preview: String::new(),
+                    elapsed_ms: 0,
+                    error: Some(format!("failed to create async runtime: {err}")),
+                    error_kind: Some(HttpErrorKind::Network),
+                },
+            }
+        };
+
+        let ctx_owned = ctx.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            match std::thread::spawn(move || run_isolated(spec, ctx_owned)).join() {
+                Ok(result) => result,
+                Err(_) => ExecutionResult {
+                    response: None,
+                    traces: vec![TraceEntry {
+                        stage: TraceStage::Error,
+                        elapsed_ms: 0,
+                        message: "blocking HTTP worker thread panicked".to_owned(),
+                    }],
+                    assertions: Vec::new(),
+                    redacted_request_preview: String::new(),
+                    elapsed_ms: 0,
+                    error: Some("blocking HTTP worker thread panicked".to_owned()),
+                    error_kind: Some(HttpErrorKind::Network),
+                },
+            }
+        } else {
+            run_isolated(spec, ctx_owned)
+        }
     }
 
     /// Executes using a caller-supplied pooled `reqwest::Client` when no per-request proxy is active.
@@ -1103,5 +1154,52 @@ mod tests {
                 .iter()
                 .any(|t| t.stage == TraceStage::Error)
         );
+    }
+
+    #[test]
+    fn execute_blocking_runs_headless_request_and_respects_zero_redirects() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let base = rt.block_on(spawn_mock_server(|req| {
+            if req.starts_with("POST /token ") {
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"ok\":\"token\"}"
+                    .to_vec()
+            } else {
+                b"HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            }
+        }));
+
+        let ok = HttpEngine::execute_blocking(
+            RequestSpec {
+                method: "POST".into(),
+                url: format!("{base}/token"),
+                headers: vec![(
+                    "content-type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                )],
+                body: RequestBody::Bytes(b"grant_type=client_credentials".to_vec()),
+                max_redirects: 0,
+                ..Default::default()
+            },
+            &ExecutionContext::default(),
+        );
+        assert!(ok.is_ok());
+        assert_eq!(ok.response.as_ref().map(|r| r.status), Some(200));
+        assert_eq!(
+            ok.response.as_ref().map(|r| r.body.as_str()),
+            Some(r#"{"ok":"token"}"#)
+        );
+
+        let redirect = HttpEngine::execute_blocking(
+            RequestSpec {
+                method: "POST".into(),
+                url: format!("{base}/redirect"),
+                max_redirects: 0,
+                ..Default::default()
+            },
+            &ExecutionContext::default(),
+        );
+        assert!(redirect.is_ok());
+        assert_eq!(redirect.response.as_ref().map(|r| r.status), Some(302));
     }
 }

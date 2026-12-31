@@ -181,23 +181,29 @@ impl ProxySettings {
         }
         Ok(builder)
     }
-    pub fn apply_blocking(
-        &self,
-        mut builder: reqwest::blocking::ClientBuilder,
-    ) -> Result<reqwest::blocking::ClientBuilder, String> {
+    pub fn to_http_proxy(&self) -> Result<Option<glint_http::ProxyConfig>, String> {
         self.validate()?;
-        if self.enabled {
-            if self.built_in {
-                for mapping in &self.mappings {
-                    let (domain, address) = mapping.address()?;
-                    builder = builder.resolve(&domain, address);
-                }
-            } else {
-                builder = builder
-                    .proxy(reqwest::Proxy::all(self.url.trim()).map_err(|_| "代理地址无效")?);
-            }
+        if !self.enabled {
+            return Ok(None);
         }
-        Ok(builder)
+        if self.built_in {
+            let mut mappings = Vec::with_capacity(self.mappings.len());
+            for mapping in &self.mappings {
+                let (domain, address) = mapping.address()?;
+                mappings.push(glint_http::ProxyMapping { domain, address });
+            }
+            Ok(Some(glint_http::ProxyConfig {
+                url: String::new(),
+                built_in_mappings: mappings,
+                skip_tls_verification: false,
+            }))
+        } else {
+            Ok(Some(glint_http::ProxyConfig {
+                url: self.url.trim().to_owned(),
+                built_in_mappings: Vec::new(),
+                skip_tls_verification: false,
+            }))
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

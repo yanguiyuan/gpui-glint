@@ -61,14 +61,22 @@ pub(crate) fn request_close_tab(
     match this.platform.tabs.begin_close(pane_id, item_id, cx) {
         ClosePlan::Immediate(outcome) => apply_close_outcome(this, outcome, cx),
         ClosePlan::Pending(task) => {
+            let (epoch, task_id, _cancel) = this.platform.begin_workspace_task();
             cx.spawn(async move |weak, cx| {
                 let decision = task.await;
                 let _ = weak.update(cx, |wb, cx| {
-                    let outcome = wb
-                        .platform
-                        .tabs
-                        .finish_prepare_close(pane_id, item_id, decision);
-                    apply_close_outcome(wb, outcome, cx);
+                    let mut applied_outcome = None;
+                    wb.platform
+                        .complete_workspace_task(&epoch, task_id, |platform| {
+                            applied_outcome = Some(
+                                platform
+                                    .tabs
+                                    .finish_prepare_close(pane_id, item_id, decision),
+                            );
+                        });
+                    if let Some(outcome) = applied_outcome {
+                        apply_close_outcome(wb, outcome, cx);
+                    }
                 });
             })
             .detach();
@@ -165,11 +173,19 @@ pub(crate) fn confirm_close_tab(
     {
         ConfirmClosePlan::Immediate(outcome) => apply_close_outcome(this, outcome, cx),
         ConfirmClosePlan::Saving(task) => {
+            let (epoch, task_id, _cancel) = this.platform.begin_workspace_task();
             cx.spawn(async move |weak, cx| {
                 let result = task.await;
                 let _ = weak.update(cx, |wb, cx| {
-                    let outcome = wb.platform.tabs.finish_save_close(pane_id, item_id, result);
-                    apply_close_outcome(wb, outcome, cx);
+                    let mut applied_outcome = None;
+                    wb.platform
+                        .complete_workspace_task(&epoch, task_id, |platform| {
+                            applied_outcome =
+                                Some(platform.tabs.finish_save_close(pane_id, item_id, result));
+                        });
+                    if let Some(outcome) = applied_outcome {
+                        apply_close_outcome(wb, outcome, cx);
+                    }
                 });
             })
             .detach();

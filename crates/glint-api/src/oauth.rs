@@ -529,46 +529,60 @@ fn token_request_via<'a>(
     old: Option<&Token>,
     proxy: &super::environment::ProxySettings,
 ) -> Result<Token, String> {
-    proxy.validate()?;
-    let mut builder = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(10));
-    builder = proxy.apply_blocking(builder)?;
-    // OAuth credentials always require certificate validation, even if a business request opts out.
-    let client = builder.build().map_err(|_| "无法创建 OAuth 客户端")?;
-    let mut request = client.post(endpoint(&config.token_url)?);
+    let http_proxy = proxy.to_http_proxy()?;
+    let target_url = endpoint(&config.token_url)?.to_string();
+    let mut headers = vec![(
+        "content-type".to_owned(),
+        "application/x-www-form-urlencoded".to_owned(),
+    )];
     if config.basic_auth {
         let encode = |v: &str| form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>();
-        request = request.basic_auth(encode(&config.client_id), Some(encode(secret)));
+        let credentials = format!("{}:{}", encode(&config.client_id), encode(secret));
+        let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
+        headers.push(("authorization".to_owned(), format!("Basic {encoded}")));
     } else {
         form.push(("client_id", &config.client_id));
         if !secret.is_empty() {
             form.push(("client_secret", secret));
         }
     }
-    let response = request
-        .form(&form)
-        .send()
-        .map_err(|_| "OAuth Token 请求失败或超时")?;
-    let status = response.status();
-    let mut body = vec![];
-    response
-        .take(128 * 1024 + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| "无法读取 Token 响应")?;
-    if !status.is_success() {
+    let body_bytes = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form)
+        .finish()
+        .into_bytes();
+
+    // OAuth credentials always require certificate validation and never follow redirects,
+    // even if a business request opts out.
+    let spec = glint_http::RequestSpec {
+        method: "POST".into(),
+        url: target_url,
+        headers,
+        body: glint_http::RequestBody::Bytes(body_bytes),
+        credential_ref: None,
+        skip_tls_verification: false,
+        timeout_ms: 30_000,
+        max_redirects: 0,
+        assertions: Vec::new(),
+    };
+    let ctx = glint_http::ExecutionContext {
+        proxy: http_proxy,
+        ..Default::default()
+    };
+    let result = glint_http::HttpEngine::execute_blocking(spec, &ctx);
+    let response = result
+        .response
+        .ok_or_else(|| "OAuth Token 请求失败或超时".to_owned())?;
+    if !(200..300).contains(&response.status) {
         return Err(format!(
             "OAuth Token 请求失败（HTTP {}），请检查应用配置或重新授权",
-            status.as_u16()
+            response.status
         ));
     }
-    if body.len() > 128 * 1024 {
+    if response.bytes > 128 * 1024 {
         return Err("Token 响应超过大小限制".into());
     }
     let json: serde_json::Value =
-        serde_json::from_slice(&body).map_err(|_| "Token 响应不是有效 JSON")?;
+        serde_json::from_str(&response.body).map_err(|_| "Token 响应不是有效 JSON")?;
     parse_token(&json, old, config.rolling_refresh_expiry)
 }
 fn parse_token(

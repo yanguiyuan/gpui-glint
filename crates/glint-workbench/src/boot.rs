@@ -145,6 +145,7 @@ impl WorkbenchHost {
             }
             workbench.persist_layout_state();
             workbench.close_all_popouts(cx);
+            let _ = workbench.platform.shutdown_window_services();
             true
         });
         if !can_close {

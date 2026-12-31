@@ -11,7 +11,10 @@ use glint_api::request_item::{
 use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenerRegistry, ResourceId};
 use glint_platform::snapshot::{CURRENT_SNAPSHOT_VERSION, LayoutSnapshot, SnapshotItem, SplitAxis};
-use glint_platform::workspace::{ItemId, WindowId, WorkspaceId, WorkspaceSession};
+use glint_platform::workspace::{
+    ItemId, StoppedServicesSummary, SwitchOutcome, WindowId, WorkspaceCancelToken, WorkspaceEpoch,
+    WorkspaceId, WorkspaceServiceRegistry, WorkspaceSession, WorkspaceTaskId,
+};
 use glint_workbench_core::dock::DockLayout;
 use glint_workbench_core::pane::{CloseOutcome, DirtyItemEntry, OpenMode, PaneId, TabWorkspace};
 use glint_workbench_core::split_tree::SplitTree;
@@ -50,7 +53,9 @@ pub(crate) type SplitBoundsMap =
 /// Aggregates window-scoped platform host contracts so `Workbench` stays below
 /// the `xtask` host-field limit while adopting M2/M3/M4 runtime subsystems.
 pub(crate) struct PlatformHostState {
+    pub window_id: WindowId,
     pub workspace_session: WorkspaceSession,
+    pub workspace_services: WorkspaceServiceRegistry,
     pub openers: OpenerRegistry<OpenRouteAction>,
     pub tabs: TabWorkspace,
     pub split_tree: SplitTree,
@@ -70,13 +75,16 @@ impl PlatformHostState {
             unreachable!("literal default workspace id is always valid")
         });
         let workspace_session = WorkspaceSession::new(workspace, window_id);
+        let workspace_services = WorkspaceServiceRegistry::new();
         let openers = resources::build_openers();
         let tabs = TabWorkspace::new();
         let split_tree = SplitTree::single(tabs.active_pane_id());
         let docks = DockLayout::new();
         let item_registry = build_item_registry();
         Self {
+            window_id,
             workspace_session,
+            workspace_services,
             openers,
             tabs,
             split_tree,
@@ -88,6 +96,82 @@ impl PlatformHostState {
             item_registry,
             pending_close: None,
             allow_window_close: false,
+        }
+    }
+
+    /// Register a background task under the active workspace epoch and return its
+    /// generation guard plus cancellation handle.
+    pub(crate) fn begin_workspace_task(
+        &mut self,
+    ) -> (WorkspaceEpoch, WorkspaceTaskId, WorkspaceCancelToken) {
+        let epoch = self.workspace_session.epoch().clone();
+        let (task_id, cancel) = self.workspace_services.spawn_task(&epoch);
+        (epoch, task_id, cancel)
+    }
+
+    /// Complete a previously spawned workspace task, rejecting stale completions
+    /// from an older workspace or generation before invoking `apply`.
+    pub(crate) fn complete_workspace_task<F>(
+        &mut self,
+        epoch: &WorkspaceEpoch,
+        task_id: WorkspaceTaskId,
+        apply: F,
+    ) -> bool
+    where
+        F: FnOnce(&mut Self),
+    {
+        self.workspace_services
+            .finish_task(&epoch.workspace, task_id);
+        if !self.workspace_session.is_current(epoch) {
+            return false;
+        }
+        apply(self);
+        true
+    }
+
+    /// Switch this window to `target` workspace, enforcing dirty-draft negotiation,
+    /// generation bumping, and automatic cancellation/teardown of previous exclusive services.
+    #[allow(dead_code)]
+    pub(crate) fn switch_workspace<P>(
+        &mut self,
+        target: WorkspaceId,
+        preflight: P,
+        cx: &App,
+    ) -> SwitchOutcome
+    where
+        P: FnOnce(&WorkspaceId) -> Result<(), String>,
+    {
+        let has_dirty = !self.tabs.dirty_items(cx).is_empty();
+        let outcome = self.workspace_session.switch_window(
+            self.window_id,
+            target,
+            preflight,
+            |_| !has_dirty,
+        );
+        if let SwitchOutcome::Switched {
+            ref previous,
+            stopped_previous_exclusive_services: true,
+            ..
+        } = outcome
+        {
+            let _ = self
+                .workspace_services
+                .stop_workspace_services(&previous.workspace);
+        }
+        outcome
+    }
+
+    /// Detach this window from the active workspace on close and stop exclusive services
+    /// if no other window remains attached.
+    pub(crate) fn shutdown_window_services(&mut self) -> StoppedServicesSummary {
+        let active_ws = self.workspace_session.epoch().workspace.clone();
+        if self
+            .workspace_session
+            .detach_window(&active_ws, self.window_id)
+        {
+            self.workspace_services.stop_workspace_services(&active_ws)
+        } else {
+            StoppedServicesSummary::default()
         }
     }
 
@@ -694,6 +778,88 @@ mod tests {
             assert_eq!(merged.len(), 2);
             assert_eq!(merged[0].title.as_ref(), "Shared Dirty");
             assert_eq!(merged[1].title.as_ref(), "Other Dirty");
+        });
+    }
+
+    #[gpui::test]
+    fn workspace_switch_stops_old_services_and_rejects_stale_generation_tasks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+            let ws_default = host.workspace_session.epoch().workspace.clone();
+            let ws_beta = WorkspaceId::new("beta").unwrap();
+
+            host.workspace_services
+                .register_connection(&ws_default, "db:default");
+            host.workspace_services
+                .register_subscription(&ws_default, "watch:default");
+            let (epoch_a, task_a, cancel_a) = host.begin_workspace_task();
+            assert!(!cancel_a.is_cancelled());
+
+            // Failed preflight preserves active workspace and generation.
+            let failed = host.switch_workspace(
+                ws_beta.clone(),
+                |_| Err("workspace locked".into()),
+                cx,
+            );
+            assert!(matches!(failed, SwitchOutcome::Failed { .. }));
+            assert!(host.workspace_session.is_current(&epoch_a));
+            assert!(!cancel_a.is_cancelled());
+
+            // Dirty tab blocks switch and preserves workspace A.
+            let dirty_draft = cx.new(|_| {
+                let mut d = RequestDraftModel::new(
+                    ws_default.clone(),
+                    "req-dirty",
+                    "Unsaved",
+                    "POST",
+                    "https://api.example.com/dirty",
+                );
+                d.mark_edited("POST", "https://api.example.com/dirty");
+                d
+            });
+            let dirty_item = ApiRequestItem::new(
+                host.tabs.allocate_item_id(),
+                dirty_draft.clone(),
+                RequestExecutionSlot::new(),
+                cx,
+            );
+            let pane_id = host.tabs.active_pane_id();
+            host.tabs
+                .open_in_pane(pane_id, Box::new(dirty_item), OpenMode::ReuseExisting);
+            let cancelled = host.switch_workspace(ws_beta.clone(), |_| Ok(()), cx);
+            assert!(matches!(cancelled, SwitchOutcome::Cancelled(_)));
+            assert!(host.workspace_session.is_current(&epoch_a));
+
+            // Save dirty draft, then retry switch -> succeeds, cancels task_a, releases old resources.
+            dirty_draft.update(cx, |d, _| d.mark_saved());
+            let switched = host.switch_workspace(ws_beta.clone(), |_| Ok(()), cx);
+            assert!(matches!(
+                switched,
+                SwitchOutcome::Switched {
+                    stopped_previous_exclusive_services: true,
+                    ..
+                }
+            ));
+            assert!(cancel_a.is_cancelled());
+            assert_eq!(host.workspace_services.active_counts(&ws_default), (0, 0, 0));
+
+            // Late completion from workspace A is dropped by generation guard.
+            let mut applied_stale = false;
+            assert!(!host.complete_workspace_task(&epoch_a, task_a, |_| {
+                applied_stale = true;
+            }));
+            assert!(!applied_stale);
+
+            // Fresh task in workspace B completes normally.
+            let (epoch_b, task_b, cancel_b) = host.begin_workspace_task();
+            assert!(!cancel_b.is_cancelled());
+            let mut applied_fresh = false;
+            assert!(host.complete_workspace_task(&epoch_b, task_b, |_| {
+                applied_fresh = true;
+            }));
+            assert!(applied_fresh);
         });
     }
 }

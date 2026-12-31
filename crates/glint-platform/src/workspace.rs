@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Stable logical identifier for a workspace (e.g. `"demo"`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -194,6 +195,131 @@ impl WorkspaceSession {
     }
 }
 
+/// Cancellation handle associated with a workspace-scoped background task.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceCancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl WorkspaceCancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// Unique identifier for a task tracked under a workspace service scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkspaceTaskId(pub u64);
+
+/// Counts of resources released when stopping a workspace's exclusive services.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoppedServicesSummary {
+    pub closed_connections: usize,
+    pub dropped_subscriptions: usize,
+    pub cancelled_tasks: usize,
+}
+
+#[derive(Debug, Default)]
+struct WorkspaceServiceScope {
+    connections: BTreeSet<String>,
+    subscriptions: BTreeSet<String>,
+    tasks: BTreeMap<WorkspaceTaskId, WorkspaceCancelToken>,
+}
+
+/// Holds connections, subscriptions, and in-flight task cancellation handles
+/// scoped by [`WorkspaceId`].
+#[derive(Debug, Default)]
+pub struct WorkspaceServiceRegistry {
+    next_task_id: u64,
+    scopes: BTreeMap<WorkspaceId, WorkspaceServiceScope>,
+}
+
+impl WorkspaceServiceRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_connection(&mut self, workspace: &WorkspaceId, name: impl Into<String>) {
+        self.scopes
+            .entry(workspace.clone())
+            .or_default()
+            .connections
+            .insert(name.into());
+    }
+
+    pub fn unregister_connection(&mut self, workspace: &WorkspaceId, name: &str) -> bool {
+        self.scopes
+            .get_mut(workspace)
+            .is_some_and(|scope| scope.connections.remove(name))
+    }
+
+    pub fn register_subscription(&mut self, workspace: &WorkspaceId, name: impl Into<String>) {
+        self.scopes
+            .entry(workspace.clone())
+            .or_default()
+            .subscriptions
+            .insert(name.into());
+    }
+
+    pub fn unregister_subscription(&mut self, workspace: &WorkspaceId, name: &str) -> bool {
+        self.scopes
+            .get_mut(workspace)
+            .is_some_and(|scope| scope.subscriptions.remove(name))
+    }
+
+    pub fn spawn_task(&mut self, epoch: &WorkspaceEpoch) -> (WorkspaceTaskId, WorkspaceCancelToken) {
+        self.next_task_id = self.next_task_id.saturating_add(1);
+        let id = WorkspaceTaskId(self.next_task_id);
+        let token = WorkspaceCancelToken::new();
+        self.scopes
+            .entry(epoch.workspace.clone())
+            .or_default()
+            .tasks
+            .insert(id, token.clone());
+        (id, token)
+    }
+
+    pub fn finish_task(&mut self, workspace: &WorkspaceId, task_id: WorkspaceTaskId) -> bool {
+        self.scopes
+            .get_mut(workspace)
+            .is_some_and(|scope| scope.tasks.remove(&task_id).is_some())
+    }
+
+    /// Cancel all in-flight tasks and release connections/subscriptions for `workspace`.
+    pub fn stop_workspace_services(&mut self, workspace: &WorkspaceId) -> StoppedServicesSummary {
+        let Some(scope) = self.scopes.remove(workspace) else {
+            return StoppedServicesSummary::default();
+        };
+        for token in scope.tasks.values() {
+            token.cancel();
+        }
+        StoppedServicesSummary {
+            closed_connections: scope.connections.len(),
+            dropped_subscriptions: scope.subscriptions.len(),
+            cancelled_tasks: scope.tasks.len(),
+        }
+    }
+
+    /// Returns `(connections, subscriptions, active_tasks)` for `workspace`.
+    pub fn active_counts(&self, workspace: &WorkspaceId) -> (usize, usize, usize) {
+        self.scopes.get(workspace).map_or((0, 0, 0), |scope| {
+            (
+                scope.connections.len(),
+                scope.subscriptions.len(),
+                scope.tasks.len(),
+            )
+        })
+    }
+}
+
 /// Configuration scope precedence: Window > Workspace > User.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigScope {
@@ -315,5 +441,44 @@ mod tests {
         assert_eq!(cfg.resolve(), Some((&"dark", ConfigScope::Workspace)));
         cfg.window = Some("jetbrains");
         assert_eq!(cfg.resolve(), Some((&"jetbrains", ConfigScope::Window)));
+    }
+
+    #[test]
+    fn workspace_service_registry_isolates_and_cancels_resources_on_stop() {
+        let ws_a = WorkspaceId::new("alpha").unwrap();
+        let ws_b = WorkspaceId::new("beta").unwrap();
+        let epoch_a = WorkspaceEpoch {
+            workspace: ws_a.clone(),
+            generation: WorkspaceGeneration(1),
+        };
+        let epoch_b = WorkspaceEpoch {
+            workspace: ws_b.clone(),
+            generation: WorkspaceGeneration(2),
+        };
+
+        let mut registry = WorkspaceServiceRegistry::new();
+        registry.register_connection(&ws_a, "sqlite:alpha");
+        registry.register_subscription(&ws_a, "fs-watch:alpha");
+        let (task_a, cancel_a) = registry.spawn_task(&epoch_a);
+        let (_task_b, cancel_b) = registry.spawn_task(&epoch_b);
+
+        assert_eq!(registry.active_counts(&ws_a), (1, 1, 1));
+        assert_eq!(registry.active_counts(&ws_b), (0, 0, 1));
+        assert!(!cancel_a.is_cancelled());
+
+        let stopped = registry.stop_workspace_services(&ws_a);
+        assert_eq!(
+            stopped,
+            StoppedServicesSummary {
+                closed_connections: 1,
+                dropped_subscriptions: 1,
+                cancelled_tasks: 1,
+            }
+        );
+        assert!(cancel_a.is_cancelled());
+        assert!(!cancel_b.is_cancelled());
+        assert!(!registry.finish_task(&ws_a, task_a));
+        assert_eq!(registry.active_counts(&ws_a), (0, 0, 0));
+        assert_eq!(registry.active_counts(&ws_b), (0, 0, 1));
     }
 }
