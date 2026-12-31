@@ -67,7 +67,9 @@ impl Workbench {
     ) {
         match cmd {
             switcher::SwitcherCommand::Navigate(route) => {
-                self.dispatch(Action::Navigate(route), window, cx);
+                if !self.try_dispatch_route_via_command_bus(route, window, cx) {
+                    self.dispatch(Action::Navigate(route), window, cx);
+                }
             }
             switcher::SwitcherCommand::ToggleSplit => {
                 self.toggle_split(window, cx);
@@ -121,9 +123,94 @@ impl Workbench {
         }
     }
 
+    pub(super) fn vault(&self) -> Option<Entity<glint_vault::VaultPage>> {
+        self.platform.shared_services.get("vault")
+    }
+
+    pub(super) fn plugin_host(&self) -> Option<Entity<glint_plugin_host::PluginHost>> {
+        self.platform.shared_services.get("plugin_host")
+    }
+
+    fn try_dispatch_route_via_command_bus(
+        &mut self,
+        route: Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let command_id = match route {
+            Route::Plugins => "plugins.open",
+            Route::Settings => "settings.open",
+            Route::Apps => "app.open_manager",
+            Route::Api(glint_api::Page::Vault) => "vault.open",
+            _ => return false,
+        };
+        let ctx = glint_platform::command::CommandContext {
+            caller: glint_platform::command::CommandCaller::User,
+            active_scope: glint_platform::command::CommandScope::Application,
+            workspace: Some(self.platform.workspace_session.epoch().workspace.clone()),
+        };
+        let Ok(result) = self
+            .platform
+            .command_bus
+            .invoke(command_id, &ctx, &serde_json::json!({}))
+        else {
+            return false;
+        };
+        if let Some(uri) = result["resource_uri"].as_str()
+            && let Ok(resource) = uri.parse::<glint_platform::resource::ResourceId>()
+        {
+            return self
+                .open_resource(
+                    &resource,
+                    &glint_platform::resource::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+                .is_ok();
+        }
+        self.dispatch(Action::Navigate(route), window, cx);
+        true
+    }
+
+    pub(super) fn sync_disabled_plugins(&mut self, cx: &mut Context<Self>) {
+        let Some(plugin_host) = self.plugin_host() else {
+            return;
+        };
+        let (disabled_ids, enabled_ids): (Vec<String>, Vec<String>) = {
+            let host_ref = plugin_host.read(cx);
+            let disabled = host_ref.disabled().iter().cloned().collect();
+            let enabled = host_ref
+                .enabled_catalog()
+                .into_iter()
+                .map(|p| p.manifest.id)
+                .collect();
+            (disabled, enabled)
+        };
+        for id in &enabled_ids {
+            self.platform.command_bus.set_feature_enabled(id, true);
+        }
+        if disabled_ids.is_empty() {
+            return;
+        }
+        let settings = self
+            .views
+            .get::<settings_ui::SettingsWorkspace>(ModuleKind::Settings);
+        for id in &disabled_ids {
+            self.platform.command_bus.set_feature_enabled(id, false);
+            if let Some(settings) = &settings {
+                settings.update(cx, |ws, cx| {
+                    ws.unregister_owner(id, cx);
+                });
+            }
+        }
+    }
+
     pub(super) fn sync_language_plugins(&mut self, cx: &mut Context<Self>) {
+        let Some(plugin_host) = self.plugin_host() else {
+            return;
+        };
         let (syntax_specs, language_servers, text_transforms) = {
-            let host_ref = self.plugin_host.read(cx);
+            let host_ref = plugin_host.read(cx);
             (
                 host_ref.syntax_language_plugins(),
                 host_ref.language_server_plugins(),
@@ -319,7 +406,7 @@ impl Workbench {
     fn register_settings(&mut self, settings: Entity<settings_ui::SettingsWorkspace>, cx: &mut Context<Self>) {
         let review_settings = self.ensure_review_settings(cx);
         let agent = self.agent.clone();
-        let vault = self.vault.clone();
+        let vault = self.vault();
         let weak_wb = cx.entity().downgrade();
         let on_before_open_review: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
             let weak_wb = weak_wb.clone();
@@ -330,21 +417,26 @@ impl Workbench {
             });
         });
         settings.update(cx, |ws, cx| {
-            ws.register(
+            ws.register_for_owner(
+                "glint.agent",
                 Box::new(glint_agent::AgentSettingsContributor::new(agent)),
                 cx,
             );
-            ws.register(
+            ws.register_for_owner(
+                "glint.review",
                 Box::new(glint_review::ReviewSettingsContributor::new(
                     review_settings,
                     Some(on_before_open_review),
                 )),
                 cx,
             );
-            ws.register(
-                Box::new(glint_vault::VaultSettingsContributor::new(vault)),
-                cx,
-            );
+            if let Some(vault) = vault {
+                ws.register_for_owner(
+                    "glint.vault",
+                    Box::new(glint_vault::VaultSettingsContributor::new(vault)),
+                    cx,
+                );
+            }
         });
     }
 
@@ -363,8 +455,11 @@ impl Workbench {
     }
 
     pub(super) fn sync_web_tweaks(&self, cx: &mut Context<Self>) {
+        let Some(plugin_host) = self.plugin_host() else {
+            return;
+        };
         if let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) {
-            let tweaks = application::web_tweaks(self.plugin_host.read(cx));
+            let tweaks = application::web_tweaks(plugin_host.read(cx));
             web.update(cx, |web, cx| web.sync_managed_tweaks(tweaks, cx));
         }
     }
@@ -373,7 +468,10 @@ impl Workbench {
         let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) else {
             return;
         };
-        let specs = self.plugin_host.read(cx).web_sidebar_plugins();
+        let Some(plugin_host) = self.plugin_host() else {
+            return;
+        };
+        let specs = plugin_host.read(cx).web_sidebar_plugins();
         if specs == self.synced_web_sidebars && !self.web_history_sidebars.is_empty() {
             return;
         }
@@ -427,8 +525,10 @@ impl Workbench {
     }
 
     pub(super) fn sync_editor_actions(&self, cx: &mut Context<Self>) {
-        let actions: Vec<gpui_glint::components::EditorContextAction> = self
-            .plugin_host
+        let Some(plugin_host) = self.plugin_host() else {
+            return;
+        };
+        let actions: Vec<gpui_glint::components::EditorContextAction> = plugin_host
             .read(cx)
             .editor_action_plugins()
             .into_iter()
@@ -549,8 +649,10 @@ impl Workbench {
         event: glint_agent::ProjectEditorAction,
         cx: &mut Context<Self>,
     ) {
-        let Some(spec) = self
-            .plugin_host
+        let Some(plugin_host) = self.plugin_host() else {
+            return;
+        };
+        let Some(spec) = plugin_host
             .read(cx)
             .editor_action_plugins()
             .into_iter()
@@ -787,6 +889,19 @@ impl Workbench {
                     );
                 }
             }
+            resources::OpenRouteAction::OpenVault { .. } => {
+                self.dispatch(
+                    Action::Navigate(Route::Api(glint_api::Page::Vault)),
+                    window,
+                    cx,
+                );
+            }
+            resources::OpenRouteAction::OpenPlugins { .. } => {
+                self.dispatch(Action::Navigate(Route::Plugins), window, cx);
+            }
+            resources::OpenRouteAction::OpenSettings { section_id } => {
+                self.open_settings_section(section_id, cx);
+            }
         }
         Ok(())
     }
@@ -879,19 +994,21 @@ impl Workbench {
     }
 
     pub(super) fn sync_navigation(&self, cx: &mut Context<Self>) {
-        self.vault.update(cx, |vault, cx| {
-            vault.set_visible(
-                matches!(
-                    self.panes.primary,
-                    Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
-                ) || matches!(
-                    self.panes.secondary,
-                    Some(Route::Api(glint_api::Page::Vault))
-                        | Some(Route::Agent(glint_agent::Page::Vault))
-                ),
-                cx,
-            );
-        });
+        if let Some(vault) = self.vault() {
+            vault.update(cx, |vault, cx| {
+                vault.set_visible(
+                    matches!(
+                        self.panes.primary,
+                        Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
+                    ) || matches!(
+                        self.panes.secondary,
+                        Some(Route::Api(glint_api::Page::Vault))
+                            | Some(Route::Agent(glint_agent::Page::Vault))
+                    ),
+                    cx,
+                );
+            });
+        }
         self.route_indicator.update(cx, |indicator, cx| {
             indicator.set_state(
                 !self.panes.history().is_empty(),

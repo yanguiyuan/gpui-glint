@@ -43,6 +43,16 @@ pub(crate) enum OpenRouteAction {
         workspace: WorkspaceId,
         session_id: String,
     },
+    OpenVault {
+        workspace: WorkspaceId,
+        entry_id: Option<String>,
+    },
+    OpenPlugins {
+        plugin_id: Option<String>,
+    },
+    OpenSettings {
+        section_id: Option<String>,
+    },
 }
 
 fn decode_file_uri(uri: &str) -> Result<PathBuf, String> {
@@ -175,6 +185,42 @@ impl TryFrom<&ResourceId> for OpenRouteAction {
             });
         }
 
+        if let Some(rest) = uri.strip_prefix("glint://vault/workspaces/") {
+            if let Some([ws, "entries", entry_id]) = split_exact::<3>(rest, '/')
+                && !entry_id.is_empty()
+            {
+                return Ok(Self::OpenVault {
+                    workspace: ws.parse::<WorkspaceId>()?,
+                    entry_id: Some(entry_id.to_owned()),
+                });
+            }
+            if let Some([ws]) = split_exact::<1>(rest, '/') {
+                return Ok(Self::OpenVault {
+                    workspace: ws.parse::<WorkspaceId>()?,
+                    entry_id: None,
+                });
+            }
+            return Err(format!("malformed Vault resource URI: {uri}"));
+        }
+
+        if let Some(rest) = uri.strip_prefix("glint://plugins") {
+            let plugin_id = rest
+                .strip_prefix('/')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            return Ok(Self::OpenPlugins { plugin_id });
+        }
+
+        if let Some(rest) = uri.strip_prefix("glint://settings") {
+            let section_id = rest
+                .strip_prefix('/')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            return Ok(Self::OpenSettings { section_id });
+        }
+
         if let Some(saved_id) = uri.strip_prefix("glint://route/") {
             let route = state::route_from_id(saved_id)
                 .ok_or_else(|| format!("unknown or disabled route: {saved_id:?}"))?;
@@ -194,6 +240,9 @@ pub(crate) fn build_openers() -> OpenerRegistry<OpenRouteAction> {
         ("workbench.web", "glint://web/workspaces/", false),
         ("workbench.ide", "glint://ide/workspaces/", false),
         ("workbench.agent", "glint://agent/workspaces/", false),
+        ("workbench.vault", "glint://vault/workspaces/", false),
+        ("workbench.plugins", "glint://plugins", false),
+        ("workbench.settings", "glint://settings", false),
         ("workbench.legacy.route", "glint://route/", false),
     ] {
         registry
@@ -277,6 +326,57 @@ mod tests {
                 .target,
             OpenRouteAction::OpenAgentSession { .. }
         ));
+
+        // Vault, Plugins, Settings resources and legacy aliases recover cleanly.
+        let vault_u =
+            ResourceId::parse("glint://vault/workspaces/demo/entries/cred-1").unwrap();
+        assert!(matches!(
+            registry
+                .resolve(&vault_u, &OpenOptions::default())
+                .unwrap()
+                .target,
+            OpenRouteAction::OpenVault {
+                entry_id: Some(ref id),
+                ..
+            } if id == "cred-1"
+        ));
+        let plugins_u = ResourceId::parse("glint://plugins/oauth-helper").unwrap();
+        assert_eq!(
+            registry
+                .resolve(&plugins_u, &OpenOptions::default())
+                .unwrap()
+                .target,
+            OpenRouteAction::OpenPlugins {
+                plugin_id: Some("oauth-helper".into()),
+            }
+        );
+        let settings_u = ResourceId::parse("glint://settings/vault").unwrap();
+        assert_eq!(
+            registry
+                .resolve(&settings_u, &OpenOptions::default())
+                .unwrap()
+                .target,
+            OpenRouteAction::OpenSettings {
+                section_id: Some("vault".into()),
+            }
+        );
+        for (alias, expected) in [
+            ("vault", Route::Api(glint_api::Page::Vault)),
+            ("agent:vault", Route::Agent(glint_agent::Page::Vault)),
+            ("extensions", Route::Plugins),
+            ("api:plugins", Route::Plugins),
+            ("preferences", Route::Settings),
+            ("agent:settings", Route::Settings),
+        ] {
+            let legacy_alias = ResourceId::legacy_route(alias).unwrap();
+            assert_eq!(
+                registry
+                    .resolve(&legacy_alias, &OpenOptions::default())
+                    .unwrap()
+                    .target,
+                OpenRouteAction::Navigate(expected)
+            );
+        }
 
         // External file open for Markdown.
         let md_uri = ResourceId::local_file(Path::new(r"D:\docs\notes.md"));

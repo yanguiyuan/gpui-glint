@@ -144,17 +144,49 @@ pub trait SettingsContributor: 'static {
 #[derive(Default)]
 pub struct SettingsRegistry {
     contributors: Vec<Box<dyn SettingsContributor>>,
+    owners: Vec<Option<String>>,
 }
 
 impl SettingsRegistry {
     pub fn new() -> Self {
         Self {
             contributors: Vec::new(),
+            owners: Vec::new(),
         }
     }
 
     pub fn register(&mut self, contributor: Box<dyn SettingsContributor>) {
         self.contributors.push(contributor);
+        self.owners.push(None);
+    }
+
+    pub fn register_with_owner(
+        &mut self,
+        owner_id: impl Into<String>,
+        contributor: Box<dyn SettingsContributor>,
+    ) {
+        self.contributors.push(contributor);
+        self.owners.push(Some(owner_id.into()));
+    }
+
+    /// Removes all contributors registered under `owner_id`, returning how many were removed.
+    pub fn unregister_owner(&mut self, owner_id: &str) -> usize {
+        let mut removed = 0;
+        let mut idx = 0;
+        while idx < self.owners.len() {
+            if self.owners[idx].as_deref() == Some(owner_id) {
+                self.owners.remove(idx);
+                self.contributors.remove(idx);
+                removed += 1;
+            } else {
+                idx += 1;
+            }
+        }
+        removed
+    }
+
+    pub fn owner_of(&self, index: usize) -> Option<&str> {
+        self.owners.get(index).and_then(|o| o.as_deref())
     }
 
     pub fn contributors(&self) -> &[Box<dyn SettingsContributor>] {

@@ -132,8 +132,8 @@ flowchart TD
 | A | glint-db、glint-web（已完成） | [QueryItem / TableItem](../crates/glint-db/src/items_ui.rs) 与 [BrowserItem](../crates/glint-web/src/browser_item_ui.rs) 已接入 `ItemRegistry` 与 `OpenerRegistry`；重开不自动执行 SQL，原生窗口移交与回滚不丢会话 |
 | B | glint-ide、glint-agent（已完成） | [EditorItem / ProjectTreeToolWindow / GitToolWindow](../crates/glint-ide/src/items_ui.rs) 与 [AgentSessionItem / TerminalToolWindow](../crates/glint-agent/src/items_ui.rs) 已分别注册；审查跳转文件走 `glint://ide/workspaces/.../files/...?line=N&col=M` 资源定位，隐藏终端不停止进程 |
 | C | glint-req、glint-review、glint-app（已完成） | 在 [command.rs](../crates/glint-platform/src/command.rs) 落地 `FeatureCommandBus`，并在 [items.rs](../crates/glint-workbench/src/items.rs) 注册 `req.*`、`review.*`、`app.*` 跨模块命令；停用任一模块仅拦截其命令，其余工具继续正常运行 |
-| D | glint-vault、glint-plugin-host、设置 | 共享服务保留唯一实例。旧密码箱、插件与设置别名可恢复，禁用扩展时清理订阅 |
-| E | 工作台核心与应用装配 | 删除已无调用者的业务枚举和字段。核心依赖图不含内置功能包，新增模块不改宿主核心 |
+| D | glint-vault、glint-plugin-host、设置（已完成） | 在 [service.rs](../crates/glint-platform/src/service.rs) 落地 `SharedServiceRegistry` 确保 `vault` / `plugin_host` 单一唯一实例；[state.rs](../crates/glint-workbench/src/state.rs) 与 [resources.rs](../crates/glint-workbench/src/resources.rs) 兼容恢复旧密码箱、插件与设置别名及 `glint://vault|plugins|settings` URI；[settings_registry.rs](../src/components/settings_registry.rs) 与 [settings_ui.rs](../crates/glint-workbench/src/settings_ui.rs) 支持按 `owner_id` 注销扩展并在禁用时清理全部 GPUI 订阅 |
+| E | 工作台核心与应用装配（已完成） | 已移除 `Workbench` 上 `vault` / `plugin_host` 直接业务字段改由 `SharedServiceRegistry` 统一获取，将 `SettingsWorkspace::unregister_owner` 与 `FeatureCommandBus` 接入真实运行期路径并清除对应 `dead_code` 抑制；`glint-workbench-core` 依赖图仅含 `glint-platform` + `gpui`（零内置功能包依赖）并通过 `xtask arch-check` |
 
 每批按模块保留旧挂载适配器。先通过功能等价测试，再清理旧入口与对应架构例外。DbWorkbench 等历史类型根据实际职责迁移，单纯重命名不算完成。
 

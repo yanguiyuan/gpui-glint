@@ -24,7 +24,8 @@ pub(crate) struct SettingsWorkspace {
     pending_select_notify: bool,
     sidebar_width: f32,
     sidebar_resize: Option<(gpui::Pixels, f32)>,
-    _subscriptions: Vec<Subscription>,
+    _search_subscription: Subscription,
+    contributor_subscriptions: Vec<(Option<String>, Vec<Subscription>)>,
 }
 
 impl SettingsWorkspace {
@@ -40,12 +41,32 @@ impl SettingsWorkspace {
             pending_select_notify: false,
             sidebar_width: 280.,
             sidebar_resize: None,
-            _subscriptions: vec![search_sub],
+            _search_subscription: search_sub,
+            contributor_subscriptions: Vec::new(),
         }
     }
 
+    #[cfg(test)]
     pub fn register(
         &mut self,
+        contributor: Box<dyn SettingsContributor>,
+        cx: &mut Context<Self>,
+    ) {
+        self.register_inner(None, contributor, cx);
+    }
+
+    pub fn register_for_owner(
+        &mut self,
+        owner_id: impl Into<String>,
+        contributor: Box<dyn SettingsContributor>,
+        cx: &mut Context<Self>,
+    ) {
+        self.register_inner(Some(owner_id.into()), contributor, cx);
+    }
+
+    fn register_inner(
+        &mut self,
+        owner_id: Option<String>,
         contributor: Box<dyn SettingsContributor>,
         cx: &mut Context<Self>,
     ) {
@@ -54,8 +75,13 @@ impl SettingsWorkspace {
             let _ = weak.update(cx, |_, cx| cx.notify());
         });
         let subs = contributor.observe(on_change, cx);
-        self._subscriptions.extend(subs);
-        self.registry.register(contributor);
+        self.contributor_subscriptions
+            .push((owner_id.clone(), subs));
+        if let Some(owner) = owner_id {
+            self.registry.register_with_owner(owner, contributor);
+        } else {
+            self.registry.register(contributor);
+        }
         if self.selected_id.is_empty() {
             if let Some((owner_idx, item)) = self.registry.all_items(cx).into_iter().next() {
                 self.selected_id = item.id;
@@ -64,6 +90,44 @@ impl SettingsWorkspace {
             }
         }
         cx.notify();
+    }
+
+    /// Unregisters all settings contributors owned by `owner_id` (e.g. when a plugin or
+    /// feature module is disabled) and drops all of their GPUI subscriptions.
+    pub fn unregister_owner(&mut self, owner_id: &str, cx: &mut Context<Self>) -> usize {
+        if let Some(active_idx) = self.active_owner_idx
+            && self.registry.owner_of(active_idx) == Some(owner_id)
+            && let Some(prev) = self.registry.contributors().get(active_idx)
+        {
+            prev.on_deselect(cx);
+        }
+        let removed = self.registry.unregister_owner(owner_id);
+        self.contributor_subscriptions
+            .retain(|(owner, _)| owner.as_deref() != Some(owner_id));
+        if removed > 0 {
+            if let Some(new_idx) = self.registry.find_owner_index(self.selected_id.as_ref(), cx) {
+                self.active_owner_idx = Some(new_idx);
+            } else if let Some((owner_idx, item)) = self.registry.all_items(cx).into_iter().next() {
+                self.selected_id = item.id;
+                self.active_owner_idx = Some(owner_idx);
+                self.pending_select_notify = true;
+            } else {
+                self.selected_id = SharedString::default();
+                self.active_owner_idx = None;
+                self.pending_select_notify = false;
+            }
+            cx.notify();
+        }
+        removed
+    }
+
+    #[cfg(test)]
+    pub fn subscription_count_for_owner(&self, owner_id: &str) -> usize {
+        self.contributor_subscriptions
+            .iter()
+            .filter(|(owner, _)| owner.as_deref() == Some(owner_id))
+            .map(|(_, subs)| subs.len())
+            .sum()
     }
 
     pub fn select_section(
@@ -764,5 +828,129 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    fn disabling_extension_removes_settings_contributor_and_cleans_up_subscriptions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct ObservedExtensionContributor {
+            state: Entity<usize>,
+            section_id: SharedString,
+            events: Rc<RefCell<Vec<String>>>,
+        }
+
+        impl SettingsContributor for ObservedExtensionContributor {
+            fn contributor_id(&self) -> &'static str {
+                "plugin.demo"
+            }
+
+            fn items(&self, _cx: &App) -> Vec<SettingsSectionItem> {
+                vec![
+                    SettingsSectionItem::new(self.section_id.clone(), "扩展设置", Icon::Puzzle)
+                        .order(10),
+                ]
+            }
+
+            fn render_page(
+                &self,
+                item_id: &str,
+                _window: &mut Window,
+                _cx: &mut App,
+            ) -> Option<AnyElement> {
+                if item_id == self.section_id.as_ref() {
+                    Some(div().child("extension-page").into_any_element())
+                } else {
+                    None
+                }
+            }
+
+            fn on_deselect(&self, _cx: &mut App) {
+                self.events.borrow_mut().push("ext-deselect".into());
+            }
+
+            fn observe(
+                &self,
+                on_change: Rc<dyn Fn(&mut App)>,
+                cx: &mut App,
+            ) -> Vec<Subscription> {
+                let events = self.events.clone();
+                vec![cx.observe(&self.state, move |_, cx| {
+                    events.borrow_mut().push("ext-observed".into());
+                    on_change(cx);
+                })]
+            }
+        }
+
+        let events = Rc::new(RefCell::new(Vec::<String>::new()));
+        let ext_state = cx.new(|_| 0usize);
+        let fallback_items = Rc::new(RefCell::new(vec![
+            SettingsSectionItem::new("core.general", "通用", Icon::Settings).order(50),
+        ]));
+
+        let ext_events = events.clone();
+        let ext_state_clone = ext_state.clone();
+        let (ws, window) = cx.add_window_view(|_, cx| {
+            let mut ws = SettingsWorkspace::new(None, cx);
+            ws.register_for_owner(
+                "plugin.demo",
+                Box::new(ObservedExtensionContributor {
+                    state: ext_state_clone,
+                    section_id: "plugin.demo.settings".into(),
+                    events: ext_events,
+                }),
+                cx,
+            );
+            ws.register_for_owner(
+                "glint.core",
+                Box::new(MockDynamicContributor {
+                    items: fallback_items,
+                    pending: Rc::new(RefCell::new(None)),
+                    events: Rc::new(RefCell::new(Vec::new())),
+                }),
+                cx,
+            );
+            ws
+        });
+        window.run_until_parked();
+
+        ws.read_with(window, |w, _| {
+            assert_eq!(w.selected_id(), "plugin.demo.settings");
+            assert_eq!(w.subscription_count_for_owner("plugin.demo"), 1);
+        });
+
+        // Mutating extension state notifies while enabled.
+        ext_state.update(window, |v, cx| {
+            *v += 1;
+            cx.notify();
+        });
+        window.run_until_parked();
+        assert_eq!(
+            events.borrow().iter().filter(|e| *e == "ext-observed").count(),
+            1
+        );
+
+        // Disable extension -> unregisters contributor, drops subscriptions, falls back to core.
+        ws.update(window, |w, cx| {
+            assert_eq!(w.unregister_owner("plugin.demo", cx), 1);
+        });
+        window.run_until_parked();
+
+        ws.read_with(window, |w, _| {
+            assert_eq!(w.selected_id(), "core.general");
+            assert_eq!(w.subscription_count_for_owner("plugin.demo"), 0);
+        });
+        assert!(events.borrow().iter().any(|e| e == "ext-deselect"));
+
+        // Further extension state mutations must not trigger cleaned-up observers.
+        ext_state.update(window, |v, cx| {
+            *v += 1;
+            cx.notify();
+        });
+        window.run_until_parked();
+        assert_eq!(
+            events.borrow().iter().filter(|e| *e == "ext-observed").count(),
+            1
+        );
     }
 }

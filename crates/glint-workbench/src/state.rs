@@ -182,9 +182,10 @@ pub fn route_to_id(route: Route) -> &'static str {
 
 pub fn route_from_id(id: &str) -> Option<Route> {
     match id {
-        "agent:settings" => Some(Route::Settings),
+        "agent:settings" | "api:settings" | "preferences" => Some(Route::Settings),
         "agent:vault" => Some(Route::Agent(glint_agent::Page::Vault)),
-        "api:plugins" => Some(Route::Plugins),
+        "vault" | "secrets" => Some(Route::Api(glint_api::Page::Vault)),
+        "api:plugins" | "extensions" => Some(Route::Plugins),
         _ => crate::navigation::nav_entries()
             .iter()
             .find(|entry| entry.saved_id == id)
@@ -294,8 +295,13 @@ mod tests {
         assert_eq!(route_to_id(settings), "settings");
         assert_eq!(route_to_id(plugins), "api:plugins");
         assert_eq!(route_from_id("agent:vault"), Some(vault));
+        assert_eq!(route_from_id("vault"), Some(Route::Api(glint_api::Page::Vault)));
+        assert_eq!(route_from_id("secrets"), Some(Route::Api(glint_api::Page::Vault)));
         assert_eq!(route_from_id("agent:settings"), Some(Route::Settings));
+        assert_eq!(route_from_id("api:settings"), Some(Route::Settings));
+        assert_eq!(route_from_id("preferences"), Some(Route::Settings));
         assert_eq!(route_from_id("api:plugins"), Some(Route::Plugins));
+        assert_eq!(route_from_id("extensions"), Some(Route::Plugins));
         assert_eq!(entry_for_route(vault).id, "nav-vault");
         assert_eq!(entry_for_route(settings).id, "nav-settings");
         assert_eq!(entry_for_route(plugins).id, "nav-plugins");

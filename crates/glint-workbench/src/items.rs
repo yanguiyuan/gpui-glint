@@ -17,6 +17,7 @@ use glint_web::browser_item::{BrowserItem, BrowserSessionModel, WEB_BROWSER_ITEM
 use glint_platform::command::{CommandRule, CommandScope, FeatureCommandBus};
 use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenerRegistry, ResourceId};
+use glint_platform::service::SharedServiceRegistry;
 use glint_platform::snapshot::{CURRENT_SNAPSHOT_VERSION, LayoutSnapshot, SnapshotItem, SplitAxis};
 use glint_platform::workspace::{
     ItemId, StoppedServicesSummary, SwitchOutcome, WindowId, WorkspaceCancelToken, WorkspaceEpoch,
@@ -79,8 +80,8 @@ pub(crate) struct PlatformHostState {
     pub split_bounds: SplitBoundsMap,
     pub docks: DockLayout,
     pub item_registry: ItemRegistry,
-    #[allow(dead_code)]
     pub command_bus: FeatureCommandBus,
+    pub shared_services: SharedServiceRegistry,
     pub pending_close: Option<PendingClosePrompt>,
     pub allow_window_close: bool,
 }
@@ -95,6 +96,7 @@ impl PlatformHostState {
         let docks = DockLayout::new();
         let item_registry = build_item_registry();
         let command_bus = build_feature_command_bus();
+        let shared_services = SharedServiceRegistry::new();
         Self {
             window_id,
             workspace_session,
@@ -109,6 +111,7 @@ impl PlatformHostState {
             docks,
             item_registry,
             command_bus,
+            shared_services,
             pending_close: None,
             allow_window_close: false,
         }
@@ -577,7 +580,7 @@ pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
     let _ = bus.register(
         "app",
         "app.check_tool",
-        app_rule,
+        app_rule.clone(),
         Box::new(|payload| {
             let tool = payload["tool"]
                 .as_str()
@@ -587,6 +590,59 @@ pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
                 "module": "app",
                 "action": "check_tool",
                 "tool": tool,
+            }))
+        }),
+    );
+
+    // glint-vault, glint-plugin-host, and settings commands
+    let _ = bus.register(
+        "vault",
+        "vault.open",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let ws = payload["workspace"].as_str().unwrap_or("default");
+            let entry = payload["entry_id"].as_str();
+            let uri = match entry.filter(|s| !s.trim().is_empty()) {
+                Some(id) => format!("glint://vault/workspaces/{ws}/entries/{id}"),
+                None => format!("glint://vault/workspaces/{ws}"),
+            };
+            Ok(serde_json::json!({
+                "module": "vault",
+                "resource_uri": uri,
+            }))
+        }),
+    );
+    let _ = bus.register(
+        "plugins",
+        "plugins.open",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let plugin_id = payload["plugin_id"].as_str().filter(|s| !s.trim().is_empty());
+            let uri = match plugin_id {
+                Some(id) => format!("glint://plugins/{id}"),
+                None => "glint://plugins".to_owned(),
+            };
+            Ok(serde_json::json!({
+                "module": "plugins",
+                "resource_uri": uri,
+            }))
+        }),
+    );
+    let _ = bus.register(
+        "settings",
+        "settings.open",
+        app_rule,
+        Box::new(|payload| {
+            let section_id = payload["section_id"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty());
+            let uri = match section_id {
+                Some(id) => format!("glint://settings/{id}"),
+                None => "glint://settings".to_owned(),
+            };
+            Ok(serde_json::json!({
+                "module": "settings",
+                "resource_uri": uri,
             }))
         }),
     );
@@ -1240,6 +1296,73 @@ mod tests {
             assert!(host
                 .command_bus
                 .invoke("app.open_manager", &ctx, &serde_json::json!({}))
+                .is_ok());
+        });
+    }
+
+    #[gpui::test]
+    fn m5_batch_d_shared_services_keep_single_instance_and_aliases_recover(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use glint_platform::command::{CommandBusError, CommandCaller, CommandContext};
+        use glint_platform::resource::OpenOptions;
+        use glint_platform::service::ServiceError;
+
+        cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+
+            // Shared services retain a single unique GPUI entity instance across lookups.
+            let vault_a = host
+                .shared_services
+                .get_or_init("vault", || cx.new(|_| "vault-singleton"))
+                .expect("init vault singleton");
+            let vault_b = host
+                .shared_services
+                .get_or_init("vault", || cx.new(|_| "vault-duplicate"))
+                .expect("reuse vault singleton");
+            assert_eq!(vault_a.entity_id(), vault_b.entity_id());
+            assert_eq!(
+                host.shared_services
+                    .register("vault", cx.new(|_| "vault-conflict")),
+                Err(ServiceError::AlreadyRegistered("vault"))
+            );
+
+            // Legacy Vault, Plugins, and Settings aliases & URIs resolve cleanly.
+            let ctx = CommandContext {
+                caller: CommandCaller::User,
+                active_scope: CommandScope::Application,
+                workspace: Some(WorkspaceId::default()),
+            };
+            let vault_res = host
+                .command_bus
+                .invoke(
+                    "vault.open",
+                    &ctx,
+                    &serde_json::json!({"workspace": "demo", "entry_id": "api-key"}),
+                )
+                .expect("vault.open command");
+            let vault_uri = ResourceId::parse(vault_res["resource_uri"].as_str().unwrap()).unwrap();
+            assert!(matches!(
+                host.openers
+                    .resolve(&vault_uri, &OpenOptions::default())
+                    .unwrap()
+                    .target,
+                OpenRouteAction::OpenVault {
+                    entry_id: Some(ref id),
+                    ..
+                } if id == "api-key"
+            ));
+
+            // Disabling plugins isolates plugins.* without breaking vault.* or settings.*.
+            host.command_bus.set_feature_enabled("plugins", false);
+            assert!(matches!(
+                host.command_bus
+                    .invoke("plugins.open", &ctx, &serde_json::json!({})),
+                Err(CommandBusError::ModuleDisabled { ref module, .. }) if module == "plugins"
+            ));
+            assert!(host
+                .command_bus
+                .invoke("settings.open", &ctx, &serde_json::json!({"section_id": "vault"}))
                 .is_ok());
         });
     }
