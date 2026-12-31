@@ -3,6 +3,8 @@ mod background_tasks_ui;
 mod history_rows;
 pub mod host_tools;
 mod hosting;
+pub mod items_ui;
+pub use items_ui as items;
 mod shortcuts;
 pub use hosting::{Page, PreloadedAgent, WpsCredentialSource, peek_active_theme, preload_workspace};
 pub use language_tools::PluginLanguageTool;

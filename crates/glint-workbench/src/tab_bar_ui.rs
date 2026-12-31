@@ -84,21 +84,13 @@ pub(crate) fn request_close_tab(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_api_request_tab(
     this: &mut Workbench,
-    workspace: &str,
-    request_id: &str,
-    name: &str,
-    method: &str,
-    url: &str,
+    target: crate::items::ApiRequestTarget<'_>,
     window: &mut Window,
     cx: &mut Context<Workbench>,
 ) {
-    if let Some((pane_id, item_id, _)) =
-        this.platform
-            .open_api_request(workspace, request_id, name, method, url, cx)
-    {
+    if let Some((pane_id, item_id, _)) = this.platform.open_api_request(target, cx) {
         activate_tab(this, pane_id, item_id, window, cx);
     }
 }

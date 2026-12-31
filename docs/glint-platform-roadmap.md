@@ -33,7 +33,7 @@ flowchart TD
 | M3 | 代码已完成，实机待手验 | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
 | H | 代码已完成，实机待手验 | 同一请求经 GUI 与无界面入口得到等价结果 |
 | M4 | 进行中（递归分屏树、Dock/ToolWindow 与跨窗移交协议已落地） | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
-| M5 | 首版后 | 数据库、Web、Agent、Git 等通过统一贡献接入 |
+| M5 | 进行中（批次 A/B/C 已落地，剩余 D/E） | 数据库、Web、Agent、Git 等通过统一贡献接入 |
 | M6 | 后续评估 | 外部扩展可独立启停和失败隔离，发行版可裁剪 |
 
 ## 2. M0 已有基础与缺口
@@ -129,9 +129,9 @@ flowchart TD
 
 | 批次 | 复用现状 | 目标与独立验收 |
 | --- | --- | --- |
-| A | glint-db、glint-web | QueryItem、TableItem、BrowserItem。重开不自动执行 SQL，原生窗口移交不丢会话 |
-| B | glint-ide、glint-agent | 编辑器、项目树、Git、终端与会话分别注册。审查跳转文件通过资源定位，隐藏终端不停止进程 |
-| C | glint-req、glint-review、glint-app | 需求、审查与应用管理通过统一命令互调。停用一个模块不影响其余工具 |
+| A | glint-db、glint-web（已完成） | [QueryItem / TableItem](../crates/glint-db/src/items_ui.rs) 与 [BrowserItem](../crates/glint-web/src/browser_item_ui.rs) 已接入 `ItemRegistry` 与 `OpenerRegistry`；重开不自动执行 SQL，原生窗口移交与回滚不丢会话 |
+| B | glint-ide、glint-agent（已完成） | [EditorItem / ProjectTreeToolWindow / GitToolWindow](../crates/glint-ide/src/items_ui.rs) 与 [AgentSessionItem / TerminalToolWindow](../crates/glint-agent/src/items_ui.rs) 已分别注册；审查跳转文件走 `glint://ide/workspaces/.../files/...?line=N&col=M` 资源定位，隐藏终端不停止进程 |
+| C | glint-req、glint-review、glint-app（已完成） | 在 [command.rs](../crates/glint-platform/src/command.rs) 落地 `FeatureCommandBus`，并在 [items.rs](../crates/glint-workbench/src/items.rs) 注册 `req.*`、`review.*`、`app.*` 跨模块命令；停用任一模块仅拦截其命令，其余工具继续正常运行 |
 | D | glint-vault、glint-plugin-host、设置 | 共享服务保留唯一实例。旧密码箱、插件与设置别名可恢复，禁用扩展时清理订阅 |
 | E | 工作台核心与应用装配 | 删除已无调用者的业务枚举和字段。核心依赖图不含内置功能包，新增模块不改宿主核心 |
 

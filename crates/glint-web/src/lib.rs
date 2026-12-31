@@ -1,5 +1,7 @@
 mod actions_menu;
 pub mod bridge;
+pub mod browser_item_ui;
+pub use browser_item_ui as browser_item;
 mod dialogs;
 mod harness;
 mod hosting;

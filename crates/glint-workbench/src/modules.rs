@@ -689,6 +689,104 @@ impl Workbench {
                     cx,
                 );
             }
+            resources::OpenRouteAction::OpenDbQuery { .. } => {
+                let id = self.platform.tabs.allocate_item_id();
+                if let Ok(item) = self.platform.item_registry.create(
+                    glint_db::items::DB_QUERY_ITEM_TYPE,
+                    id,
+                    Some(resource),
+                    cx,
+                ) {
+                    tab_bar_ui::open_tab_item(
+                        self,
+                        item,
+                        glint_workbench_core::pane::OpenMode::ReuseExisting,
+                        cx,
+                    );
+                } else {
+                    self.dispatch(Action::Navigate(Route::Db), window, cx);
+                }
+            }
+            resources::OpenRouteAction::OpenDbTable { .. } => {
+                let id = self.platform.tabs.allocate_item_id();
+                if let Ok(item) = self.platform.item_registry.create(
+                    glint_db::items::DB_TABLE_ITEM_TYPE,
+                    id,
+                    Some(resource),
+                    cx,
+                ) {
+                    tab_bar_ui::open_tab_item(
+                        self,
+                        item,
+                        glint_workbench_core::pane::OpenMode::ReuseExisting,
+                        cx,
+                    );
+                } else {
+                    self.dispatch(Action::Navigate(Route::Db), window, cx);
+                }
+            }
+            resources::OpenRouteAction::OpenWebBrowser { .. } => {
+                let id = self.platform.tabs.allocate_item_id();
+                if let Ok(item) = self.platform.item_registry.create(
+                    glint_web::browser_item::WEB_BROWSER_ITEM_TYPE,
+                    id,
+                    Some(resource),
+                    cx,
+                ) {
+                    tab_bar_ui::open_tab_item(
+                        self,
+                        item,
+                        glint_workbench_core::pane::OpenMode::ReuseExisting,
+                        cx,
+                    );
+                } else {
+                    self.dispatch(Action::Navigate(Route::Web), window, cx);
+                }
+            }
+            resources::OpenRouteAction::OpenIdeFile { .. } => {
+                let id = self.platform.tabs.allocate_item_id();
+                if let Ok(item) = self.platform.item_registry.create(
+                    glint_ide::items::IDE_EDITOR_ITEM_TYPE,
+                    id,
+                    Some(resource),
+                    cx,
+                ) {
+                    tab_bar_ui::open_tab_item(
+                        self,
+                        item,
+                        glint_workbench_core::pane::OpenMode::ReuseExisting,
+                        cx,
+                    );
+                } else {
+                    self.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Projects)),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            resources::OpenRouteAction::OpenAgentSession { .. } => {
+                let id = self.platform.tabs.allocate_item_id();
+                if let Ok(item) = self.platform.item_registry.create(
+                    glint_agent::items::AGENT_SESSION_ITEM_TYPE,
+                    id,
+                    Some(resource),
+                    cx,
+                ) {
+                    tab_bar_ui::open_tab_item(
+                        self,
+                        item,
+                        glint_workbench_core::pane::OpenMode::ReuseExisting,
+                        cx,
+                    );
+                } else {
+                    self.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                        window,
+                        cx,
+                    );
+                }
+            }
         }
         Ok(())
     }

@@ -5,9 +5,16 @@
 use crate::Route;
 use crate::resources::{self, OpenRouteAction};
 use crate::state;
+use glint_agent::items::{AGENT_SESSION_ITEM_TYPE, AgentSessionItem, AgentSessionModel};
 use glint_api::request_item::{
     API_REQUEST_ITEM_TYPE, ApiRequestItem, RequestDraftModel, RequestExecutionSlot,
 };
+use glint_db::items::{
+    DB_QUERY_ITEM_TYPE, DB_TABLE_ITEM_TYPE, QueryDraftModel, QueryItem, TableItem, TableItemModel,
+};
+use glint_ide::items::{EditorFileModel, EditorItem, IDE_EDITOR_ITEM_TYPE, IdeFileLocation};
+use glint_web::browser_item::{BrowserItem, BrowserSessionModel, WEB_BROWSER_ITEM_TYPE};
+use glint_platform::command::{CommandRule, CommandScope, FeatureCommandBus};
 use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenerRegistry, ResourceId};
 use glint_platform::snapshot::{CURRENT_SNAPSHOT_VERSION, LayoutSnapshot, SnapshotItem, SplitAxis};
@@ -25,6 +32,15 @@ pub const LEGACY_ROUTE_ITEM_TYPE: &str = "legacy.route";
 #[cfg(feature = "markdown")]
 #[allow(dead_code)]
 pub const MARKDOWN_DOCUMENT_ITEM_TYPE: &str = "markdown.document";
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ApiRequestTarget<'a> {
+    pub workspace: &'a str,
+    pub request_id: &'a str,
+    pub name: &'a str,
+    pub method: &'a str,
+    pub url: &'a str,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingClosePrompt {
@@ -62,25 +78,23 @@ pub(crate) struct PlatformHostState {
     pub split_drag: Option<SplitDragState>,
     pub split_bounds: SplitBoundsMap,
     pub docks: DockLayout,
-    #[allow(dead_code)]
     pub item_registry: ItemRegistry,
+    #[allow(dead_code)]
+    pub command_bus: FeatureCommandBus,
     pub pending_close: Option<PendingClosePrompt>,
     pub allow_window_close: bool,
 }
 
 impl PlatformHostState {
     pub(crate) fn new(window_id: WindowId) -> Self {
-        let workspace = WorkspaceId::new("default").unwrap_or_else(|_| {
-            // "default" is always valid ASCII; fallback avoids unwrap in production code.
-            unreachable!("literal default workspace id is always valid")
-        });
-        let workspace_session = WorkspaceSession::new(workspace, window_id);
+        let workspace_session = WorkspaceSession::new(WorkspaceId::default(), window_id);
         let workspace_services = WorkspaceServiceRegistry::new();
         let openers = resources::build_openers();
         let tabs = TabWorkspace::new();
         let split_tree = SplitTree::single(tabs.active_pane_id());
         let docks = DockLayout::new();
         let item_registry = build_item_registry();
+        let command_bus = build_feature_command_bus();
         Self {
             window_id,
             workspace_session,
@@ -94,6 +108,7 @@ impl PlatformHostState {
             )),
             docks,
             item_registry,
+            command_bus,
             pending_close: None,
             allow_window_close: false,
         }
@@ -178,23 +193,22 @@ impl PlatformHostState {
     /// Open (or focus an existing tab for) an API request in the active pane as an `ApiRequestItem`.
     pub(crate) fn open_api_request(
         &mut self,
-        workspace: &str,
-        request_id: &str,
-        name: &str,
-        method: &str,
-        url: &str,
+        target: ApiRequestTarget<'_>,
         cx: &mut App,
     ) -> Option<(PaneId, ItemId, bool)> {
-        let ws_id = WorkspaceId::new(if workspace.trim().is_empty() {
-            "default"
-        } else {
-            workspace
-        })
-        .ok()
-        .unwrap_or_else(|| self.workspace_session.epoch().workspace.clone());
+        let ws_id = target
+            .workspace
+            .parse::<WorkspaceId>()
+            .unwrap_or_else(|_| self.workspace_session.epoch().workspace.clone());
         let id = self.tabs.allocate_item_id();
         let draft = cx.new(|_| {
-            RequestDraftModel::new(ws_id, request_id.to_owned(), name.to_owned(), method, url)
+            RequestDraftModel::new(
+                ws_id,
+                target.request_id.to_owned(),
+                target.name.to_owned(),
+                target.method,
+                target.url,
+            )
         });
         let item: Box<dyn ItemHandle> = Box::new(ApiRequestItem::new(
             id,
@@ -347,12 +361,16 @@ pub(crate) fn build_item_registry() -> ItemRegistry {
     let _ = registry.register(
         API_REQUEST_ITEM_TYPE,
         Box::new(|id, resource, cx| {
-            let (workspace, request_id) = resource
-                .and_then(parse_api_request_resource)
-                .unwrap_or_else(|| ("default".to_owned(), format!("req-{}", id.0)));
-            let ws_id = WorkspaceId::new(workspace)?;
-            let draft = cx
-                .new(|_| RequestDraftModel::new(ws_id, request_id.clone(), request_id, "GET", ""));
+            let (workspace, request_id) = match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
+                Some(OpenRouteAction::OpenApiRequest {
+                    workspace,
+                    request_id,
+                }) => (workspace, request_id),
+                _ => (WorkspaceId::default(), format!("req-{}", id.0)),
+            };
+            let draft = cx.new(|_| {
+                RequestDraftModel::new(workspace, request_id.clone(), request_id, "GET", "")
+            });
             Ok(Box::new(ApiRequestItem::new(
                 id,
                 draft,
@@ -361,17 +379,218 @@ pub(crate) fn build_item_registry() -> ItemRegistry {
             )))
         }),
     );
+    let _ = registry.register(
+        DB_QUERY_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, conn_id, query_id) =
+                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
+                    Some(OpenRouteAction::OpenDbQuery {
+                        workspace,
+                        connection_id,
+                        query_id,
+                    }) => (workspace, connection_id, query_id),
+                    _ => (
+                        WorkspaceId::default(),
+                        "default".to_owned(),
+                        format!("q-{}", id.0),
+                    ),
+                };
+            let draft =
+                cx.new(|_| QueryDraftModel::new(workspace, conn_id, query_id.clone(), query_id, ""));
+            Ok(Box::new(QueryItem::new(id, draft, cx)))
+        }),
+    );
+    let _ = registry.register(
+        DB_TABLE_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, conn_id, table_name) =
+                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
+                    Some(OpenRouteAction::OpenDbTable {
+                        workspace,
+                        connection_id,
+                        table_name,
+                    }) => (workspace, connection_id, table_name),
+                    _ => (
+                        WorkspaceId::default(),
+                        "default".to_owned(),
+                        format!("table-{}", id.0),
+                    ),
+                };
+            let model = cx.new(|_| TableItemModel::new(workspace, conn_id, table_name));
+            Ok(Box::new(TableItem::new(id, model, cx)))
+        }),
+    );
+    let _ = registry.register(
+        WEB_BROWSER_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, session_id) =
+                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
+                    Some(OpenRouteAction::OpenWebBrowser {
+                        workspace,
+                        session_id,
+                    }) => (workspace, session_id),
+                    _ => (WorkspaceId::default(), format!("sess-{}", id.0)),
+                };
+            let session = cx.new(|_| {
+                BrowserSessionModel::new(
+                    workspace,
+                    session_id.clone(),
+                    session_id.clone(),
+                    session_id,
+                    "about:blank",
+                )
+            });
+            Ok(Box::new(BrowserItem::new(id, session, cx)))
+        }),
+    );
+    let _ = registry.register(
+        IDE_EDITOR_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let loc = resource
+                .and_then(|r| IdeFileLocation::try_from(r).ok())
+                .unwrap_or_else(|| IdeFileLocation {
+                    workspace: WorkspaceId::default(),
+                    path: format!("untitled-{}.txt", id.0),
+                    line: None,
+                    column: None,
+                });
+            let model = cx.new(|_| EditorFileModel::new(loc.workspace, loc.path, loc.line, loc.column));
+            Ok(Box::new(EditorItem::new(id, model, cx)))
+        }),
+    );
+    let _ = registry.register(
+        AGENT_SESSION_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, session_id) =
+                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
+                    Some(OpenRouteAction::OpenAgentSession {
+                        workspace,
+                        session_id,
+                    }) => (workspace, session_id),
+                    _ => (WorkspaceId::default(), format!("session-{}", id.0)),
+                };
+            let model = cx.new(|_| AgentSessionModel::new(workspace, session_id.clone(), session_id));
+            Ok(Box::new(AgentSessionItem::new(id, model, cx)))
+        }),
+    );
     registry
 }
 
-fn parse_api_request_resource(resource: &ResourceId) -> Option<(String, String)> {
-    let rest = resource.as_str().strip_prefix("glint://api/workspaces/")?;
-    let (workspace, tail) = rest.split_once('/')?;
-    let request_id = tail.strip_prefix("requests/")?;
-    if workspace.is_empty() || request_id.is_empty() {
-        return None;
-    }
-    Some((workspace.to_owned(), request_id.to_owned()))
+pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
+    let mut bus = FeatureCommandBus::new();
+    let app_rule = CommandRule {
+        scope: CommandScope::Application,
+        allow_agent: true,
+        allow_mcp: false,
+        needs_confirmation: None,
+    };
+
+    // glint-req commands
+    let _ = bus.register(
+        "req",
+        "req.open_item",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let item_id = payload["item_id"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("missing item_id")?;
+            Ok(serde_json::json!({
+                "module": "req",
+                "action": "open_item",
+                "item_id": item_id,
+            }))
+        }),
+    );
+    let _ = bus.register(
+        "req",
+        "req.create_from_review",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let title = payload["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("missing finding title")?;
+            Ok(serde_json::json!({
+                "module": "req",
+                "action": "create_from_review",
+                "title": title,
+                "finding_id": payload["finding_id"],
+            }))
+        }),
+    );
+
+    // glint-review commands
+    let _ = bus.register(
+        "review",
+        "review.run_check",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let target = payload["target"].as_str().unwrap_or("workspace");
+            Ok(serde_json::json!({
+                "module": "review",
+                "action": "run_check",
+                "target": target,
+            }))
+        }),
+    );
+    let _ = bus.register(
+        "review",
+        "review.jump_to_finding",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let ws = payload["workspace"].as_str().unwrap_or("default");
+            let path = payload["path"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("missing path")?;
+            let line = payload["line"].as_u64().map(|v| v as u32);
+            let col = payload["column"].as_u64().map(|v| v as u32);
+            let loc = IdeFileLocation {
+                workspace: ws.parse::<WorkspaceId>()?,
+                path: path.to_owned(),
+                line,
+                column: col,
+            };
+            let uri = ResourceId::try_from(&loc)?;
+            Ok(serde_json::json!({
+                "module": "review",
+                "resource_uri": uri.as_str(),
+            }))
+        }),
+    );
+
+    // glint-app commands
+    let _ = bus.register(
+        "app",
+        "app.open_manager",
+        app_rule.clone(),
+        Box::new(|payload| {
+            let filter = payload["query"].as_str().unwrap_or("");
+            Ok(serde_json::json!({
+                "module": "app",
+                "action": "open_manager",
+                "query": filter,
+            }))
+        }),
+    );
+    let _ = bus.register(
+        "app",
+        "app.check_tool",
+        app_rule,
+        Box::new(|payload| {
+            let tool = payload["tool"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("missing tool name")?;
+            Ok(serde_json::json!({
+                "module": "app",
+                "action": "check_tool",
+                "tool": tool,
+            }))
+        }),
+    );
+    bus
 }
 
 /// Bridges an existing mounted [`Route`] view into a [`glint_workbench_core::pane::Pane`].
@@ -690,26 +909,19 @@ mod tests {
             let mut host = PlatformHostState::new(WindowId(1));
 
             // Double-clicking a collection/history entry opens an ApiRequestItem and reuses it.
+            let target = ApiRequestTarget {
+                workspace: "demo",
+                request_id: "req-1",
+                name: "List Users",
+                method: "GET",
+                url: "https://api.example.com/users",
+            };
             let (pane1, first_id, reused1) = host
-                .open_api_request(
-                    "demo",
-                    "req-1",
-                    "List Users",
-                    "GET",
-                    "https://api.example.com/users",
-                    cx,
-                )
+                .open_api_request(target, cx)
                 .expect("first open succeeds");
             assert!(!reused1);
             let (_, second_id, reused2) = host
-                .open_api_request(
-                    "demo",
-                    "req-1",
-                    "List Users",
-                    "GET",
-                    "https://api.example.com/users",
-                    cx,
-                )
+                .open_api_request(target, cx)
                 .expect("second open reuses tab");
             assert!(reused2);
             assert_eq!(first_id, second_id);
@@ -860,6 +1072,175 @@ mod tests {
                 applied_fresh = true;
             }));
             assert!(applied_fresh);
+        });
+    }
+
+    #[gpui::test]
+    fn m5_batch_a_registry_creates_db_and_web_items_in_panes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+            let pane_id = host.tabs.active_pane_id();
+
+            let q_uri =
+                ResourceId::parse("glint://db/workspaces/demo/connections/sqlite/queries/q-9")
+                    .unwrap();
+            let q_id = host.tabs.allocate_item_id();
+            let q_item = host
+                .item_registry
+                .create(DB_QUERY_ITEM_TYPE, q_id, Some(&q_uri), cx)
+                .expect("create db.query");
+            assert_eq!(q_item.item_type(), DB_QUERY_ITEM_TYPE);
+            assert_eq!(q_item.resource(), Some(&q_uri));
+            host.tabs
+                .open_in_pane(pane_id, q_item, OpenMode::ReuseExisting);
+
+            let t_uri =
+                ResourceId::parse("glint://db/workspaces/demo/connections/sqlite/tables/users")
+                    .unwrap();
+            let t_id = host.tabs.allocate_item_id();
+            let t_item = host
+                .item_registry
+                .create(DB_TABLE_ITEM_TYPE, t_id, Some(&t_uri), cx)
+                .expect("create db.table");
+            assert_eq!(t_item.item_type(), DB_TABLE_ITEM_TYPE);
+            host.tabs
+                .open_in_pane(pane_id, t_item, OpenMode::ReuseExisting);
+
+            let w_uri = ResourceId::parse("glint://web/workspaces/demo/sessions/docs-1").unwrap();
+            let w_id = host.tabs.allocate_item_id();
+            let w_item = host
+                .item_registry
+                .create(WEB_BROWSER_ITEM_TYPE, w_id, Some(&w_uri), cx)
+                .expect("create web.browser");
+            assert_eq!(w_item.item_type(), WEB_BROWSER_ITEM_TYPE);
+            host.tabs
+                .open_in_pane(pane_id, w_item, OpenMode::ReuseExisting);
+
+            assert_eq!(host.tabs.pane(pane_id).unwrap().len(), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn m5_batch_b_registers_ide_agent_items_and_hiding_terminal_keeps_process_running(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use glint_agent::items::{TerminalSessionModel, TerminalToolWindow};
+        use glint_platform::snapshot::DockSide;
+
+        cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+            let pane_id = host.tabs.active_pane_id();
+
+            // Code review jumps to a file+line via ResourceId -> opens ide.editor item.
+            let ide_uri =
+                ResourceId::parse("glint://ide/workspaces/demo/files/src/main.rs?line=42&col=8")
+                    .unwrap();
+            let ide_id = host.tabs.allocate_item_id();
+            let ide_item = host
+                .item_registry
+                .create(IDE_EDITOR_ITEM_TYPE, ide_id, Some(&ide_uri), cx)
+                .expect("create ide.editor");
+            assert_eq!(ide_item.item_type(), IDE_EDITOR_ITEM_TYPE);
+            assert_eq!(ide_item.title(cx).as_ref(), "main.rs");
+            host.tabs
+                .open_in_pane(pane_id, ide_item, OpenMode::ReuseExisting);
+
+            // Agent session item registers independently.
+            let agent_uri =
+                ResourceId::parse("glint://agent/workspaces/demo/sessions/chat-1").unwrap();
+            let agent_id = host.tabs.allocate_item_id();
+            let agent_item = host
+                .item_registry
+                .create(AGENT_SESSION_ITEM_TYPE, agent_id, Some(&agent_uri), cx)
+                .expect("create agent.session");
+            assert_eq!(agent_item.item_type(), AGENT_SESSION_ITEM_TYPE);
+            host.tabs
+                .open_in_pane(pane_id, agent_item, OpenMode::ReuseExisting);
+            assert_eq!(host.tabs.pane(pane_id).unwrap().len(), 2);
+
+            // Hiding the bottom dock preserves running terminal process.
+            let term_model = cx.new(|_| {
+                let mut m = TerminalSessionModel::new("D:\\Workspace\\OpenSource\\gpui-glint");
+                m.start_process(9001);
+                m
+            });
+            host.docks.dock_tool(
+                DockSide::Bottom,
+                Box::new(TerminalToolWindow::new(term_model.clone(), cx)),
+            );
+            host.docks.hide_dock(DockSide::Bottom);
+            assert!(!host.docks.dock(DockSide::Bottom).visible);
+            assert!(term_model.read(cx).running);
+            assert_eq!(term_model.read(cx).pid, Some(9001));
+        });
+    }
+
+    #[gpui::test]
+    fn m5_batch_c_req_review_app_interop_via_command_bus_and_isolate_disabled_module(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use glint_platform::command::{CommandBusError, CommandContext};
+
+        cx.update(|_| {
+            let mut host = PlatformHostState::new(WindowId(1));
+            let ctx = CommandContext::default();
+
+            // Review -> IDE resource jump URI
+            let jump = host
+                .command_bus
+                .invoke(
+                    "review.jump_to_finding",
+                    &ctx,
+                    &serde_json::json!({
+                        "workspace": "demo",
+                        "path": "crates/glint-api/src/http.rs",
+                        "line": 88,
+                        "column": 4
+                    }),
+                )
+                .expect("review jump");
+            assert_eq!(
+                jump["resource_uri"],
+                "glint://ide/workspaces/demo/files/crates/glint-api/src/http.rs?line=88&col=4"
+            );
+
+            // Review -> Req cross-module invocation
+            let created = host
+                .command_bus
+                .invoke(
+                    "req.create_from_review",
+                    &ctx,
+                    &serde_json::json!({"title": "Fix timeout handling", "finding_id": "R-12"}),
+                )
+                .expect("req create from review");
+            assert_eq!(created["module"], "req");
+
+            // App manager check
+            let app_res = host
+                .command_bus
+                .invoke(
+                    "app.check_tool",
+                    &ctx,
+                    &serde_json::json!({"tool": "ripgrep"}),
+                )
+                .expect("app check tool");
+            assert_eq!(app_res["tool"], "ripgrep");
+
+            // Disable `req`: `req.*` is isolated, `review.*` and `app.*` keep working.
+            host.command_bus.set_feature_enabled("req", false);
+            assert!(matches!(
+                host.command_bus
+                    .invoke("req.open_item", &ctx, &serde_json::json!({"item_id": "REQ-1"})),
+                Err(CommandBusError::ModuleDisabled { ref module, .. }) if module == "req"
+            ));
+            assert!(host
+                .command_bus
+                .invoke("review.run_check", &ctx, &serde_json::json!({}))
+                .is_ok());
+            assert!(host
+                .command_bus
+                .invoke("app.open_manager", &ctx, &serde_json::json!({}))
+                .is_ok());
         });
     }
 }

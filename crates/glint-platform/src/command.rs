@@ -3,6 +3,7 @@
 
 use crate::workspace::WorkspaceId;
 use gpui_glint::components::CommandItem;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DuplicateCommandId(pub String);
@@ -236,5 +237,182 @@ mod tests {
             registry.authorize("api.sendRequest", &mcp_ctx),
             CommandDecision::Denied(_)
         ));
+    }
+
+    #[test]
+    fn feature_command_bus_isolates_disabled_module_without_breaking_peers() {
+        let mut bus = FeatureCommandBus::new();
+        bus.register(
+            "req",
+            "req.create_from_review",
+            CommandRule::default(),
+            Box::new(|payload| {
+                Ok(serde_json::json!({
+                    "created_from": payload["finding_id"],
+                }))
+            }),
+        )
+        .unwrap();
+        bus.register(
+            "review",
+            "review.run_check",
+            CommandRule::default(),
+            Box::new(|_| Ok(serde_json::json!({ "status": "ok" }))),
+        )
+        .unwrap();
+
+        let ctx = CommandContext::default();
+        assert_eq!(
+            bus.invoke(
+                "req.create_from_review",
+                &ctx,
+                &serde_json::json!({"finding_id": "F-7"})
+            )
+            .unwrap()["created_from"],
+            "F-7"
+        );
+
+        // Disabling `req` blocks only `req.*` commands; `review.*` continues normally.
+        bus.set_feature_enabled("req", false);
+        assert!(matches!(
+            bus.invoke("req.create_from_review", &ctx, &serde_json::json!({})),
+            Err(CommandBusError::ModuleDisabled { ref module, .. }) if module == "req"
+        ));
+        assert_eq!(
+            bus.invoke("review.run_check", &ctx, &serde_json::json!({}))
+                .unwrap()["status"],
+            "ok"
+        );
+
+        // Re-enabling restores `req.*`.
+        bus.set_feature_enabled("req", true);
+        assert!(bus
+            .invoke(
+                "req.create_from_review",
+                &ctx,
+                &serde_json::json!({"finding_id": "F-8"})
+            )
+            .is_ok());
+    }
+}
+
+/// Failure modes for cross-module command invocation on [`FeatureCommandBus`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandBusError {
+    CommandNotFound(String),
+    ModuleDisabled { module: String, command: String },
+    Denied(String),
+    ExecutionFailed(String),
+}
+
+impl std::fmt::Display for CommandBusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CommandNotFound(cmd) => write!(f, "command not found: {cmd}"),
+            Self::ModuleDisabled { module, command } => {
+                write!(f, "module {module:?} is disabled for command {command:?}")
+            }
+            Self::Denied(reason) => write!(f, "command denied: {reason}"),
+            Self::ExecutionFailed(err) => write!(f, "command execution failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for CommandBusError {}
+
+type FeatureCommandHandler =
+    Box<dyn Fn(&serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
+
+struct RegisteredFeatureCommand {
+    feature_id: &'static str,
+    rule: CommandRule,
+    handler: FeatureCommandHandler,
+}
+
+/// Unified cross-module command bus enabling features (such as `req`, `review`, `app`)
+/// to invoke one another without direct type coupling, while cleanly isolating disabled modules.
+#[derive(Default)]
+pub struct FeatureCommandBus {
+    commands: BTreeMap<&'static str, RegisteredFeatureCommand>,
+    disabled_features: BTreeSet<String>,
+}
+
+impl FeatureCommandBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(
+        &mut self,
+        feature_id: &'static str,
+        command_id: &'static str,
+        rule: CommandRule,
+        handler: FeatureCommandHandler,
+    ) -> Result<(), DuplicateCommandId> {
+        if self.commands.contains_key(command_id) {
+            return Err(DuplicateCommandId(command_id.to_owned()));
+        }
+        self.commands.insert(
+            command_id,
+            RegisteredFeatureCommand {
+                feature_id,
+                rule,
+                handler,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn unregister(&mut self, command_id: &str) -> bool {
+        self.commands.remove(command_id).is_some()
+    }
+
+    pub fn set_feature_enabled(&mut self, feature_id: &str, enabled: bool) {
+        if enabled {
+            self.disabled_features.remove(feature_id);
+        } else {
+            self.disabled_features.insert(feature_id.to_owned());
+        }
+    }
+
+    pub fn is_feature_enabled(&self, feature_id: &str) -> bool {
+        !self.disabled_features.contains(feature_id)
+    }
+
+    pub fn invoke(
+        &self,
+        command_id: &str,
+        ctx: &CommandContext,
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, CommandBusError> {
+        let Some(entry) = self.commands.get(command_id) else {
+            return Err(CommandBusError::CommandNotFound(command_id.to_owned()));
+        };
+        if self.disabled_features.contains(entry.feature_id) {
+            return Err(CommandBusError::ModuleDisabled {
+                module: entry.feature_id.to_owned(),
+                command: command_id.to_owned(),
+            });
+        }
+        if ctx.active_scope > entry.rule.scope {
+            return Err(CommandBusError::Denied(format!(
+                "command requires scope {:?}, active scope is {:?}",
+                entry.rule.scope, ctx.active_scope
+            )));
+        }
+        match ctx.caller {
+            CommandCaller::Agent if !entry.rule.allow_agent => {
+                return Err(CommandBusError::Denied(
+                    "command is not permitted for Agent callers".into(),
+                ));
+            }
+            CommandCaller::Mcp if !entry.rule.allow_mcp => {
+                return Err(CommandBusError::Denied(
+                    "command is not permitted for MCP callers".into(),
+                ));
+            }
+            _ => {}
+        }
+        (entry.handler)(payload).map_err(CommandBusError::ExecutionFailed)
     }
 }

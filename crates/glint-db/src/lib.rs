@@ -10,6 +10,8 @@ pub mod table_format;
 // L2 — Independent feature view entities
 mod cell_editor_ui;
 mod connection_dialog_ui;
+pub mod items_ui;
+pub use items_ui as items;
 mod sidebar_ui;
 mod sql_tab_ui;
 mod table_tab_ui;

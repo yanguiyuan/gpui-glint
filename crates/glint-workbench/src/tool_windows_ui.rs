@@ -66,11 +66,13 @@ impl Render for ApiCollectionsToolView {
                         let _ = wb_weak.update(cx, |wb, cx| {
                             tab_bar_ui::open_api_request_tab(
                                 wb,
-                                &workspace,
-                                &request_id,
-                                &name,
-                                &method,
-                                &url,
+                                crate::items::ApiRequestTarget {
+                                    workspace: &workspace,
+                                    request_id: &request_id,
+                                    name: &name,
+                                    method: &method,
+                                    url: &url,
+                                },
                                 window,
                                 cx,
                             );
@@ -164,11 +166,13 @@ impl Render for ApiHistoryToolView {
                         let _ = wb_weak.update(cx, |wb, cx| {
                             tab_bar_ui::open_api_request_tab(
                                 wb,
-                                &workspace,
-                                &request_id,
-                                &name,
-                                &method,
-                                &url,
+                                crate::items::ApiRequestTarget {
+                                    workspace: &workspace,
+                                    request_id: &request_id,
+                                    name: &name,
+                                    method: &method,
+                                    url: &url,
+                                },
                                 window,
                                 cx,
                             );
@@ -337,6 +341,14 @@ pub(crate) fn register_builtin_tool_windows(
             None,
             None,
         )),
+    );
+    docks.dock_tool(
+        DockSide::Left,
+        Box::new(glint_ide::items::ProjectTreeToolWindow::new("当前工作区", cx)),
+    );
+    docks.dock_tool(
+        DockSide::Left,
+        Box::new(glint_ide::items::GitToolWindow::new("Git 变更", cx)),
     );
 
     let agent_for_term_status = agent.clone();

@@ -2,7 +2,9 @@
 
 use crate::workspace::WorkspaceId;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 /// Physical or remote storage backend location for a file resource.
 /// Platform layers preserve raw I/O paths; display formatting happens in the UI layer.
@@ -111,32 +113,42 @@ impl ResourceId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl AsRef<str> for ResourceId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl FromStr for ResourceId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl fmt::Display for ResourceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpenPlacement {
+    #[default]
     ReuseOrActivePane,
     SplitRight,
     SplitDown,
     NewWindow,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenOptions {
     pub placement: OpenPlacement,
     pub line: Option<u32>,
     pub column: Option<u32>,
     /// True when triggered by an external deep link / OS handler; enforces opener policy.
     pub external_caller: bool,
-}
-
-impl Default for OpenOptions {
-    fn default() -> Self {
-        Self {
-            placement: OpenPlacement::ReuseOrActivePane,
-            line: None,
-            column: None,
-            external_caller: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

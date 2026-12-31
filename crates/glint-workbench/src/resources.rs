@@ -19,6 +19,30 @@ pub(crate) enum OpenRouteAction {
         workspace: WorkspaceId,
         env_id: String,
     },
+    OpenDbQuery {
+        workspace: WorkspaceId,
+        connection_id: String,
+        query_id: String,
+    },
+    OpenDbTable {
+        workspace: WorkspaceId,
+        connection_id: String,
+        table_name: String,
+    },
+    OpenWebBrowser {
+        workspace: WorkspaceId,
+        session_id: String,
+    },
+    OpenIdeFile {
+        workspace: WorkspaceId,
+        path: String,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    OpenAgentSession {
+        workspace: WorkspaceId,
+        session_id: String,
+    },
 }
 
 fn decode_file_uri(uri: &str) -> Result<PathBuf, String> {
@@ -41,70 +65,143 @@ fn decode_file_uri(uri: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(path_str))
 }
 
-fn parse_api_resource(resource: &ResourceId) -> Result<OpenRouteAction, String> {
-    let rest = resource
-        .as_str()
-        .strip_prefix("glint://api/workspaces/")
-        .ok_or_else(|| format!("invalid API resource URI: {}", resource.as_str()))?;
-    let mut parts = rest.split('/');
-    let ws = WorkspaceId::new(parts.next().ok_or("missing workspace id")?)?;
-    let kind = parts.next().ok_or("missing API resource kind")?;
-    let id = parts.next().ok_or("missing API resource id")?;
-    if id.is_empty() || parts.next().is_some() {
-        return Err(format!("malformed API resource URI: {}", resource.as_str()));
+fn split_exact<const N: usize>(input: &str, sep: char) -> Option<[&str; N]> {
+    let mut parts = input.split(sep);
+    let mut out = [""; N];
+    for slot in &mut out {
+        *slot = parts.next()?;
     }
-    match kind {
-        "requests" => Ok(OpenRouteAction::OpenApiRequest {
-            workspace: ws,
-            request_id: id.to_owned(),
-        }),
-        "environments" => Ok(OpenRouteAction::OpenApiEnvironment {
-            workspace: ws,
-            env_id: id.to_owned(),
-        }),
-        other => Err(format!("unsupported API resource kind: {other:?}")),
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(out)
+}
+
+impl TryFrom<&ResourceId> for OpenRouteAction {
+    type Error = String;
+
+    fn try_from(resource: &ResourceId) -> Result<Self, Self::Error> {
+        let uri = resource.as_str();
+        if uri.starts_with("file://") {
+            let path = decode_file_uri(uri)?;
+            #[cfg(feature = "markdown")]
+            if crate::cli_open::is_markdown_path(&path) {
+                return Ok(Self::OpenMarkdownFile(path));
+            }
+            return Err(format!(
+                "no registered file opener for {}",
+                gpui_glint::paths::display_path(&path)
+            ));
+        }
+
+        if let Some(rest) = uri.strip_prefix("glint://api/workspaces/") {
+            let Some([ws, kind, id]) = split_exact::<3>(rest, '/') else {
+                return Err(format!("malformed API resource URI: {uri}"));
+            };
+            if id.is_empty() {
+                return Err(format!("malformed API resource URI: {uri}"));
+            }
+            let workspace = ws.parse::<WorkspaceId>()?;
+            return match kind {
+                "requests" => Ok(Self::OpenApiRequest {
+                    workspace,
+                    request_id: id.to_owned(),
+                }),
+                "environments" => Ok(Self::OpenApiEnvironment {
+                    workspace,
+                    env_id: id.to_owned(),
+                }),
+                other => Err(format!("unsupported API resource kind: {other:?}")),
+            };
+        }
+
+        if let Some(rest) = uri.strip_prefix("glint://db/workspaces/") {
+            let Some([ws, "connections", conn, kind, target]) = split_exact::<5>(rest, '/') else {
+                return Err(format!("malformed DB resource URI: {uri}"));
+            };
+            if conn.is_empty() || target.is_empty() {
+                return Err(format!("malformed DB resource URI: {uri}"));
+            }
+            let workspace = ws.parse::<WorkspaceId>()?;
+            let connection_id = conn.to_owned();
+            return match kind {
+                "queries" => Ok(Self::OpenDbQuery {
+                    workspace,
+                    connection_id,
+                    query_id: target.to_owned(),
+                }),
+                "tables" => Ok(Self::OpenDbTable {
+                    workspace,
+                    connection_id,
+                    table_name: target.to_owned(),
+                }),
+                other => Err(format!("unsupported DB resource kind: {other:?}")),
+            };
+        }
+
+        if let Some(rest) = uri.strip_prefix("glint://web/workspaces/") {
+            let Some([ws, "sessions", session_id]) = split_exact::<3>(rest, '/') else {
+                return Err(format!("malformed Web resource URI: {uri}"));
+            };
+            if session_id.is_empty() {
+                return Err(format!("malformed Web resource URI: {uri}"));
+            }
+            return Ok(Self::OpenWebBrowser {
+                workspace: ws.parse::<WorkspaceId>()?,
+                session_id: session_id.to_owned(),
+            });
+        }
+
+        if uri.starts_with("glint://ide/workspaces/") {
+            let loc = glint_ide::items::IdeFileLocation::try_from(resource)?;
+            return Ok(Self::OpenIdeFile {
+                workspace: loc.workspace,
+                path: loc.path,
+                line: loc.line,
+                column: loc.column,
+            });
+        }
+
+        if let Some(rest) = uri.strip_prefix("glint://agent/workspaces/") {
+            let Some([ws, "sessions", session_id]) = split_exact::<3>(rest, '/') else {
+                return Err(format!("malformed Agent resource URI: {uri}"));
+            };
+            if session_id.is_empty() {
+                return Err(format!("malformed Agent resource URI: {uri}"));
+            }
+            return Ok(Self::OpenAgentSession {
+                workspace: ws.parse::<WorkspaceId>()?,
+                session_id: session_id.to_owned(),
+            });
+        }
+
+        if let Some(saved_id) = uri.strip_prefix("glint://route/") {
+            let route = state::route_from_id(saved_id)
+                .ok_or_else(|| format!("unknown or disabled route: {saved_id:?}"))?;
+            return Ok(Self::Navigate(route));
+        }
+
+        Err(format!("unsupported resource URI: {uri}"))
     }
 }
 
 pub(crate) fn build_openers() -> OpenerRegistry<OpenRouteAction> {
     let mut registry = OpenerRegistry::default();
-    registry
-        .register("workbench.file", "file://", true, |resource, _| {
-            let path = decode_file_uri(resource.as_str())?;
-            #[cfg(feature = "markdown")]
-            if crate::cli_open::is_markdown_path(&path) {
-                return Ok(OpenRouteAction::OpenMarkdownFile(path));
-            }
-            Err(format!(
-                "no registered file opener for {}",
-                gpui_glint::paths::display_path(&path)
-            ))
-        })
-        .expect("unique file opener");
-    registry
-        .register(
-            "workbench.api",
-            "glint://api/workspaces/",
-            false,
-            |resource, _| parse_api_resource(resource),
-        )
-        .expect("unique api opener");
-    registry
-        .register(
-            "workbench.legacy.route",
-            "glint://route/",
-            false,
-            |resource, _| {
-                let saved_id = resource
-                    .as_str()
-                    .strip_prefix("glint://route/")
-                    .ok_or("invalid legacy route URI")?;
-                let route = state::route_from_id(saved_id)
-                    .ok_or_else(|| format!("unknown or disabled route: {saved_id:?}"))?;
-                Ok(OpenRouteAction::Navigate(route))
-            },
-        )
-        .expect("unique legacy route opener");
+    for (id, prefix, allow_external) in [
+        ("workbench.file", "file://", true),
+        ("workbench.api", "glint://api/workspaces/", false),
+        ("workbench.db", "glint://db/workspaces/", false),
+        ("workbench.web", "glint://web/workspaces/", false),
+        ("workbench.ide", "glint://ide/workspaces/", false),
+        ("workbench.agent", "glint://agent/workspaces/", false),
+        ("workbench.legacy.route", "glint://route/", false),
+    ] {
+        registry
+            .register(id, prefix, allow_external, |resource, _| {
+                OpenRouteAction::try_from(resource)
+            })
+            .expect("unique workbench opener");
+    }
     registry
 }
 
@@ -147,6 +244,39 @@ mod tests {
         let legacy = ResourceId::legacy_route("db").unwrap();
         let resolved_legacy = registry.resolve(&legacy, &OpenOptions::default()).unwrap();
         assert_eq!(resolved_legacy.target, OpenRouteAction::Navigate(Route::Db));
+
+        // DB query/table & Web browser resources route cleanly.
+        let db_q =
+            ResourceId::parse("glint://db/workspaces/demo/connections/sqlite/queries/q-1").unwrap();
+        assert!(matches!(
+            registry.resolve(&db_q, &OpenOptions::default()).unwrap().target,
+            OpenRouteAction::OpenDbQuery { .. }
+        ));
+        let web_s = ResourceId::parse("glint://web/workspaces/demo/sessions/sess-1").unwrap();
+        assert!(matches!(
+            registry.resolve(&web_s, &OpenOptions::default()).unwrap().target,
+            OpenRouteAction::OpenWebBrowser { .. }
+        ));
+        let ide_f =
+            ResourceId::parse("glint://ide/workspaces/demo/files/src/lib.rs?line=15&col=4")
+                .unwrap();
+        assert!(matches!(
+            registry.resolve(&ide_f, &OpenOptions::default()).unwrap().target,
+            OpenRouteAction::OpenIdeFile {
+                line: Some(15),
+                column: Some(4),
+                ..
+            }
+        ));
+        let agent_s =
+            ResourceId::parse("glint://agent/workspaces/demo/sessions/chat-1").unwrap();
+        assert!(matches!(
+            registry
+                .resolve(&agent_s, &OpenOptions::default())
+                .unwrap()
+                .target,
+            OpenRouteAction::OpenAgentSession { .. }
+        ));
 
         // External file open for Markdown.
         let md_uri = ResourceId::local_file(Path::new(r"D:\docs\notes.md"));

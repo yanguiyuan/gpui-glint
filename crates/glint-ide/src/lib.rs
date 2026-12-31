@@ -25,6 +25,8 @@ pub mod git_blame;
 pub mod git_changes_ui;
 pub mod git_project;
 pub mod go_definition;
+pub mod items_ui;
+pub use items_ui as items;
 pub mod language_tools;
 pub mod local_history;
 pub mod lsp;
