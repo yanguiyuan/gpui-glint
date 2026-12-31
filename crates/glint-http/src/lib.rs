@@ -1,6 +1,8 @@
 //! Headless HTTP execution engine shared by GUI, CLI, and MCP entry points.
 //! Pure domain/runtime crate with zero GPUI or UI toolkit dependencies.
 
+pub mod sse;
+
 use reqwest::{
     Client, Method, Url,
     header::{HeaderName, HeaderValue, LOCATION},
@@ -338,11 +340,29 @@ fn evaluate_assertions(
 
 pub struct HttpEngine;
 
+impl HttpResponseData {
+    pub fn is_event_stream(&self) -> bool {
+        headers_are_event_stream(&self.headers)
+    }
+}
+
+fn headers_are_event_stream(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("text/event-stream")
+    })
+}
+
 impl HttpEngine {
     /// Executes a `RequestSpec` end-to-end without any UI dependency.
     /// Always returns an `ExecutionResult` containing any partial trace collected before failure or cancellation.
     pub async fn execute(spec: RequestSpec, ctx: &ExecutionContext) -> ExecutionResult {
-        Self::execute_inner(None, spec, ctx).await
+        Self::execute_inner(None, spec, ctx, None).await
     }
 
     /// Executes using a caller-supplied pooled `reqwest::Client` when no per-request proxy is active.
@@ -351,13 +371,33 @@ impl HttpEngine {
         spec: RequestSpec,
         ctx: &ExecutionContext,
     ) -> ExecutionResult {
-        Self::execute_inner(Some(client), spec, ctx).await
+        Self::execute_inner(Some(client), spec, ctx, None).await
+    }
+
+    /// Executes a request with incremental SSE streaming snapshots delivered via `progress`.
+    pub async fn execute_stream(
+        spec: RequestSpec,
+        ctx: &ExecutionContext,
+        progress: Option<tokio::sync::mpsc::Sender<HttpResponseData>>,
+    ) -> ExecutionResult {
+        Self::execute_inner(None, spec, ctx, progress).await
+    }
+
+    /// Executes a streaming request using a caller-supplied pooled `reqwest::Client`.
+    pub async fn execute_stream_with_client(
+        client: Client,
+        spec: RequestSpec,
+        ctx: &ExecutionContext,
+        progress: Option<tokio::sync::mpsc::Sender<HttpResponseData>>,
+    ) -> ExecutionResult {
+        Self::execute_inner(Some(client), spec, ctx, progress).await
     }
 
     async fn execute_inner(
         shared_client: Option<Client>,
         spec: RequestSpec,
         ctx: &ExecutionContext,
+        progress: Option<tokio::sync::mpsc::Sender<HttpResponseData>>,
     ) -> ExecutionResult {
         let started = Instant::now();
         let mut traces = Vec::new();
@@ -663,6 +703,139 @@ impl HttpEngine {
                     )
                 })
                 .collect();
+
+            if headers_are_event_stream(&headers) {
+                let mut snapshot = HttpResponseData {
+                    status,
+                    headers,
+                    body: String::new(),
+                    bytes: 0,
+                    json: None,
+                };
+                let mut buffer = sse::SseBuffer::new();
+                if let Some(sender) = &progress
+                    && sender.send(snapshot.clone()).await.is_err()
+                {
+                    push_trace(
+                        &mut traces,
+                        TraceStage::Cancelled,
+                        "SSE consumer closed before stream start".into(),
+                    );
+                    return finish_err(
+                        traces,
+                        preview,
+                        HttpErrorKind::Cancelled,
+                        "SSE stream cancelled".into(),
+                    );
+                }
+
+                let mut ticker = tokio::time::interval(Duration::from_millis(50));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut dirty = false;
+                loop {
+                    tokio::select! {
+                        _ = ctx.cancel.cancelled() => {
+                            push_trace(
+                                &mut traces,
+                                TraceStage::Cancelled,
+                                "cancelled while reading SSE stream".into(),
+                            );
+                            return finish_err(
+                                traces,
+                                preview,
+                                HttpErrorKind::Cancelled,
+                                "SSE stream cancelled".into(),
+                            );
+                        }
+                        chunk = response.chunk() => {
+                            match chunk {
+                                Ok(Some(chunk)) => {
+                                    buffer.push(&chunk, false);
+                                    dirty = true;
+                                }
+                                Ok(None) => break,
+                                Err(err) => {
+                                    snapshot.body = buffer.text();
+                                    snapshot.bytes = buffer.bytes;
+                                    if let Some(sender) = &progress {
+                                        let _ = sender.send(snapshot.clone()).await;
+                                    }
+                                    let kind = if err.is_timeout() {
+                                        HttpErrorKind::Timeout
+                                    } else if err.is_connect() {
+                                        HttpErrorKind::Connect
+                                    } else if err.is_body() || err.is_decode() {
+                                        HttpErrorKind::BodyDecode
+                                    } else {
+                                        HttpErrorKind::Network
+                                    };
+                                    let msg = format!("SSE stream error: {err}");
+                                    push_trace(&mut traces, TraceStage::Error, msg.clone());
+                                    return ExecutionResult {
+                                        response: Some(snapshot),
+                                        traces,
+                                        assertions: Vec::new(),
+                                        elapsed_ms: started.elapsed().as_millis() as u64,
+                                        error: Some(msg),
+                                        error_kind: Some(kind),
+                                        redacted_request_preview: preview,
+                                    };
+                                }
+                            }
+                        }
+                        _ = ticker.tick(), if dirty && progress.is_some() => {
+                            snapshot.body = buffer.text();
+                            snapshot.bytes = buffer.bytes;
+                            if let Some(sender) = &progress
+                                && sender.send(snapshot.clone()).await.is_err()
+                            {
+                                push_trace(
+                                    &mut traces,
+                                    TraceStage::Cancelled,
+                                    "SSE consumer dropped mid-stream".into(),
+                                );
+                                return finish_err(
+                                    traces,
+                                    preview,
+                                    HttpErrorKind::Cancelled,
+                                    "SSE stream cancelled".into(),
+                                );
+                            }
+                            dirty = false;
+                        }
+                    }
+                }
+
+                buffer.push(&[], true);
+                snapshot.body = buffer.text();
+                snapshot.bytes = buffer.bytes;
+                if let Some(sender) = &progress {
+                    let _ = sender.send(snapshot.clone()).await;
+                }
+                push_trace(
+                    &mut traces,
+                    TraceStage::Response,
+                    format!("received SSE {status} ({} bytes)", snapshot.bytes),
+                );
+                let assertions = evaluate_assertions(&spec.assertions, &snapshot);
+                if !assertions.is_empty() {
+                    let passed = assertions.iter().filter(|a| a.passed).count();
+                    push_trace(
+                        &mut traces,
+                        TraceStage::Assertions,
+                        format!("{passed}/{} assertions passed", assertions.len()),
+                    );
+                }
+                return ExecutionResult {
+                    response: Some(snapshot),
+                    traces,
+                    assertions,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    error: None,
+                    error_kind: None,
+                    redacted_request_preview: preview,
+                };
+            }
 
             let mut bytes = Vec::new();
             loop {

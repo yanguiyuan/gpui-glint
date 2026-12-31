@@ -31,7 +31,7 @@ flowchart TD
 | M1 | 代码已完成，实机待手验 | 关闭 Markdown 模块后宿主可编译启动，旧布局可打开；独立核心无业务依赖 |
 | M2 | 进行中（契约、命令鉴权与资源打开已接线） | 通过资源标识定位文件和请求，切换工作区不串写结果 |
 | M3 | 进行中（核心 Tab 模型、关闭协商与 API RequestItem 已落地） | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
-| H | 进行中（无 UI 引擎已接管非流式执行） | 同一请求经 GUI 与无界面入口得到等价结果 |
+| H | 进行中（无 UI 引擎已统一接管非流式与 SSE 流式执行） | 同一请求经 GUI 与无界面入口得到等价结果 |
 | M4 | 进行中（递归分屏树、Dock/ToolWindow 与跨窗移交协议已落地） | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
 | M5 | 首版后 | 数据库、Web、Agent、Git 等通过统一贡献接入 |
 | M6 | 后续评估 | 外部扩展可独立启停和失败隔离，发行版可裁剪 |
@@ -96,8 +96,8 @@ flowchart TD
 ## 6. H 无界面执行引擎
 
 1. [x] 盘点 [request_execution.rs](../crates/glint-api/src/request_execution.rs) 与 [http.rs](../crates/glint-api/src/http.rs)，在 [glint-http](../crates/glint-http/src/lib.rs) 建立零 GPUI 依赖的无界面执行引擎（`RequestSpec`、`ExecutionContext`、`ExecutionResult`、`CancelToken`、变量/凭据窄接口、重定向追踪、敏感头脱敏、断言），并由 `xtask` 强制约束不得依赖 UI 包。
-2. [x] 在 [glint-api/src/http.rs](../crates/glint-api/src/http.rs) 提供 `PreparedRequest::to_http_spec()` / `to_http_proxy()` 桥接与 `HttpErrorKind` 错误映射，已将 `execute_stream(request, None)` 非流式执行（含触发器、代理、内置域名映射、编码解码与无界面调用）直接切换至 `glint-http`，17 项 `glint-api` HTTP 测试全部通过。
-3. [ ] 继续迁移 GUI SSE 流式路径（`execute_stream(..., Some(progress))`）、前置脚本/OAuth、CLI 与 MCP 统一走 `glint-http`，确保线上请求只走一条路径且历史只写一次。
+2. [x] 在 [glint-api/src/http.rs](../crates/glint-api/src/http.rs) 提供 `PreparedRequest::to_http_spec()` / `to_http_proxy()` 桥接与 `HttpErrorKind` 错误映射，并在 [glint-http/src/sse.rs](../crates/glint-http/src/sse.rs) 与 [glint-http/src/lib.rs](../crates/glint-http/src/lib.rs) 落地有界 UTF-8 `SseBuffer` 与 `HttpEngine::execute_stream` / `execute_stream_with_client`；已将全部 `execute_stream(request, progress)`（非流式与 GUI SSE 流式、50ms 节流推送、取消与断连保留部分内容、超时放行）统一收口至 `glint-http`，删除 `glint-api/src/http.rs` 旧流式重复实现，`glint-http`（5 项）、`glint-api` `sse::tests`（3 项）与 `http::tests`（17 项）全部通过。
+3. [ ] 继续迁移前置脚本/OAuth、CLI 与 MCP 统一走 `glint-http`，确保线上请求只走一条路径且历史只写一次。
 
 **验收**　用同一套样例核对请求方法、请求体、重复响应头、代理、重定向、断言、取消和超时。无 UI 测试直接运行。对比两条路径使用模拟服务，线上请求只走一条路径。
 

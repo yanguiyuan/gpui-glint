@@ -585,152 +585,51 @@ pub async fn execute_stream(
         format!("无法启动 HTTP 执行器：{e}")
     })?;
     let client = shared_client(request.skip_tls_verification)?;
-    // Non-streaming requests (triggers, headless/MCP/CLI calls, and tests) run directly on `glint-http`.
-    if progress.is_none() {
-        let spec = request.to_http_spec();
-        let proxy = request.to_http_proxy()?;
-        let task = runtime.spawn(async move {
-            let ctx = glint_http::ExecutionContext {
-                proxy,
-                ..Default::default()
-            };
-            let outcome = glint_http::HttpEngine::execute_with_client(client, spec, &ctx).await;
-            if let Some(resp) = outcome.response {
-                Ok(HttpResponse {
-                    status: resp.status,
-                    headers: resp.headers,
-                    text: resp.body,
-                    bytes: resp.bytes,
-                    json: resp.json,
-                })
-            } else {
-                Err(map_engine_error(outcome.error_kind, outcome.error))
-            }
-        });
-        let _abort = AbortOnDrop(task.abort_handle());
-        return task.await.map_err(|_| "HTTP 请求已终止".to_string())?;
-    }
+    let spec = request.to_http_spec();
+    let proxy = request.to_http_proxy()?;
     let task = runtime.spawn(async move {
-        let client = if let Some(proxy) = &request.proxy {
-            proxy.apply(streaming_client_builder(request.skip_tls_verification))?
-                .build()
-                .map_err(|_| "无法初始化代理客户端".to_owned())?
-        } else {
-            client
+        let ctx = glint_http::ExecutionContext {
+            proxy,
+            ..Default::default()
         };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        let mut builder = client.request(request.method, request.url);
-        for (name, value) in request.headers {
-            builder = builder.header(name, value);
-        }
-        if let Some((_, bytes)) = request.binary {
-            builder = builder.body(bytes);
-        } else if !request.body.is_empty() {
-            builder = builder.body(request.body);
-        }
-        let mut response = tokio::time::timeout_at(deadline, builder.send())
-            .await
-            .map_err(|_| "等待响应头超时（30 秒）".to_owned())?
-            .map_err(|error| {
-                let message = network_error(error);
-                tracing::warn!(error = %message, "http request failed");
-                message
-            })?;
-        let status = response.status().as_u16();
-        let headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.to_string(),
-                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                )
-            })
-            .collect();
-        let mut snapshot = HttpResponse {
-            status,
-            headers: headers.clone(),
-            text: String::new(),
-            bytes: 0,
-            json: None,
-        };
-        if snapshot.is_event_stream() {
-            let mut buffer = super::sse::Buffer::new();
-            if let Some(sender) = &progress {
-                sender
-                    .send(snapshot.clone())
-                    .await
-                    .map_err(|_| "SSE 已取消")?;
-            }
-            let mut ticker = tokio::time::interval(Duration::from_millis(50));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut dirty = false;
-            loop {
-                tokio::select! {
-                    chunk = response.chunk() => {
-                        match chunk {
-                            Ok(Some(chunk)) => { buffer.push(&chunk, false); dirty = true; }
-                            Ok(None) => break,
-                            Err(error) => {
-                                snapshot.text = buffer.text();
-                                snapshot.bytes = buffer.bytes;
-                                if let Some(sender) = &progress { let _ = sender.send(snapshot.clone()).await; }
-                                return Err(network_error(error));
-                            }
-                        }
-                    }
-                    _ = ticker.tick(), if dirty && progress.is_some() => {
-                        snapshot.text = buffer.text();
-                        snapshot.bytes = buffer.bytes;
-                        if let Some(sender) = &progress {
-                            sender.send(snapshot.clone()).await.map_err(|_| "SSE 已取消")?;
-                        }
-                        dirty = false;
+        let (tx, forwarder) = if let Some(sender) = progress {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<glint_http::HttpResponseData>(1);
+            let handle = tokio::spawn(async move {
+                while let Some(resp) = rx.recv().await {
+                    let mapped = HttpResponse {
+                        status: resp.status,
+                        headers: resp.headers,
+                        text: resp.body,
+                        bytes: resp.bytes,
+                        json: resp.json,
+                    };
+                    if sender.send(mapped).await.is_err() {
+                        break;
                     }
                 }
-            }
-            buffer.push(&[], true);
-            snapshot.text = buffer.text();
-            snapshot.bytes = buffer.bytes;
-            if let Some(sender) = &progress {
-                let _ = sender.send(snapshot.clone()).await;
-            }
-            return Ok(snapshot);
+            });
+            (Some(tx), Some(handle))
+        } else {
+            (None, None)
+        };
+        let outcome =
+            glint_http::HttpEngine::execute_stream_with_client(client, spec, &ctx, tx).await;
+        if let Some(handle) = forwarder {
+            let _ = handle.await;
         }
-        let encoding = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.split(';').skip(1).find_map(|part| {
-                    let (name, value) = part.trim().split_once('=')?;
-                    name.eq_ignore_ascii_case("charset")
-                        .then(|| value.trim().trim_matches('"'))
-                })
+        if outcome.error.is_some() {
+            Err(map_engine_error(outcome.error_kind, outcome.error))
+        } else if let Some(resp) = outcome.response {
+            Ok(HttpResponse {
+                status: resp.status,
+                headers: resp.headers,
+                text: resp.body,
+                bytes: resp.bytes,
+                json: resp.json,
             })
-            .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
-            .unwrap_or(encoding_rs::UTF_8);
-        let mut bytes = Vec::new();
-        while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
-            .await
-            .map_err(|_| "HTTP 请求超时（30 秒）".to_owned())?
-            .map_err(network_error)?
-        {
-            if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
-                return Err("响应内容超过 16 MiB，请使用下载工具获取".into());
-            }
-            bytes.extend_from_slice(&chunk);
+        } else {
+            Err(map_engine_error(outcome.error_kind, outcome.error))
         }
-        let (text, _, _) = encoding.decode(&bytes);
-        let text = text.into_owned();
-        let json = serde_json::from_str(&text).ok();
-        Ok(HttpResponse {
-            status,
-            headers,
-            text,
-            bytes: bytes.len(),
-            json,
-        })
     });
     let _abort = AbortOnDrop(task.abort_handle());
     task.await.map_err(|_| "HTTP 请求已终止".to_string())?
