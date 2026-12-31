@@ -101,15 +101,22 @@ pub fn tree_git_statuses(
     Ok(statuses)
 }
 
-pub fn inventory(root: &Path) -> Result<Inventory, String> {
+fn repo_root(root: &Path) -> Result<PathBuf, String> {
+    if root.join(".git").exists() {
+        return root.canonicalize().map_err(|e| e.to_string());
+    }
     let top = checked(root, &["rev-parse", "--show-toplevel"])?;
-    let root = PathBuf::from(
+    PathBuf::from(
         std::str::from_utf8(&top)
             .map_err(|_| "Git 路径不是 UTF-8")?
             .trim_end_matches(['\r', '\n']),
     )
     .canonicalize()
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())
+}
+
+pub fn inventory(root: &Path) -> Result<Inventory, String> {
+    let root = repo_root(root)?;
     let stamp = repository_stamp(&root);
     let status = checked(
         &root,
@@ -121,15 +128,39 @@ pub fn inventory(root: &Path) -> Result<Inventory, String> {
             "--untracked-files=all",
         ],
     )?;
-    let head = git(&root, &["rev-parse", "--verify", "HEAD"])?;
-    let head = if head.status.success() {
-        Some(String::from_utf8_lossy(&head.stdout).trim().to_owned())
-    } else {
-        None
-    };
-    let mut inventory = parse_inventory(root, head, &status)?;
+    let mut inventory = parse_inventory(root, None, &status)?;
     inventory.stamp = stamp;
     Ok(inventory)
+}
+
+/// Fast path-scoped status lookup for a single file when opening a worktree diff
+/// without a warm `ChangeSnapshot` cache.
+pub fn source_for_path(root: &Path, target: &Path) -> Result<Option<Source>, String> {
+    let repo = repo_root(root)?;
+    let rel = target
+        .strip_prefix(&repo)
+        .or_else(|_| target.strip_prefix(root))
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|s| !s.is_empty());
+    let Some(rel) = rel else {
+        return Ok(None);
+    };
+    let status = checked(
+        &repo,
+        &[
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            &rel,
+        ],
+    )?;
+    let inv = parse_inventory(repo, None, &status)?;
+    Ok(inv.sources.into_values().next())
 }
 
 fn remove_untracked_file(root: &Path, path: &Path) -> Result<(), String> {
@@ -284,12 +315,18 @@ fn parse_inventory(
     while let Some(field) = fields.next() {
         let (status, label, old_path) = match field.first() {
             Some(b'#') => {
-                if let Some(branch) = field.strip_prefix(b"# branch.head ") {
+                if let Some(oid) = field.strip_prefix(b"# branch.oid ") {
+                    if oid != b"(initial)" && !oid.is_empty() {
+                        result.head = Some(String::from_utf8_lossy(oid).into_owned());
+                    }
+                } else if let Some(branch) = field.strip_prefix(b"# branch.head ") {
                     let branch = String::from_utf8_lossy(branch);
                     result.branch = Some(if branch == "(detached)" {
                         format!(
                             "游离 HEAD · {}",
-                            head.as_deref()
+                            result
+                                .head
+                                .as_deref()
                                 .unwrap_or("")
                                 .chars()
                                 .take(8)
@@ -363,7 +400,7 @@ fn parse_inventory(
                 path,
                 label: label.into(),
                 old_path: old_path.into(),
-                head: head.clone(),
+                head: result.head.clone(),
                 stats,
                 stats_ready: false,
                 status: FileStatus::from_status(status),

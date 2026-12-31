@@ -1,5 +1,6 @@
 //! Git I/O shared by the composer branch picker and GitGraph. Never force checkout.
 mod branches;
+mod file_diff;
 mod history;
 #[cfg(test)]
 mod operation_tests;
@@ -15,8 +16,9 @@ pub use branches::{
 };
 #[cfg(test)]
 pub use branches::switch;
+pub use file_diff::{branch_file_diff, file_diff};
 pub use history::{
-    DEFAULT_HISTORY_LIMIT, branch_file_diff, details, file_diff, file_history_window, graph_window,
+    DEFAULT_HISTORY_LIMIT, details, file_history_window, graph_window,
 };
 #[cfg(test)]
 pub use history::graph;

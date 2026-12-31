@@ -85,7 +85,9 @@ impl Change {
     }
 
     pub fn count(&mut self) {
-        let lines = self.lines();
+        let lines = self
+            .lines
+            .get_or_init(|| diff_lines(self.before.as_deref().unwrap_or(""), &self.after));
         self.added = lines
             .iter()
             .filter(|line| line.kind == DiffLineKind::Added)

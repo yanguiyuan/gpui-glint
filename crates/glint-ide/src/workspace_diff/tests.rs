@@ -249,7 +249,7 @@ fn thousands_of_files_load_metadata_with_three_git_processes_and_no_content_snap
     let started = std::time::Instant::now();
     let mut data = inventory(dir.path()).unwrap();
     let listing_time = started.elapsed();
-    assert_eq!(GIT_CALLS.with(|count| count.get()) - calls, 3);
+    assert_eq!(GIT_CALLS.with(|count| count.get()) - calls, 1);
     assert_eq!(data.files.len(), 3089);
     assert!(
         data.files
@@ -262,7 +262,7 @@ fn thousands_of_files_load_metadata_with_three_git_processes_and_no_content_snap
     let counts = statistics(&data.root, data.head.as_deref()).unwrap();
     let statistics_time = started.elapsed();
     apply_statistics(&mut data.files, &mut data.sources, &counts);
-    assert_eq!(GIT_CALLS.with(|count| count.get()) - calls, 4);
+    assert_eq!(GIT_CALLS.with(|count| count.get()) - calls, 2);
     assert!(
         data.files
             .iter()
@@ -272,9 +272,19 @@ fn thousands_of_files_load_metadata_with_three_git_processes_and_no_content_snap
         data.files.iter().map(|file| file.id).collect::<Vec<_>>(),
         ids
     );
+    let before_load = GIT_CALLS.with(|count| count.get());
     let file = load(&data.sources[&data.files[2500].path]).unwrap();
+    assert_eq!(GIT_CALLS.with(|count| count.get()) - before_load, 1);
     assert_eq!((file.added, file.removed), (1, 0));
     assert!(file.after.contains("// changed 2500"));
+
+    // Path-scoped lookup avoids scanning the entire repository.
+    let before_single = GIT_CALLS.with(|count| count.get());
+    let single = source_for_path(dir.path(), &data.files[2500].path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(GIT_CALLS.with(|count| count.get()) - before_single, 1);
+    assert_eq!(single.label, data.files[2500].label);
     eprintln!(
         "3089 tracked changes: metadata={listing_time:?}, deferred statistics={statistics_time:?}, snapshots before disclosure=0 bytes"
     );

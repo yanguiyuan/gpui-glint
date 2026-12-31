@@ -1,7 +1,195 @@
 use super::{Source, checked, git};
 use crate::change::Change;
 use crate::preview_source::PreviewSource;
-use std::{path::Path, sync::Arc};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::Stdio,
+    sync::Arc,
+};
+
+const MAX_AUTO_DIFF_BYTES: usize = 2 * 1024 * 1024;
+
+/// Decoded result of one entry requested via `git cat-file --batch`.
+#[derive(Debug)]
+pub(crate) enum BatchBlob {
+    Missing,
+    Tree,
+    Submodule(String),
+    Text { oid: String, text: String },
+}
+
+impl BatchBlob {
+    pub(crate) fn into_text(self) -> String {
+        match self {
+            Self::Missing | Self::Tree => String::new(),
+            Self::Submodule(oid) => format!("Subproject commit {oid}\n"),
+            Self::Text { text, .. } => text,
+        }
+    }
+
+    pub(crate) fn oid(&self) -> Option<&str> {
+        match self {
+            Self::Submodule(oid) | Self::Text { oid, .. } => Some(oid.as_str()),
+            Self::Missing | Self::Tree => None,
+        }
+    }
+}
+
+/// Read one or more Git object specs in a single `git cat-file --batch` process,
+/// enforcing the 2 MiB auto-preview limit on the object header before reading the payload.
+pub(crate) fn batch_read_blobs(
+    root: &Path,
+    specs: &[(&str, &Path)],
+    manual: bool,
+) -> Result<Vec<BatchBlob>, LoadError> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    if specs
+        .iter()
+        .any(|(spec, _)| spec.contains('\n') || spec.contains('\r'))
+    {
+        return specs
+            .iter()
+            .map(|(spec, path)| single_blob_fallback(root, path, spec, manual))
+            .collect();
+    }
+    #[cfg(test)]
+    super::GIT_CALLS.with(|count| count.set(count.get() + 1));
+    let mut child = crate::child_process::command("git")
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let mut input = String::new();
+        for (spec, _) in specs {
+            input.push_str(spec);
+            input.push('\n');
+        }
+        stdin.write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("无法读取 Git 对象输出".into());
+    };
+    let mut reader = BufReader::new(stdout);
+    let mut results = Vec::with_capacity(specs.len());
+    let mut header_buf = Vec::with_capacity(128);
+    for (spec, path) in specs {
+        header_buf.clear();
+        let read = reader
+            .read_until(b'\n', &mut header_buf)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Git 对象流意外结束".into());
+        }
+        while matches!(header_buf.last(), Some(b'\n' | b'\r')) {
+            header_buf.pop();
+        }
+        let header = std::str::from_utf8(&header_buf).map_err(|_| "Git 对象头不是 UTF-8")?;
+        if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+            results.push(BatchBlob::Missing);
+            continue;
+        }
+        let mut parts = header.split_whitespace();
+        let (Some(oid), Some(kind), Some(size_str)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Git 文件对象格式无效".into());
+        };
+        let size: usize = size_str.parse().map_err(|_| "Git 文件大小无效")?;
+        let origin = |len| PreviewSource::blob(root, path, spec, len);
+        match kind {
+            "blob" => {
+                if !manual && size > MAX_AUTO_DIFF_BYTES {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(LoadError::LargeFile(origin(size as u64)));
+                }
+                let mut bytes = vec![0u8; size];
+                reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+                let mut nl = [0u8; 1];
+                let _ = reader.read_exact(&mut nl);
+                match decode_text(bytes, manual, origin) {
+                    Ok(text) => results.push(BatchBlob::Text {
+                        oid: oid.to_owned(),
+                        text,
+                    }),
+                    Err(err) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(err);
+                    }
+                }
+            }
+            "commit" => {
+                skip_exact(&mut reader, size + 1)?;
+                results.push(BatchBlob::Submodule(oid.to_owned()));
+            }
+            "tree" => {
+                skip_exact(&mut reader, size + 1)?;
+                results.push(BatchBlob::Tree);
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("所选改动不是文件".into());
+            }
+        }
+    }
+    let _ = child.wait();
+    Ok(results)
+}
+
+fn skip_exact<R: Read>(reader: &mut R, mut remaining: usize) -> Result<(), LoadError> {
+    let mut buf = [0u8; 4096];
+    while remaining > 0 {
+        let chunk = remaining.min(buf.len());
+        reader
+            .read_exact(&mut buf[..chunk])
+            .map_err(|e| e.to_string())?;
+        remaining -= chunk;
+    }
+    Ok(())
+}
+
+fn single_blob_fallback(
+    root: &Path,
+    path: &Path,
+    spec: &str,
+    manual: bool,
+) -> Result<BatchBlob, LoadError> {
+    let size = git(root, &["cat-file", "-s", spec])?;
+    if !size.status.success() {
+        return Ok(BatchBlob::Missing);
+    }
+    let size: usize = String::from_utf8_lossy(&size.stdout)
+        .trim()
+        .parse()
+        .map_err(|_| "Git 文件大小无效")?;
+    let origin = |len| PreviewSource::blob(root, path, spec, len);
+    if !manual && size > MAX_AUTO_DIFF_BYTES {
+        return Err(LoadError::LargeFile(origin(size as u64)));
+    }
+    let bytes = checked(root, &["cat-file", "blob", spec])?;
+    let text = decode_text(bytes, manual, origin)?;
+    Ok(BatchBlob::Text {
+        oid: String::new(),
+        text,
+    })
+}
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -27,23 +215,6 @@ impl From<&str> for LoadError {
     fn from(message: &str) -> Self {
         Self::Other(message.to_owned())
     }
-}
-
-fn blob(source: &Source, spec: &str, manual: bool) -> Result<String, LoadError> {
-    let size = git(&source.root, &["cat-file", "-s", spec])?;
-    if !size.status.success() {
-        return Ok(String::new());
-    }
-    let size: usize = String::from_utf8_lossy(&size.stdout)
-        .trim()
-        .parse()
-        .map_err(|_| "Git 文件大小无效")?;
-    let origin = |len| PreviewSource::blob(&source.root, &source.path, spec, len);
-    if !manual && size > 2 * 1024 * 1024 {
-        return Err(LoadError::LargeFile(origin(size as u64)));
-    }
-    let bytes = checked(&source.root, &["cat-file", "blob", spec])?;
-    decode_text(bytes, manual, origin)
 }
 
 fn decode_text(
@@ -154,20 +325,45 @@ fn load_hunk_diff(source: &Source) -> Option<Change> {
 pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadError> {
     let result: Result<Change, LoadError> = (|| {
         if let Some(staged) = source.layer {
-            let before = if staged {
-                match &source.head {
-                    Some(head) => blob(source, &format!("{head}:{}", source.old_path), manual)?,
-                    None => String::new(),
+            let (before, after) = if staged {
+                let after_spec = format!(":0:{}", source.label);
+                if let Some(head) = source.head.as_deref() {
+                    let before_spec = format!("{head}:{}", source.old_path);
+                    let mut blobs = batch_read_blobs(
+                        &source.root,
+                        &[
+                            (before_spec.as_str(), source.path.as_path()),
+                            (after_spec.as_str(), source.path.as_path()),
+                        ],
+                        manual,
+                    )?;
+                    let after = blobs.pop().map_or_else(String::new, BatchBlob::into_text);
+                    let before = blobs.pop().map_or_else(String::new, BatchBlob::into_text);
+                    (before, after)
+                } else {
+                    let mut blobs = batch_read_blobs(
+                        &source.root,
+                        &[(after_spec.as_str(), source.path.as_path())],
+                        manual,
+                    )?;
+                    let after = blobs.pop().map_or_else(String::new, BatchBlob::into_text);
+                    (String::new(), after)
                 }
-            } else if source.untracked {
-                String::new()
             } else {
-                blob(source, &format!(":0:{}", source.label), manual)?
-            };
-            let after = if staged {
-                blob(source, &format!(":0:{}", source.label), manual)?
-            } else {
-                worktree_text(&source.root, &source.path, manual)?
+                // Check worktree size first so >2 MiB files skip reading the index blob too.
+                let after = worktree_text(&source.root, &source.path, manual)?;
+                let before = if source.untracked {
+                    String::new()
+                } else {
+                    let before_spec = format!(":0:{}", source.label);
+                    let mut blobs = batch_read_blobs(
+                        &source.root,
+                        &[(before_spec.as_str(), source.path.as_path())],
+                        manual,
+                    )?;
+                    blobs.pop().map_or_else(String::new, BatchBlob::into_text)
+                };
+                (before, after)
             };
             return Ok(Change::preview(
                 source.path.clone(),
@@ -180,9 +376,16 @@ pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadEr
         let after = worktree_text(&source.root, &source.path, manual)?;
         let before = if source.untracked || source.head.is_none() {
             None
+        } else if let Some(head) = source.head.as_deref() {
+            let spec = format!("{head}:{}", source.old_path);
+            let mut blobs = batch_read_blobs(
+                &source.root,
+                &[(spec.as_str(), source.path.as_path())],
+                manual,
+            )?;
+            Some(blobs.pop().map_or_else(String::new, BatchBlob::into_text))
         } else {
-            let spec = format!("{}:{}", source.head.as_deref().unwrap(), source.old_path);
-            Some(blob(source, &spec, manual)?)
+            None
         };
         Ok(Change::preview(
             source.path.clone(),

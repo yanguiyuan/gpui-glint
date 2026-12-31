@@ -14,10 +14,11 @@ pub use git_ops::{
 pub use inventory::{apply_statistics, layer_statistics, set_staged, statistics};
 pub use inventory::{
     StageUpdate, delete_untracked, discard_directory, discard_tracked, inventory,
-    scoped_statistics, stage_and_refresh, tree_git_statuses,
+    scoped_statistics, source_for_path, stage_and_refresh, tree_git_statuses,
 };
 #[cfg(test)]
 pub use loading::load;
+pub(crate) use loading::{BatchBlob, batch_read_blobs};
 pub use loading::{LoadError, load_with_options, worktree_text};
 
 use crate::change::Change;

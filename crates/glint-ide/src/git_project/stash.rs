@@ -1,4 +1,5 @@
-use super::history::{blob, diff_stats};
+use super::file_diff::blob;
+use super::history::diff_stats;
 use super::{repository, run, text};
 use crate::workspace_diff::LoadError;
 use gpui_glint::components::{DiffLine, diff_lines};

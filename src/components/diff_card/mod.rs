@@ -184,6 +184,12 @@ pub struct PreparedDiff {
     side_by_side: bool,
 }
 
+impl PreparedDiff {
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+}
+
 fn offset_in(from: &str, to: &str, offset: usize) -> usize {
     if from == to {
         offset
@@ -329,6 +335,11 @@ impl DiffCard {
         card.rows = Some(Rc::new(prepared.rows));
         card.row_offsets = prepared.row_offsets;
         card.side_by_side = prepared.side_by_side;
+        card.diff_style = if prepared.side_by_side {
+            DiffStyle::Split
+        } else {
+            DiffStyle::Classic
+        };
         cx.notify();
         card
     }
