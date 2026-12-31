@@ -55,7 +55,7 @@ impl Render for ProjectFiles {
         .render_with_tooltips(cx);
         let navigation = match self.mode {
             ExplorerMode::Search => Some(self.search_sidebar_panel(cx)),
-            ExplorerMode::Graph => self.graph.clone().map(IntoElement::into_any_element),
+            ExplorerMode::Graph => self.git_history.clone().map(IntoElement::into_any_element),
             ExplorerMode::Changes => self.changes.clone().map(IntoElement::into_any_element),
             ExplorerMode::Tree => Some(self.tree.clone().into_any_element()),
         };

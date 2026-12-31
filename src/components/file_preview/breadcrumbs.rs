@@ -2,7 +2,7 @@ use crate::components::{Icon, IconSvg};
 use crate::theme::ThemePreset;
 use gpui::{Styled, rgb};
 
-pub(super) fn file_or_folder_icon(directory: bool, name: &str) -> IconSvg {
+pub(crate) fn file_or_folder_icon(directory: bool, name: &str) -> IconSvg {
     let icon = if directory {
         Icon::Folder
     } else {

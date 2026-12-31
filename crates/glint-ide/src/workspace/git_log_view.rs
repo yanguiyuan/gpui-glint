@@ -410,7 +410,7 @@ impl ProjectFiles {
 
     pub(super) fn bottom_git_log_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         use gpui::AnimationExt as _;
-        let graph = self.graph.clone()?;
+        let history_panel = self.git_history.clone()?;
         let t = self.theme(cx).tokens();
         let open = self.git_log_bottom;
         let islands = self.theme(cx).uses_floating_islands();
@@ -418,27 +418,6 @@ impl ProjectFiles {
         let panel_height = self
             .git_log_height
             .clamp(GIT_LOG_MIN_HEIGHT, GIT_LOG_MAX_HEIGHT);
-        let kbd = |key: &'static str, label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .px_1()
-                        .rounded(px(3.))
-                        .bg(rgb(t.surface_subtle))
-                        .text_size(px(10.))
-                        .text_color(rgb(t.text_muted))
-                        .child(key),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(rgb(t.text_muted))
-                        .child(label),
-                )
-        };
         let resize_handle = div()
             .id("project-bottom-git-log-resize")
             .debug_selector(|| "project-bottom-git-log-resize".into())
@@ -475,7 +454,6 @@ impl ProjectFiles {
             (None, Some(resize_handle))
         };
         let panel = div()
-            .debug_selector(|| "project-bottom-git-log".into())
             .w_full()
             .h(px(panel_height))
             .flex_shrink_0()
@@ -483,79 +461,7 @@ impl ProjectFiles {
             .flex_col()
             .bg(rgb(t.panel))
             .children(inner_resize)
-            .child(
-                div()
-                    .h(px(30.))
-                    .flex_shrink_0()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(rgb(t.border))
-                    .child(
-                        div()
-                            .h(px(22.))
-                            .px_2()
-                            .rounded(px(5.))
-                            .bg(rgb(t.surface_subtle))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(Icon::Workflow.render(12.).text_color(rgb(t.accent)))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(t.text))
-                                    .child("Git 日志"),
-                            ),
-                    )
-                    .when_some(self.bridge.clone(), |bar, bridge| {
-                        bar.child(
-                            div()
-                                .id("project-bottom-switch-terminal")
-                                .debug_selector(|| "project-bottom-switch-terminal".into())
-                                .h(px(22.))
-                                .px_2()
-                                .rounded(px(5.))
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .cursor_pointer()
-                                .text_color(rgb(t.text_muted))
-                                .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
-                                // Opening the terminal reads ProjectFiles for background tasks
-                                // and closes the log on success. Don't lease it via cx.listener.
-                                .on_click(move |_, window, cx| {
-                                    bridge.open_bottom_terminal(window, cx);
-                                })
-                                .child(Icon::Shell.render(12.))
-                                .child(div().text_size(px(11.5)).child("终端")),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .child(kbd("单击", "查看提交"))
-                    .child(kbd("点击文件", "打开差异"))
-                    .child(
-                        IconButton::new(Icon::Refresh, "刷新 Git 日志")
-                            .plain()
-                            .theme(self.theme(cx))
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_graph(cx))),
-                    )
-                    .child(
-                        IconButton::new(Icon::Close, "关闭底部 Git 日志")
-                            .plain()
-                            .theme(self.theme(cx))
-                            .render()
-                            .debug_selector(|| "project-bottom-git-log-close".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_git_log_bottom(cx);
-                            })),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().w_full().child(graph));
+            .child(div().flex_1().min_h_0().w_full().child(history_panel));
         let animated = div()
             .w_full()
             .overflow_hidden()

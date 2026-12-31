@@ -9,7 +9,7 @@ mod search_selection_tests;
 mod tests;
 mod tree;
 
-use breadcrumbs::file_or_folder_icon;
+pub(crate) use breadcrumbs::file_or_folder_icon;
 pub use breadcrumbs::{
     BreadcrumbSegment, ELLIPSIS_BREADCRUMB_INDEX, TreeGitStatus,
     calculate_visible_breadcrumb_start, split_breadcrumbs,

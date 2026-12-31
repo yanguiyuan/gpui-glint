@@ -2,63 +2,16 @@ use super::*;
 
 impl ProjectFiles {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() {
             return;
-        };
+        }
         self.definition_task = None;
         self.clear_definition_hover(cx);
         self.definition_error = None;
         self.servers.clear();
         self.warm_definitions(cx);
-        self.directories.clear();
-        let path = if ssh_project::is_remote(&root) {
-            match ssh_project::Remote::from_path(&root) {
-                Ok(remote) => remote.directory,
-                Err(_) => return,
-            }
-        } else {
-            root.to_string_lossy().into_owned()
-        };
-        self.tree.update(cx, |view, cx| {
-            view.cancel_directory_requests(cx);
-            view.set_loading(path.clone(), cx);
-        });
-        self.refresh_tree_git_status(cx);
         self.reload_open_documents(cx);
-        let target = Target {
-            root: Some(root.clone()),
-            path,
-            line: None,
-            end_line: None,
-        };
-        let work = cx.background_executor().spawn(read(target));
-        self.task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.root.as_ref() != Some(&root) {
-                    return;
-                }
-                if let Some(task) = this.task.take() {
-                    task.detach();
-                }
-                this.tree.update(cx, |view, cx| match result {
-                    Ok((path, parent, Loaded::Directory(entries, _))) => {
-                        view.set_directory(path, parent, entries, cx)
-                    }
-                    Err(error) => view.set_error(error, cx),
-                    _ => view.set_error("项目目录不可用".into(), cx),
-                });
-                if let Some(index) = this
-                    .active
-                    .filter(|index| matches!(this.documents[*index].view, DocumentView::File(_)))
-                {
-                    this.tree.update(cx, |view, cx| {
-                        view.set_selected_path(this.documents[index].path.clone(), cx)
-                    });
-                }
-                cx.notify();
-            });
-        }));
+        self.tree.update(cx, |tree, cx| tree.refresh(cx));
         cx.notify();
     }
 
@@ -84,32 +37,6 @@ impl ProjectFiles {
             });
         })
         .detach();
-    }
-
-    pub(super) fn expand(&mut self, path: String, request: u64, cx: &mut Context<Self>) {
-        self.refresh_tree_git_status(cx);
-        let target = Target {
-            root: self.root.clone(),
-            path: path.clone(),
-            line: None,
-            end_line: None,
-        };
-        let work = cx.background_executor().spawn(read(target));
-        let task = cx.spawn(async move |weak, cx| {
-            let result = work.await.and_then(|(_, _, data)| match data {
-                Loaded::Directory(entries, truncated) => Ok((entries, truncated)),
-                _ => Err("目录不可用".into()),
-            });
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.directories.remove(&request) {
-                    task.detach();
-                }
-                this.tree.update(cx, |view, cx| {
-                    view.set_directory_children(path, request, result, cx)
-                });
-            });
-        });
-        self.directories.insert(request, task);
     }
 
     pub(super) fn format_file(

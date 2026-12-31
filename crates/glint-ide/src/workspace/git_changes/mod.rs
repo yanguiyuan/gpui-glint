@@ -21,72 +21,168 @@ fn inventory_has_conflict(inv: &workspace_diff::Inventory, doc_path: &str) -> bo
         .any(|label| same_git_path(&inv.root.join(label.as_str()), target))
 }
 
+struct ProjectGitHistoryLoader;
+
+impl GitHistoryLoader for ProjectGitHistoryLoader {
+    fn load_history(&self, query: GitHistoryQuery) -> GitHistoryFuture<GitHistoryLoadResult> {
+        Box::pin(async move {
+            let root = query.root;
+            let branch = query.compare_branch;
+            let limit = query.limit;
+            let file_filter = query.file_filter;
+            let job = crate::async_job::Job::start(async move {
+                match file_filter {
+                    Some(path) => {
+                        git_project::file_history_window(&root, &path, limit)
+                            .await
+                            .map(|(data, file_paths)| GitHistoryLoadResult { data, file_paths })
+                    }
+                    None => git_project::graph_window(&root, branch, limit)
+                        .await
+                        .map(|data| GitHistoryLoadResult {
+                            data,
+                            file_paths: std::collections::HashMap::new(),
+                        }),
+                }
+            })?;
+            job.result().await
+        })
+    }
+
+    fn load_commit_details(
+        &self,
+        root: PathBuf,
+        commit_id: String,
+    ) -> GitHistoryFuture<gpui_glint::components::GitCommitDetails> {
+        Box::pin(async move {
+            let job = crate::async_job::Job::start(async move {
+                git_project::details(&root, &commit_id).await
+            })?;
+            job.result().await
+        })
+    }
+}
+
 impl ProjectFiles {
-    pub(super) fn ensure_git_graph(&mut self, cx: &mut Context<Self>) {
-        if self.graph.is_none() {
-            let graph = cx.new(|cx| {
-                let graph = GitGraph::new(cx)
-                    .header_visible(false)
-                    .background_visible(false);
-                graph
+    pub(super) fn sync_git_history_bridge_item(&self, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_history.clone() else {
+            return;
+        };
+        let bridge = self.bridge.clone();
+        panel.update(cx, |panel, cx| {
+            if let Some(bridge) = bridge {
+                panel.register_leading_item(
+                    GitHistoryToolbarItem::custom("switch-terminal", move |theme, _, _| {
+                        let t = theme.tokens();
+                        let bridge = bridge.clone();
+                        div()
+                            .id("project-bottom-switch-terminal")
+                            .debug_selector(|| "project-bottom-switch-terminal".into())
+                            .h(px(22.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .cursor_pointer()
+                            .text_color(rgb(t.text_muted))
+                            .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
+                            // Opening the terminal reads ProjectFiles for background tasks
+                            // and closes the log on success. Don't lease it via cx.listener.
+                            .on_click(move |_, window, cx| {
+                                bridge.open_bottom_terminal(window, cx);
+                            })
+                            .child(Icon::Shell.render(12.))
+                            .child(div().text_size(px(11.5)).child("终端"))
+                            .into_any_element()
+                    })
+                    .order(0),
+                    cx,
+                );
+            } else {
+                panel.unregister_leading_item("switch-terminal", cx);
+            }
+        });
+    }
+
+    pub(super) fn ensure_git_history(&mut self, cx: &mut Context<Self>) {
+        if self.git_history.is_none() {
+            let root = self.root.clone();
+            let bottom = self.git_log_bottom;
+            let panel = cx.new(|cx| {
+                GitHistoryPanel::with_config(
+                    GitHistoryPanelConfig {
+                        root,
+                        compare_branch: "master".into(),
+                        page_size: git_project::DEFAULT_HISTORY_LIMIT,
+                        horizontal: bottom,
+                        show_header: bottom,
+                        background_visible: bottom,
+                        title: "Git 日志".into(),
+                        panel_debug_selector: Some("project-bottom-git-log".into()),
+                        close_debug_selector: Some("project-bottom-git-log-close".into()),
+                        auto_load: false,
+                        loader: Some(std::sync::Arc::new(ProjectGitHistoryLoader)),
+                        ..Default::default()
+                    },
+                    cx,
+                )
             });
-            cx.subscribe(&graph, |this, _, event: &GitGraphEvent, cx| match event {
-                GitGraphEvent::CompareBranch(branch) => {
-                    this.compare_branch = branch.clone();
-                    this.refresh_graph(cx);
-                }
-                GitGraphEvent::SelectCommit(id) => {
-                    this.load_commit(id.clone(), cx);
-                    if this.history_file.is_some()
-                        && let Some(path) = this.history_file_paths.get(id).cloned()
-                    {
-                        this.open_diff(CommitDiff::new(id.clone(), path), cx);
+            cx.subscribe(
+                &panel,
+                |this, _, event: &GitHistoryPanelEvent, cx| match event {
+                    GitHistoryPanelEvent::CompareBranchChanged(_) => {}
+                    GitHistoryPanelEvent::SelectCommit {
+                        commit_id,
+                        file_path,
+                    } => {
+                        if let Some(path) = file_path {
+                            this.open_diff(CommitDiff::new(commit_id.clone(), path.clone()), cx);
+                        }
                     }
-                }
-                GitGraphEvent::OpenCommit(id) => {
-                    this.open_commit_tab(id.clone(), cx);
-                }
-                GitGraphEvent::OpenFile { commit, path } => {
-                    this.open_diff(CommitDiff::new(commit.clone(), path.clone()), cx)
-                }
-                GitGraphEvent::OpenComparedFile { base, path } => {
-                    this.open_diff(CommitDiff::against_worktree(base.clone(), path.clone()), cx)
-                }
-                GitGraphEvent::OpenFilePreview { path } => {
-                    this.open_from_diff(path, cx);
-                }
-                GitGraphEvent::RefreshFiles => this.load_graph(false, cx),
-                GitGraphEvent::Refresh => this.refresh_graph(cx),
-                GitGraphEvent::LoadMore => {
-                    this.history_limit += git_project::DEFAULT_HISTORY_LIMIT;
-                    this.load_graph(false, cx);
-                }
-                GitGraphEvent::ClearFileFilter => {
-                    this.history_file = None;
-                    this.history_file_paths.clear();
-                    this.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
-                    this.refresh_graph(cx);
-                }
-                GitGraphEvent::CloseRequested => {
-                    this.mode = ExplorerMode::Tree;
-                    if this.tree_refresh_pending {
-                        this.tree_refresh_pending = false;
-                        this.refresh_tree_silent(cx);
+                    GitHistoryPanelEvent::OpenCommit(id) => {
+                        this.open_commit_tab(id.clone(), cx);
                     }
-                    cx.notify();
-                }
-            })
+                    GitHistoryPanelEvent::OpenFile { commit, path } => {
+                        this.open_diff(CommitDiff::new(commit.clone(), path.clone()), cx)
+                    }
+                    GitHistoryPanelEvent::OpenComparedFile { base, path } => {
+                        this.open_diff(CommitDiff::against_worktree(base.clone(), path.clone()), cx)
+                    }
+                    GitHistoryPanelEvent::OpenFilePreview { path } => {
+                        this.open_from_diff(path, cx);
+                    }
+                    GitHistoryPanelEvent::CloseRequested => {
+                        if this.git_log_bottom {
+                            this.toggle_git_log_bottom(cx);
+                        } else {
+                            this.mode = ExplorerMode::Tree;
+                            if this.tree_refresh_pending {
+                                this.tree_refresh_pending = false;
+                                this.refresh_tree_silent(cx);
+                            }
+                            cx.notify();
+                        }
+                    }
+                },
+            )
             .detach();
-            self.graph = Some(graph);
+            self.git_history = Some(panel);
+            self.sync_git_history_bridge_item(cx);
         }
     }
 
     pub fn show_git_graph(&mut self, cx: &mut Context<Self>) {
         self.mode = ExplorerMode::Graph;
         self.git_log_bottom = false;
-        self.ensure_git_graph(cx);
-        if let Some(graph) = &self.graph {
-            graph.update(cx, |g, cx| g.set_horizontal(false, cx));
+        self.ensure_git_history(cx);
+        self.sync_git_history_bridge_item(cx);
+        if let Some(panel) = &self.git_history {
+            panel.update(cx, |p, cx| {
+                p.set_horizontal(false, cx);
+                p.set_header_visible(false, cx);
+                p.set_background_visible(false, cx);
+            });
         }
         self.refresh_graph(cx);
         cx.notify();
@@ -101,59 +197,23 @@ impl ProjectFiles {
     pub fn show_file_history(&mut self, path: String, cx: &mut Context<Self>) {
         self.explorer_visible = true;
         self.mode = ExplorerMode::Graph;
-        self.history_file = Some(path);
-        self.history_file_paths.clear();
-        self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
-        self.ensure_git_graph(cx);
-        self.refresh_graph(cx);
+        self.ensure_git_history(cx);
+        self.sync_git_history_bridge_item(cx);
+        if let Some(panel) = &self.git_history {
+            panel.update(cx, |p, cx| {
+                p.set_horizontal(false, cx);
+                p.set_header_visible(false, cx);
+                p.set_background_visible(false, cx);
+                p.show_file_history(path, cx);
+            });
+        }
         cx.notify();
     }
 
     pub fn refresh_graph(&mut self, cx: &mut Context<Self>) {
-        self.load_graph(true, cx);
-    }
-
-    /// Extend the history window without clearing rows that are already visible.
-    pub(super) fn load_graph(&mut self, show_loading: bool, cx: &mut Context<Self>) {
-        let (Some(root), Some(graph)) = (self.root.clone(), self.graph.clone()) else {
-            return;
-        };
-        self.graph_task = None;
-        let branch = self.compare_branch.clone();
-        let limit = self.history_limit;
-        let file_filter = self.history_file.clone();
-        if show_loading {
-            graph.update(cx, |graph, cx| graph.set_loading(cx));
+        if let Some(panel) = &self.git_history {
+            panel.update(cx, |p, cx| p.refresh(cx));
         }
-        let job = match crate::async_job::Job::start(async move {
-            match file_filter {
-                Some(path) => git_project::file_history_window(&root, &path, limit).await,
-                None => git_project::graph_window(&root, branch, limit)
-                    .await
-                    .map(|data| (data, std::collections::HashMap::new())),
-            }
-        }) {
-            Ok(job) => job,
-            Err(error) => {
-                graph.update(cx, |graph, cx| graph.set_error(error, cx));
-                return;
-            }
-        };
-        let graph = graph.downgrade();
-        self.graph_task = Some(cx.spawn(async move |weak, cx| {
-            let result = job.result().await;
-            match result {
-                Ok((data, paths)) => {
-                    let _ = weak.update(cx, |this, _| {
-                        this.history_file_paths = paths;
-                    });
-                    let _ = graph.update(cx, |graph, cx| graph.set_data(data, cx));
-                }
-                Err(error) => {
-                    let _ = graph.update(cx, |graph, cx| graph.set_error(error, cx));
-                }
-            }
-        }));
     }
 
     pub fn show_changes(&mut self, cx: &mut Context<Self>) {
@@ -259,35 +319,13 @@ impl ProjectFiles {
             return;
         };
         if ssh_project::is_remote(&root) {
-            self.tree_git_task = None;
             self.has_git_changes = false;
             self.tree
                 .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
             return;
         }
-        let work_root = root.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { workspace_diff::tree_git_statuses(&work_root) });
-        self.tree_git_task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.tree_git_task.take() {
-                    task.detach();
-                }
-                if this.root.as_ref() != Some(&root) {
-                    return;
-                }
-                if let Ok(statuses) = result {
-                    this.has_git_changes = statuses
-                        .values()
-                        .any(|status| *status != gpui_glint::components::TreeGitStatus::Ignored);
-                    this.tree
-                        .update(cx, |view, cx| view.set_git_statuses(statuses, cx));
-                    cx.notify();
-                }
-            });
-        }));
+        self.tree
+            .update(cx, |view, cx| view.refresh_git_statuses(cx));
     }
 
     pub fn refresh_tree_git_status_debounced(&mut self, cx: &mut Context<Self>) {
@@ -334,7 +372,6 @@ impl ProjectFiles {
             self.changes_watcher = None;
             self.changes_watch_task = None;
             self.changes_watch_pending = false;
-            self.tree_refresh_task = None;
             self.tree_refresh_pending = false;
             return;
         };
@@ -349,7 +386,6 @@ impl ProjectFiles {
         self.changes_watcher = None;
         self.changes_watch_task = None;
         self.changes_watch_pending = false;
-        self.tree_refresh_task = None;
         self.tree_refresh_pending = false;
         let Ok((watcher, wake_rx)) = crate::changes_watcher::ChangesWatcher::start(root.clone())
         else {
@@ -443,7 +479,7 @@ impl ProjectFiles {
             }
             self.changes_watch_pending = false;
             self.refresh_changes_inner(true, cx);
-        } else if self.tree_git_task.is_none() {
+        } else if !self.tree.read(cx).is_git_status_loading() {
             self.refresh_tree_git_status(cx);
         }
     }

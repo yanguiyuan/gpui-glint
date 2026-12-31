@@ -120,18 +120,20 @@ impl ProjectFiles {
     pub fn show_bottom_git_log_at_commit(&mut self, id: String, cx: &mut Context<Self>) {
         self.git_log_bottom = true;
         self.git_log_closing_until = None;
-        self.ensure_git_graph(cx);
-        if let Some(graph) = self.graph.clone() {
-            graph.update(cx, |g, cx| {
-                g.set_horizontal(true, cx);
-                g.select_commit(&id, cx);
+        self.ensure_git_history(cx);
+        self.sync_git_history_bridge_item(cx);
+        if let Some(panel) = self.git_history.clone() {
+            panel.update(cx, |p, cx| {
+                p.set_horizontal(true, cx);
+                p.set_header_visible(true, cx);
+                p.set_background_visible(true, cx);
+                p.select_commit(&id, cx);
+                p.refresh(cx);
             });
         }
         if self.mode == ExplorerMode::Graph {
             self.mode = ExplorerMode::Tree;
         }
-        self.load_commit(id, cx);
-        self.refresh_graph(cx);
         if let Some(bridge) = self.bridge.clone() {
             cx.defer(move |cx| bridge.hide_bottom_terminal(cx));
         }
@@ -145,8 +147,12 @@ impl ProjectFiles {
         self.git_log_bottom = false;
         self.git_log_resize = None;
         self.git_log_closing_until = None;
-        if let Some(graph) = &self.graph {
-            graph.update(cx, |g, cx| g.set_horizontal(false, cx));
+        if let Some(panel) = &self.git_history {
+            panel.update(cx, |p, cx| {
+                p.set_horizontal(false, cx);
+                p.set_header_visible(false, cx);
+                p.set_background_visible(false, cx);
+            });
         }
         cx.notify();
     }
@@ -156,9 +162,14 @@ impl ProjectFiles {
         self.git_log_bottom = !self.git_log_bottom;
         if self.git_log_bottom {
             self.git_log_closing_until = None;
-            self.ensure_git_graph(cx);
-            if let Some(graph) = &self.graph {
-                graph.update(cx, |g, cx| g.set_horizontal(true, cx));
+            self.ensure_git_history(cx);
+            self.sync_git_history_bridge_item(cx);
+            if let Some(panel) = &self.git_history {
+                panel.update(cx, |p, cx| {
+                    p.set_horizontal(true, cx);
+                    p.set_header_visible(true, cx);
+                    p.set_background_visible(true, cx);
+                });
             }
             if self.mode == ExplorerMode::Graph {
                 self.mode = ExplorerMode::Tree;
@@ -175,9 +186,13 @@ impl ProjectFiles {
                 let _ = weak.update(cx, |this, cx| {
                     this.git_log_closing_until = None;
                     if !this.git_log_bottom
-                        && let Some(graph) = &this.graph
+                        && let Some(panel) = &this.git_history
                     {
-                        graph.update(cx, |g, cx| g.set_horizontal(false, cx));
+                        panel.update(cx, |p, cx| {
+                            p.set_horizontal(false, cx);
+                            p.set_header_visible(false, cx);
+                            p.set_background_visible(false, cx);
+                        });
                     }
                     cx.notify();
                 });
@@ -209,9 +224,8 @@ impl ProjectFiles {
         self.status_breadcrumb
             .update(cx, |breadcrumb, _| breadcrumb.clear_directory_cache());
         self.format_task = None;
-        self.graph = None;
+        self.git_history = None;
         self.changes = None;
-        self.graph_task = None;
         self.changes_task = None;
         self.changes_watcher = None;
         self.changes_watch_task = None;
@@ -223,28 +237,21 @@ impl ProjectFiles {
         self.stash_files_loading.clear();
         self.stash_files_errors.clear();
         self.stash_files_tasks.clear();
-        self.tree_refresh_task = None;
         self.tree_refresh_pending = false;
         self.file_reload_task = None;
         self.file_reload_pending = false;
         self.diff_reload_task = None;
         self.diff_reload_pending = false;
-        self.tree_git_task = None;
         self.tree_git_debounce = None;
         self.has_git_changes = false;
         self.search.clear_for_root(cx);
         self.tree
-            .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
-        self.details_task = None;
+            .update(cx, |view, cx| view.set_root(Some(root.clone()), cx));
         self.commit_state.update(cx, |state, cx| {
             state.reset_for_root(Some(&root), cx);
         });
         self.definition_task = None;
         self.definition_error = None;
-        self.compare_branch = "master".into();
-        self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
-        self.history_file = None;
-        self.history_file_paths.clear();
         for document in &self.documents {
             if let DocumentView::File(view) = &document.view {
                 view.update(cx, |view, cx| view.set_active(false, cx));

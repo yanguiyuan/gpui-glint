@@ -263,29 +263,6 @@ impl ProjectFiles {
         )
     }
 
-    pub(in crate::workspace) fn load_commit(&mut self, id: String, cx: &mut Context<Self>) {
-        let (Some(root), Some(graph)) = (self.root.clone(), self.graph.as_ref()) else {
-            return;
-        };
-        let commit = id.clone();
-        let job =
-            match crate::async_job::Job::start(async move { git_project::details(&root, &commit).await }) {
-                Ok(job) => job,
-                Err(error) => {
-                    graph.update(cx, |graph, cx| graph.set_details(&id, error, cx));
-                    return;
-                }
-            };
-        let graph = graph.downgrade();
-        self.details_task = Some(cx.spawn(async move |_, cx| {
-            let result = job.result().await;
-            let _ = graph.update(cx, |graph, cx| match result {
-                Ok(details) => graph.set_commit_details(details, cx),
-                Err(error) => graph.set_details(&id, error, cx),
-            });
-        }));
-    }
-
     pub fn open_commit_tab(&mut self, commit: String, cx: &mut Context<Self>) {
         use crate::commit_tab_ui::{CommitTabEvent, CommitTabView};
         let commit = commit.trim().to_owned();

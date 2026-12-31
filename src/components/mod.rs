@@ -38,14 +38,26 @@ pub use inline_banner::{BannerTone, InlineBanner};
 mod file_fallback;
 pub use file_fallback::FileFallback;
 mod file_preview;
+mod file_tree;
 mod git_graph;
+mod git_history;
 mod path_breadcrumb;
 pub use change_navigation::{ChangeNavigation, ChangeNavigationEvent, ChangeRow, ChangeStatus};
 pub use file_preview::{FilePreview, FilePreviewEntry, FilePreviewEvent, TreeGitStatus};
+pub use file_tree::{
+    DEFAULT_MAX_ENTRIES, FileTreeContextMenuBuilder, FileTreeContextMenuInfo, FileTreeEntry,
+    FileTreeFuture, FileTreeLoadPage, FileTreeLoader, FileTreePanel, FileTreePanelConfig,
+    FileTreePanelEvent, FileTreeToolbarContent, FileTreeToolbarItem, LocalFileTreeLoader,
+};
 pub use path_breadcrumb::{PathBreadcrumb, PathBreadcrumbEvent};
 pub use git_graph::{
     GitBranchFiles, GitCommit, GitCommitDetails, GitCommitFile, GitComparison, GitGraph,
     GitGraphData, GitGraphEvent,
+};
+pub use git_history::{
+    DEFAULT_HISTORY_PAGE_SIZE, GitHistoryFuture, GitHistoryLoadResult, GitHistoryLoader,
+    GitHistoryPanel, GitHistoryPanelConfig, GitHistoryPanelEvent, GitHistoryQuery,
+    GitHistoryToolbarContent, GitHistoryToolbarItem, LocalGitHistoryLoader,
 };
 mod code_format;
 mod compare_card;

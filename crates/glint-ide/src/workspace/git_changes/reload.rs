@@ -389,85 +389,19 @@ impl ProjectFiles {
     }
 
     pub(in crate::workspace) fn refresh_tree_silent(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self
+        if self
             .root
-            .clone()
-            .filter(|root| !ssh_project::is_remote(root))
-        else {
+            .as_deref()
+            .is_none_or(ssh_project::is_remote)
+        {
             return;
-        };
-        if self.task.is_some() || self.tree_refresh_task.is_some() {
+        }
+        if self.tree.read(cx).is_loading() || self.tree.read(cx).is_silent_refreshing() {
             self.tree_refresh_pending = true;
             return;
         }
         self.tree_refresh_pending = false;
-        let root_path = root.to_string_lossy().into_owned();
-        let expanded_dirs = self.tree.read(cx).expanded_directory_paths();
-        let work_root = root.clone();
-        let work_root_path = root_path.clone();
-        let started = std::time::Instant::now();
-        let work = cx.background_executor().spawn(async move {
-            let root_result = read(Target {
-                root: Some(work_root.clone()),
-                path: work_root_path,
-                line: None,
-                end_line: None,
-            })
-            .await;
-            let Ok((_, _, Loaded::Directory(root_entries, root_truncated))) = root_result else {
-                return None;
-            };
-            let mut refreshed_folders = Vec::with_capacity(expanded_dirs.len());
-            for dir_path in expanded_dirs {
-                let res = read(Target {
-                    root: Some(work_root.clone()),
-                    path: dir_path.clone(),
-                    line: None,
-                    end_line: None,
-                })
-                .await;
-                let value = match res {
-                    Ok((_, _, Loaded::Directory(entries, truncated))) => Some((entries, truncated)),
-                    _ => None,
-                };
-                refreshed_folders.push((dir_path, value));
-            }
-            Some((root_entries, root_truncated, refreshed_folders))
-        });
-        self.tree_refresh_task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.tree_refresh_task.take() {
-                    task.detach();
-                }
-                if this.root.as_ref() != Some(&root) {
-                    return;
-                }
-                let cooldown = crate::changes_watcher::cooldown_for_refresh(started.elapsed());
-                let next_until = std::time::Instant::now() + cooldown;
-                this.changes_watch_cooldown_until = Some(
-                    this.changes_watch_cooldown_until
-                        .map_or(next_until, |existing| existing.max(next_until)),
-                );
-                if let Some((root_entries, root_truncated, refreshed_folders)) = result {
-                    this.tree.update(cx, |view, cx| {
-                        view.apply_directory_refresh(
-                            &root_path,
-                            root_entries,
-                            root_truncated,
-                            refreshed_folders,
-                            cx,
-                        );
-                    });
-                }
-                if this.tree_refresh_pending {
-                    this.tree_refresh_pending = false;
-                    if let Some(watcher) = &this.changes_watcher {
-                        watcher.wake_tree();
-                    }
-                }
-            });
-        }));
+        self.tree.update(cx, |tree, cx| tree.refresh_silent(cx));
     }
 
 }

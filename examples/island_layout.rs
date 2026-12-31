@@ -14,15 +14,16 @@ use gpui::{
 use gpui_glint::{
     components::{
         ActionDispatcher, Button, ButtonKind, ButtonSize, CloseOverlay, DatabaseService,
-        DbQueryResult, DbRow, DbValue, GlintAssets, Icon, IconSidebarGroup, IconSidebarItem,
-        IslandLayout, IslandLayoutConfig, IslandRegistrar, IslandViewContext,
-        IslandViewContributor, LayoutCommand, MainBottomPanel, MainCenterPanel, MainLeftPanel,
-        MainRightPanel, NetworkFetch, NetworkResponse, NetworkService, OverlayPanel,
-        OverlayPlacement, PanelSlot, ServiceError, ServiceFuture, ServiceRegistry,
-        SetAnimationsEnabled, SetPanelSlotVisible, Shortcut, StatusBarAlign, StatusBarItem,
-        TerminalPanel, TerminalPanelEvent, TerminalToolbarItem, ToggleCommandPalette,
-        ToggleOverlay, TogglePanelSlot, TopBarAlign, TopBarItem, bind_terminal_keys,
-        bind_text_entry_keys,
+        DbQueryResult, DbRow, DbValue, FileTreePanel, FileTreePanelConfig, FileTreePanelEvent,
+        GitHistoryPanel, GitHistoryPanelConfig, GitHistoryPanelEvent, GlintAssets, Icon,
+        IconSidebarGroup, IconSidebarItem, IslandLayout,
+        IslandLayoutConfig, IslandRegistrar, IslandViewContext, IslandViewContributor,
+        LayoutCommand, MainBottomPanel, MainCenterPanel, MainLeftPanel, MainRightPanel,
+        NetworkFetch, NetworkResponse, NetworkService, OverlayPanel, OverlayPlacement, PanelSlot,
+        ServiceError, ServiceFuture, ServiceRegistry, SetAnimationsEnabled, SetPanelSlotVisible,
+        Shortcut, StatusBarAlign, StatusBarItem, TerminalPanel, TerminalPanelEvent,
+        TerminalToolbarItem, ToggleCommandPalette, ToggleOverlay, TogglePanelSlot, TopBarAlign,
+        TopBarItem, bind_terminal_keys, bind_text_entry_keys,
     },
     theme::ThemePreset,
 };
@@ -194,7 +195,9 @@ impl Render for ExplorerView {
     }
 }
 
-struct ExplorerContributor;
+struct ExplorerContributor {
+    window_handle: gpui::AnyWindowHandle,
+}
 
 impl IslandViewContributor for ExplorerContributor {
     fn contributor_id(&self) -> &'static str {
@@ -229,7 +232,41 @@ impl IslandViewContributor for ExplorerContributor {
             selected: Some(1),
             actions: ctx.actions.clone(),
         });
-        registrar.register_main_left(MainLeftPanel::new("explorer", "Notes", view).icon(Icon::Folders));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let actions_for_file = ctx.actions.clone();
+        let file_tree = cx.new(|cx| {
+            FileTreePanel::with_config(
+                FileTreePanelConfig {
+                    root: Some(cwd),
+                    show_header: true,
+                    background_visible: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let tree_handle = self.window_handle;
+        cx.subscribe(&file_tree, move |_, event: &FileTreePanelEvent, cx| {
+            if let FileTreePanelEvent::OpenFile(path) = event {
+                let actions = actions_for_file.clone();
+                let line_text: SharedString =
+                    format!("OpenTreeFile: {}", gpui_glint::paths::display_path(path)).into();
+                let _ = cx.update_window(tree_handle, |_, window, cx| {
+                    actions.dispatch(AppendLogAction { line: line_text }, window, cx);
+                });
+            }
+        })
+        .detach();
+        registrar.register_main_left(
+            MainLeftPanel::new("files", "Files", file_tree)
+                .icon(Icon::Folder)
+                .order(-1),
+        );
+        registrar.register_main_left(
+            MainLeftPanel::new("explorer", "Notes", view)
+                .icon(Icon::Folders)
+                .order(0),
+        );
         registrar.register_icon_sidebar(
             IconSidebarItem::new("rail-explorer", "Toggle Notes", Icon::Folders)
                 .group(IconSidebarGroup::primary())
@@ -484,6 +521,63 @@ impl IslandViewContributor for ActivityConsoleContributor {
         let actions_for_hide = ctx.actions.clone();
         let actions_for_all_closed = ctx.actions.clone();
         let actions_for_open_file = ctx.actions.clone();
+        let git_cwd = cwd.clone();
+        let actions_for_git_close = ctx.actions.clone();
+        let actions_for_git_log = ctx.actions.clone();
+        let git_history = cx.new(|cx| {
+            GitHistoryPanel::with_config(
+                GitHistoryPanelConfig {
+                    root: Some(git_cwd),
+                    compare_branch: "main".into(),
+                    horizontal: true,
+                    show_header: true,
+                    background_visible: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let git_handle = self.window_handle;
+        cx.subscribe(&git_history, move |_, event: &GitHistoryPanelEvent, cx| {
+            match event {
+                GitHistoryPanelEvent::CloseRequested => {
+                    let actions = actions_for_git_close.clone();
+                    let _ = cx.update_window(git_handle, |_, window, cx| {
+                        actions.dispatch(
+                            SetPanelSlotVisible {
+                                slot: PanelSlot::MainBottom,
+                                visible: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                GitHistoryPanelEvent::OpenCommit(id) => {
+                    let actions = actions_for_git_log.clone();
+                    let line_text: SharedString = format!("OpenCommit: {id}").into();
+                    let _ = cx.update_window(git_handle, |_, window, cx| {
+                        actions.dispatch(AppendLogAction { line: line_text }, window, cx);
+                    });
+                }
+                GitHistoryPanelEvent::OpenFile { commit, path } => {
+                    let actions = actions_for_git_log.clone();
+                    let line_text: SharedString =
+                        format!("OpenFile: {commit} -> {path}").into();
+                    let _ = cx.update_window(git_handle, |_, window, cx| {
+                        actions.dispatch(AppendLogAction { line: line_text }, window, cx);
+                    });
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        registrar.register_main_bottom(
+            MainBottomPanel::new("git-history", "Git History", git_history)
+                .icon(Icon::Workflow)
+                .show_header(false)
+                .order(0),
+        );
         let terminal = cx.new(|cx| {
             let mut panel = TerminalPanel::new(cwd, cx);
             // Example host extension: register custom element + icon button in top-right toolbar.
@@ -968,7 +1062,12 @@ fn main() {
 
                     let layout = cx.new(|cx| {
                         let mut view = IslandLayout::with_config(config, services, cx);
-                        view.register_view(ExplorerContributor, cx);
+                        view.register_view(
+                            ExplorerContributor {
+                                window_handle: window.window_handle(),
+                            },
+                            cx,
+                        );
                         view.register_view(DetailWorkspaceContributor, cx);
                         view.register_view(
                             ActivityConsoleContributor {

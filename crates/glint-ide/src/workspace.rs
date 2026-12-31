@@ -46,7 +46,10 @@ use gpui::{
 };
 use gpui_glint::components::{
     Button, ButtonKind, ButtonSize, ChangeNavigation, ChangeNavigationEvent, CodeSelection,
-    FilePreview, FilePreviewEvent, GitGraph, GitGraphEvent, Icon, IconButton, PopupMenuAction,
+    FilePreview, FilePreviewEvent, FileTreeFuture, FileTreeLoadPage, FileTreeLoader,
+    FileTreePanel, FileTreePanelConfig, FileTreePanelEvent, GitHistoryFuture, GitHistoryLoadResult,
+    GitHistoryLoader, GitHistoryPanel, GitHistoryPanelConfig, GitHistoryPanelEvent,
+    GitHistoryQuery, GitHistoryToolbarItem, Icon, IconButton, PopupMenuAction,
     PopupMenuEntry, SegmentOption, SegmentedControl, Skeleton, island_corners, open_context_popup,
 };
 use gpui_glint::theme::ThemePreset;
@@ -202,18 +205,13 @@ pub struct DiffReviewMarker {
 
 pub struct ProjectFiles {
     pub(super) root: Option<PathBuf>,
-    tree: Entity<FilePreview>,
-    graph: Option<Entity<GitGraph>>,
+    tree: Entity<FileTreePanel>,
+    git_history: Option<Entity<GitHistoryPanel>>,
     changes: Option<Entity<ChangeNavigation>>,
     pub(super) search: project_search_panel::SearchPanelState,
     status_breadcrumb: Entity<gpui_glint::components::PathBreadcrumb>,
     _status_breadcrumb_subscription: gpui::Subscription,
     pub mode: ExplorerMode,
-    compare_branch: String,
-    history_limit: usize,
-    history_file: Option<String>,
-    history_file_paths: std::collections::HashMap<String, String>,
-    graph_task: Option<Task<()>>,
     changes_task: Option<Task<()>>,
     changes_watcher: Option<crate::changes_watcher::ChangesWatcher>,
     changes_watch_task: Option<Task<()>>,
@@ -234,10 +232,6 @@ pub struct ProjectFiles {
     stash_error: Option<String>,
     commit_state: Entity<GitCommitState>,
     _commit_subscriptions: Vec<gpui::Subscription>,
-    /// Git Graph commit-details loads. Kept apart from commit state so a
-    /// details request cannot make the commit button look busy, and so a graph
-    /// refresh cannot drop (and thereby cancel) a real commit in flight.
-    details_task: Option<Task<()>>,
     /// Narrow IDE-to-Agent bridge decoupling editor/panel actions from `AgentWorkspace`.
     bridge: Option<crate::bridge::AgentBridgeHandle>,
     servers: std::collections::BTreeMap<String, GoDefinitions>,
@@ -283,17 +277,13 @@ pub struct ProjectFiles {
     explorer_closing_until: Option<std::time::Instant>,
     explorer_maximum: std::cell::Cell<f32>,
     explorer_resize: Option<(gpui::Pixels, f32)>,
-    task: Option<Task<()>>,
-    tree_refresh_task: Option<Task<()>>,
     tree_refresh_pending: bool,
     file_reload_task: Option<Task<()>>,
     file_reload_pending: bool,
     diff_reload_task: Option<Task<()>>,
     diff_reload_pending: bool,
-    tree_git_task: Option<Task<()>>,
     tree_git_debounce: Option<Task<()>>,
     has_git_changes: bool,
-    directories: std::collections::HashMap<u64, Task<()>>,
     diff_style: gpui_glint::components::DiffStyle,
     diff_soft_wrap: bool,
     toc_style: gpui_glint::components::DocumentTocStyle,
@@ -444,22 +434,100 @@ impl ProjectFiles {
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let tree = cx.new(|cx| {
-            let mut view = FilePreview::new(cx).history_action(true);
-            view.set_standalone(true, cx);
-            view.set_expanded(true, cx);
-            view.set_content_only(true, cx);
-            view
-        });
-        cx.subscribe(&tree, |this, _, event: &FilePreviewEvent, cx| match event {
-            FilePreviewEvent::OpenRequested(path) => this.open(path.clone(), cx),
-            FilePreviewEvent::DirectoryRequested { path, request } => {
-                this.expand(path.clone(), *request, cx)
+        struct ProjectFileTreeLoader;
+
+        impl FileTreeLoader for ProjectFileTreeLoader {
+            fn read_directory(
+                &self,
+                root: PathBuf,
+                dir_path: String,
+            ) -> FileTreeFuture<FileTreeLoadPage> {
+                Box::pin(async move {
+                    let path = if ssh_project::is_remote(&root)
+                        && dir_path == root.to_string_lossy()
+                    {
+                        ssh_project::Remote::from_path(&root)?.directory
+                    } else {
+                        dir_path
+                    };
+                    let target = Target {
+                        root: Some(root),
+                        path,
+                        line: None,
+                        end_line: None,
+                    };
+                    match read(target).await? {
+                        (_, _, Loaded::Directory(entries, truncated)) => {
+                            Ok(FileTreeLoadPage { entries, truncated })
+                        }
+                        _ => Err("项目目录不可用".into()),
+                    }
+                })
             }
-            FilePreviewEvent::HistoryRequested { path } => {
+
+            fn load_git_statuses(
+                &self,
+                root: PathBuf,
+            ) -> FileTreeFuture<std::collections::HashMap<String, gpui_glint::components::TreeGitStatus>>
+            {
+                Box::pin(async move {
+                    if ssh_project::is_remote(&root) {
+                        return Ok(std::collections::HashMap::new());
+                    }
+                    workspace_diff::tree_git_statuses(&root)
+                })
+            }
+        }
+
+        let tree = cx.new(|cx| {
+            FileTreePanel::with_config(
+                FileTreePanelConfig {
+                    show_header: false,
+                    background_visible: false,
+                    history_action: true,
+                    auto_load: false,
+                    loader: Some(std::sync::Arc::new(ProjectFileTreeLoader)),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        cx.subscribe(&tree, |this, _, event: &FileTreePanelEvent, cx| match event {
+            FileTreePanelEvent::OpenFile(path) => this.open(path.clone(), cx),
+            FileTreePanelEvent::HistoryRequested { path } => {
                 this.show_file_history(path.clone(), cx);
             }
-            _ => {}
+            FileTreePanelEvent::GitStatusesUpdated { has_changes } => {
+                this.has_git_changes = *has_changes;
+                cx.notify();
+            }
+            FileTreePanelEvent::DirectoryRefreshed { silent, elapsed } => {
+                if *silent {
+                    let cooldown = crate::changes_watcher::cooldown_for_refresh(*elapsed);
+                    let next_until = std::time::Instant::now() + cooldown;
+                    this.changes_watch_cooldown_until = Some(
+                        this.changes_watch_cooldown_until
+                            .map_or(next_until, |existing| existing.max(next_until)),
+                    );
+                    if this.tree_refresh_pending {
+                        this.tree_refresh_pending = false;
+                        if let Some(watcher) = &this.changes_watcher {
+                            watcher.wake_tree();
+                        }
+                    }
+                }
+                if let Some(index) = this
+                    .active
+                    .filter(|index| matches!(this.documents[*index].view, DocumentView::File(_)))
+                {
+                    let path = this.documents[index].path.clone();
+                    this.tree.update(cx, |view, cx| {
+                        view.set_selected_path(path, cx);
+                    });
+                }
+                cx.notify();
+            }
+            FileTreePanelEvent::RevealInProject { .. } => {}
         })
         .detach();
         let search = project_search_panel::SearchPanelState::new(cx);
@@ -507,17 +575,12 @@ impl ProjectFiles {
         let mut this = Self {
             root: None,
             tree,
-            graph: None,
+            git_history: None,
             changes: None,
             search,
             status_breadcrumb,
             _status_breadcrumb_subscription: status_breadcrumb_subscription,
             mode: ExplorerMode::Tree,
-            compare_branch: "master".into(),
-            history_limit: git_project::DEFAULT_HISTORY_LIMIT,
-            history_file: None,
-            history_file_paths: Default::default(),
-            graph_task: None,
             changes_task: None,
             changes_watcher: None,
             changes_watch_task: None,
@@ -538,7 +601,6 @@ impl ProjectFiles {
             stash_error: None,
             commit_state: commit_state.clone(),
             _commit_subscriptions: Vec::new(),
-            details_task: None,
             bridge: None,
             servers: Default::default(),
             tools: Default::default(),
@@ -583,17 +645,13 @@ impl ProjectFiles {
             explorer_closing_until: None,
             explorer_maximum: std::cell::Cell::new(EXPLORER_MAX_WIDTH),
             explorer_resize: None,
-            task: None,
-            tree_refresh_task: None,
             tree_refresh_pending: false,
             file_reload_task: None,
             file_reload_pending: false,
             diff_reload_task: None,
             diff_reload_pending: false,
-            tree_git_task: None,
             tree_git_debounce: None,
             has_git_changes: false,
-            directories: Default::default(),
             diff_style: gpui_glint::components::DiffStyle::default(),
             diff_soft_wrap: false,
             toc_style: gpui_glint::components::DocumentTocStyle::default(),
