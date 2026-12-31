@@ -5,17 +5,33 @@ pub(crate) use glint_mdeditor::{MarkdownWorkspace, bind_workspace_keys};
 pub(super) const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     id: "glint.markdown",
     home: Route::Markdown,
+    #[cfg(feature = "agent")]
     split_fallback: Route::Agent(glint_agent::Page::Chat),
+    #[cfg(not(feature = "agent"))]
+    split_fallback: Route::Settings,
     window_title: None,
     register: |registry| registry.register(glint_mdeditor::NAVIGATION, |_| Route::Markdown),
     mount: factory,
 };
 
 fn factory(services: &Services, shell: ShellRenderer) -> ViewFactory {
-    let send = services.send_to_agent();
+    #[cfg(feature = "agent")]
+    let send = {
+        let navigate = services.navigate.clone();
+        let agent = services.agent.clone();
+        std::rc::Rc::new(move |title: String, content: String, window: &mut Window, cx: &mut App| {
+            navigate(Route::Agent(glint_agent::Page::Chat), window, cx);
+            agent.update(cx, |agent, cx| {
+                agent.attach_document_context(&title, &content, window, cx)
+            });
+        })
+    };
+    #[cfg(not(feature = "agent"))]
+    let _ = services;
     Box::new(move |cx| {
         cx.new(|cx| {
             let mut markdown = MarkdownWorkspace::hosted(shell, cx);
+            #[cfg(feature = "agent")]
             markdown.set_send_to_agent(send);
             #[cfg(target_os = "windows")]
             markdown.set_register_default_app(std::rc::Rc::new(|_, _| {
@@ -54,6 +70,7 @@ pub(crate) fn connect(host: &mut Workbench, cx: &mut Context<Workbench>) {
             let content_width = markdown.read(cx).host_content_width();
             if content_width != this.content_width {
                 this.content_width = content_width;
+                #[cfg(feature = "agent")]
                 this.agent.update(cx, |agent, cx| {
                     agent.set_host_content_width(content_width, cx)
                 });

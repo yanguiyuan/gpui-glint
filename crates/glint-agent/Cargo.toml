@@ -14,7 +14,6 @@ boa_engine.workspace = true
 boa_gc.workspace = true
 glint-runtime.workspace = true
 glint-ide.workspace = true
-glint-vault.workspace = true
 gpui-glint.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
@@ -57,9 +56,6 @@ tracing.workspace = true
 glint-ide = { workspace = true, features = ["test-utils"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-
-[target.'cfg(target_os = "windows")'.build-dependencies]
-winresource = "0.1"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui-glint = { workspace = true, features = ["webview"] }

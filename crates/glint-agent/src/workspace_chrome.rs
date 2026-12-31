@@ -453,7 +453,7 @@ impl AgentWorkspace {
                 format!("设置  ›  {}", self.provider_settings.section.title()),
                 self.theme(cx).name(),
             ),
-            Page::Vault => self.vault.read(cx).status_bar(),
+            Page::Vault => self.vault.status_bar(cx),
         })
     }
 
@@ -899,7 +899,7 @@ impl Render for AgentWorkspace {
                     } else if self.page == crate::Page::Partners {
                         self.partners_ui.render(cx)
                     } else if self.page == crate::Page::Vault {
-                        div().size_full().child(self.vault.clone())
+                        div().size_full().child(self.vault.view())
                     } else if self.page == crate::Page::Settings {
                         self.settings_page(cx)
                     } else if self.page == crate::Page::Calendar {

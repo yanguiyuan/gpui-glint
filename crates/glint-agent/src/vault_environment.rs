@@ -1,8 +1,9 @@
+use glint_platform::vault::{VaultEntrySummary, VaultEnvironment};
 use std::sync::Mutex;
 
-static ENVIRONMENT: Mutex<Option<glint_vault::Environment>> = Mutex::new(None);
+static ENVIRONMENT: Mutex<Option<VaultEnvironment>> = Mutex::new(None);
 
-pub fn bind(environment: glint_vault::Environment) {
+pub fn bind(environment: VaultEnvironment) {
     *ENVIRONMENT.lock().unwrap() = Some(environment);
 }
 
@@ -21,7 +22,7 @@ pub fn list_entries(arguments: &serde_json::Value) -> Result<String, String> {
 }
 
 fn list_from(
-    environment: Option<&glint_vault::Environment>,
+    environment: Option<&VaultEnvironment>,
     arguments: &serde_json::Value,
 ) -> Result<String, String> {
     #[derive(serde::Deserialize)]
@@ -52,7 +53,7 @@ fn list_from(
 }
 
 fn page(
-    entries: Vec<glint_vault::EntrySummary>,
+    entries: Vec<VaultEntrySummary>,
     query: &str,
     offset: usize,
     limit: usize,
@@ -87,7 +88,7 @@ mod tests {
     #[test]
     fn search_and_pagination_include_entries_without_environment_names() {
         let entries: Vec<_> = (0..3)
-            .map(|index| glint_vault::EntrySummary {
+            .map(|index| VaultEntrySummary {
                 id: format!("id-{index}"),
                 title: format!("Work {index}"),
                 username: "alice@example.com".into(),
@@ -124,7 +125,7 @@ mod tests {
     #[test]
     fn unavailable_locked_and_invalid_queries_are_explicit() {
         assert!(list_from(None, &json!({})).is_err());
-        let environment = glint_vault::Environment::default();
+        let environment = VaultEnvironment::default();
         let result: serde_json::Value =
             serde_json::from_str(&list_from(Some(&environment), &json!({})).unwrap()).unwrap();
         assert_eq!(result["status"], "locked");

@@ -72,7 +72,7 @@ pub struct ApiView {
     pub(super) preferred_light_theme: ThemePreset,
     pub(super) preferred_dark_theme: ThemePreset,
 
-    pub(super) vault: Entity<glint_vault::VaultPage>,
+    pub(super) vault: glint_platform::vault::VaultHandle,
     pub(super) host_owns_vault: bool,
     pub(super) current_collection: usize,
     pub(super) current_directory: String,
@@ -258,7 +258,7 @@ impl ApiView {
     pub(super) fn with_workspace_vault(
         storage: storage::Store,
         data: storage::Workspace,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let workspace_list = storage.workspaces().expect("无法读取工作区列表");
@@ -303,7 +303,7 @@ impl ApiView {
         mut data: storage::Workspace,
         workspace_list: Vec<storage::WorkspaceInfo>,
         plugin_host: Entity<glint_plugin_host::PluginHost>,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let migrated_proxies = data.migrate_proxies();
@@ -554,13 +554,18 @@ impl ApiView {
             cx.new(|cx| environment_ui::EnvironmentSidebar::new(variables.clone(), cx));
         let host_owns_vault = vault.is_some();
         let vault = vault.unwrap_or_else(|| {
-            cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), cx))
+            glint_platform::vault::VaultHandle::unavailable(cx)
         });
-        subscriptions.push(cx.observe(&vault, |this, _, cx| {
-            if this.page == crate::Page::Vault {
-                cx.notify();
-            }
-        }));
+        {
+            let weak_self = cx.weak_entity();
+            subscriptions.push(vault.observe(cx, move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    if this.page == crate::Page::Vault {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         let mcp_history = {
             let wb_store = cx.weak_entity();
             let store: mcp_history_ui::StoreAccess = std::rc::Rc::new(move |cx, f| {
@@ -929,20 +934,22 @@ impl ApiView {
             }));
         this.subscriptions.push(cx.observe_self(|this, cx| {
             if !this.host_owns_vault {
-                this.vault.update(cx, |vault, cx| {
-                    vault.set_visible(this.page == crate::Page::Vault, cx);
-                });
+                this.vault.set_visible(this.page == crate::Page::Vault, cx);
             }
         }));
-        this.subscriptions.push(cx.subscribe(
-            &this.vault,
-            |this, _, _: &glint_vault::VaultEvent, cx| {
-                if !this.host_owns_vault {
-                    this.page = crate::Page::Vault;
-                    cx.notify();
-                }
-            },
-        ));
+        {
+            let weak_self = cx.weak_entity();
+            if let Some(sub) = this.vault.subscribe_navigation(cx, move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    if !this.host_owns_vault {
+                        this.page = crate::Page::Vault;
+                        cx.notify();
+                    }
+                });
+            }) {
+                this.subscriptions.push(sub);
+            }
+        }
         this
     }
 

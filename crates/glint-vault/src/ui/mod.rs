@@ -67,7 +67,101 @@ pub struct VaultPage {
     _subscriptions: Vec<Subscription>,
 }
 impl gpui::EventEmitter<VaultEvent> for VaultPage {}
+
+struct VaultPageAdapter(Entity<VaultPage>);
+
+fn entry_to_secret(entry: &crate::store::Entry) -> glint_platform::vault::VaultEntrySecret {
+    glint_platform::vault::VaultEntrySecret {
+        id: entry.id.clone(),
+        title: entry.title.clone(),
+        username: entry.username.clone(),
+        website: entry.website.clone(),
+        env_identifier: entry.env_identifier.clone(),
+        password: entry.password.clone(),
+        notes: entry.notes.clone(),
+        updated_at: entry.updated_at.clone(),
+    }
+}
+
+impl glint_platform::vault::VaultViewAdapter for VaultPageAdapter {
+    fn view(&self) -> gpui::AnyView {
+        self.0.clone().into()
+    }
+
+    fn environment(&self, cx: &gpui::App) -> glint_platform::vault::VaultEnvironment {
+        self.0.read(cx).environment()
+    }
+
+    fn status_bar(&self, cx: &gpui::App) -> gpui_glint::components::WorkspaceStatusBar {
+        self.0.read(cx).status_bar()
+    }
+
+    fn is_unlocked(&self, cx: &gpui::App) -> bool {
+        self.0.read(cx).is_unlocked()
+    }
+
+    fn is_initialized(&self, cx: &gpui::App) -> bool {
+        self.0.read(cx).is_initialized()
+    }
+
+    fn no_master_password_enabled(&self, cx: &gpui::App) -> bool {
+        self.0.read(cx).no_master_password_enabled()
+    }
+
+    fn unlocked_entries(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Vec<glint_platform::vault::VaultEntrySecret>> {
+        self.0
+            .read(cx)
+            .unlocked_entries()
+            .map(|entries| entries.iter().map(entry_to_secret).collect())
+    }
+
+    fn set_visible(&self, visible: bool, cx: &mut gpui::App) {
+        self.0.update(cx, |vault, cx| vault.set_visible(visible, cx));
+    }
+
+    fn lock(&self, cx: &mut gpui::App) {
+        self.0.update(cx, |vault, cx| vault.lock(cx));
+    }
+
+    fn unlock_passwordless_now(&self, cx: &mut gpui::App) {
+        self.0
+            .update(cx, |vault, cx| vault.unlock_passwordless_now(cx));
+    }
+
+    fn request_navigation(&self, cx: &mut gpui::App) {
+        self.0.update(cx, |vault, cx| vault.request_navigation(cx));
+    }
+
+    fn set_no_master_password(&self, enabled: bool, cx: &mut gpui::App) {
+        self.0
+            .update(cx, |vault, cx| vault.set_no_master_password(enabled, cx));
+    }
+
+    fn observe(
+        &self,
+        cx: &mut gpui::App,
+        mut callback: Box<dyn FnMut(&mut gpui::App) + 'static>,
+    ) -> Subscription {
+        cx.observe(&self.0, move |_, cx| callback(cx))
+    }
+
+    fn subscribe_navigation(
+        &self,
+        cx: &mut gpui::App,
+        mut callback: Box<dyn FnMut(&mut gpui::App) + 'static>,
+    ) -> Option<Subscription> {
+        Some(cx.subscribe(&self.0, move |_, _: &VaultEvent, cx| callback(cx)))
+    }
+}
+
 impl VaultPage {
+    pub fn handle(entity: Entity<Self>) -> glint_platform::vault::VaultHandle {
+        glint_platform::vault::VaultHandle::new(VaultPageAdapter(entity))
+    }
+
     pub fn environment(&self) -> crate::Environment {
         self.environment.clone()
     }
@@ -203,8 +297,15 @@ impl VaultPage {
     }
 
     fn sync_environment(&self) {
-        self.environment
-            .replace(self.vault.as_ref().map(Vault::entries).unwrap_or(&[]));
+        let secrets: Vec<glint_platform::vault::VaultEntrySecret> = self
+            .vault
+            .as_ref()
+            .map(Vault::entries)
+            .unwrap_or(&[])
+            .iter()
+            .map(entry_to_secret)
+            .collect();
+        self.environment.replace(&secrets);
     }
 
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {

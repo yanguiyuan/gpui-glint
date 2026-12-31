@@ -1,8 +1,10 @@
 //! Encrypted local storage and a native page shared by standalone and host apps.
 pub mod browser;
-mod environment;
 pub mod store;
-pub use environment::{EntrySummary, Environment};
+pub use glint_platform::vault::{
+    VaultEntrySecret, VaultEntrySummary as EntrySummary, VaultEnvironment as Environment,
+    VaultHandle,
+};
 mod ui;
 pub use ui::{VAULT_SETTINGS_ITEM_ID, VaultEvent, VaultPage, VaultSettingsContributor};
 

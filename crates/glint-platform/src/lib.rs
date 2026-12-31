@@ -6,6 +6,8 @@ pub mod item;
 pub mod panes;
 pub mod resource;
 pub mod snapshot;
+pub mod vault;
+mod vault_ui;
 pub mod workspace;
 
 use gpui_glint::components::Icon;

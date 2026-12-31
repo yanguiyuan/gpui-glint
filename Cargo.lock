@@ -3340,7 +3340,6 @@ dependencies = [
  "glint-ide",
  "glint-platform",
  "glint-runtime",
- "glint-vault",
  "gpui-ce",
  "gpui-glint",
  "gpui_ce_platform",
@@ -3371,7 +3370,6 @@ dependencies = [
  "tracing",
  "ttf-parser",
  "uuid",
- "winresource",
  "woff2-patched",
 ]
 
@@ -3392,7 +3390,6 @@ dependencies = [
  "glint-plugin-host",
  "glint-plugin-registry",
  "glint-runtime",
- "glint-vault",
  "gpui-ce",
  "gpui-glint",
  "gpui_ce_platform",
@@ -3419,7 +3416,6 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
- "winresource",
  "x509-parser",
 ]
 
@@ -3518,6 +3514,7 @@ dependencies = [
  "gpui-glint",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -3668,6 +3665,7 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "getrandom 0.3.4",
+ "glint-platform",
  "glint-runtime",
  "gpui-ce",
  "gpui-glint",

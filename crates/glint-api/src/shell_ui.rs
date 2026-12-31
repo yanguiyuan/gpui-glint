@@ -7,7 +7,7 @@ impl ApiView {
         use crate::Page;
         use gpui_glint::components::WorkspaceStatusBar as Bar;
         match self.page {
-            Page::Vault => self.vault.read(cx).status_bar(),
+            Page::Vault => self.vault.status_bar(cx),
             Page::Environments => Bar::text(
                 format!(
                     "环境管理  ›  {}",
@@ -687,7 +687,7 @@ impl Render for ApiView {
             .min_w_0()
             .flex()
             .child(if self.page == crate::Page::Vault {
-                div().size_full().child(self.vault.clone()).into_any_element()
+                div().size_full().child(self.vault.view()).into_any_element()
             } else if self.page == crate::Page::Proxies {
                 div().size_full().child(self.proxy.clone()).into_any_element()
             } else if self.page == crate::Page::Mcp {

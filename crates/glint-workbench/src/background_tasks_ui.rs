@@ -2,6 +2,7 @@ use super::*;
 use gpui_glint::components::{BackgroundTask, BackgroundTasksMenu};
 use std::time::{Duration, Instant};
 
+#[allow(dead_code)]
 const THROTTLE_INTERVAL: Duration = Duration::from_millis(150);
 
 pub(super) enum BackgroundTasksEvent {
@@ -12,8 +13,11 @@ pub(super) enum BackgroundTasksEvent {
 impl EventEmitter<BackgroundTasksEvent> for BackgroundTasksView {}
 
 pub(super) struct BackgroundTasksView {
+    #[cfg(feature = "api")]
     api: gpui::WeakEntity<glint_api::ApiView>,
+    #[cfg(feature = "agent")]
     agent: gpui::WeakEntity<glint_agent::AgentWorkspace>,
+    #[cfg(feature = "apps")]
     apps: Option<gpui::WeakEntity<glint_app::Applications>>,
     open: bool,
     cached_tasks: Vec<BackgroundTask>,
@@ -24,13 +28,17 @@ pub(super) struct BackgroundTasksView {
 
 impl BackgroundTasksView {
     fn collect_snapshot(&self, cx: &App) -> Vec<BackgroundTask> {
+        #[allow(unused_mut)]
         let mut tasks = Vec::new();
+        let _ = cx;
+        #[cfg(feature = "agent")]
         if let Some(agent) = self.agent.upgrade() {
             for mut task in agent.read(cx).background_tasks(cx) {
                 task.id = format!("agent/{}", task.id);
                 tasks.push(task);
             }
         }
+        #[cfg(feature = "api")]
         if let Some(api) = self.api.upgrade() {
             let api_ref = api.read(cx);
             for mut task in api_ref.background_tasks(cx) {
@@ -38,6 +46,7 @@ impl BackgroundTasksView {
                 tasks.push(task);
             }
         }
+        #[cfg(feature = "apps")]
         if let Some(apps) = self.apps.as_ref().and_then(|a| a.upgrade()) {
             for mut task in apps.read(cx).background_tasks() {
                 task.id = format!("apps/{}", task.id);
@@ -57,6 +66,7 @@ impl BackgroundTasksView {
         }
     }
 
+    #[allow(dead_code)]
     fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
         if self.open || self.last_refresh.elapsed() >= THROTTLE_INTERVAL {
             self.refresh_now(cx);
@@ -75,6 +85,7 @@ impl BackgroundTasksView {
         }));
     }
 
+    #[cfg(feature = "apps")]
     pub(super) fn set_apps(
         &mut self,
         apps: Entity<glint_app::Applications>,
@@ -91,21 +102,26 @@ impl BackgroundTasksView {
     }
 
     pub(super) fn new(
-        api: Entity<glint_api::ApiView>,
-        agent: Entity<glint_agent::AgentWorkspace>,
+        #[cfg(feature = "api")] api: Entity<glint_api::ApiView>,
+        #[cfg(feature = "agent")] agent: Entity<glint_agent::AgentWorkspace>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
-            cx.observe(&api, |this, _, cx| {
-                this.schedule_refresh(cx);
-            }),
-            cx.observe(&agent, |this, _, cx| {
-                this.schedule_refresh(cx);
-            }),
-        ];
+        #[allow(unused_mut)]
+        let mut subscriptions = Vec::new();
+        #[cfg(feature = "api")]
+        subscriptions.push(cx.observe(&api, |this, _, cx| {
+            this.schedule_refresh(cx);
+        }));
+        #[cfg(feature = "agent")]
+        subscriptions.push(cx.observe(&agent, |this, _, cx| {
+            this.schedule_refresh(cx);
+        }));
         let mut this = Self {
+            #[cfg(feature = "api")]
             api: api.downgrade(),
+            #[cfg(feature = "agent")]
             agent: agent.downgrade(),
+            #[cfg(feature = "apps")]
             apps: None,
             open: false,
             cached_tasks: Vec::new(),

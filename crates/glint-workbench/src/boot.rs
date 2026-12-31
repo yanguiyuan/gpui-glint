@@ -151,8 +151,11 @@ impl WorkbenchHost {
         if !can_close {
             return false;
         }
-        let api = app.read(cx).api.clone();
-        api.update(cx, |api, cx| api.flush(cx));
+        #[cfg(feature = "api")]
+        {
+            let api = app.read(cx).api.clone();
+            api.update(cx, |api, cx| api.flush(cx));
+        }
         #[cfg(feature = "markdown")]
         {
             let markdown = app.read(cx).views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown);
@@ -162,20 +165,32 @@ impl WorkbenchHost {
         true
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "agent"))]
     pub(super) fn ensure_ready_agent(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<glint_agent::AgentWorkspace> {
         if !matches!(self.state, WorkbenchState::Ready(_)) {
+            #[cfg(feature = "api")]
             let api = glint_api::preload_workbench();
             let agent = glint_agent::preload_workspace();
+            #[cfg(feature = "api")]
             let plugins = glint_plugin_host::preload(
                 glint_api::bundled_plugins(),
                 std::sync::Arc::new(glint_api::validate_plugin_manifest),
             );
-            self.finish_boot(api, agent, plugins, window, cx);
+            #[cfg(not(feature = "api"))]
+            let plugins = glint_plugin_host::preload(Vec::new(), std::sync::Arc::new(|_| Ok(())));
+            let preloaded = (|| -> Result<application::Preloaded, String> {
+                Ok(application::Preloaded {
+                    #[cfg(feature = "api")]
+                    api: api?,
+                    agent,
+                    plugins: plugins?,
+                })
+            })();
+            self.finish_boot(preloaded, window, cx);
         }
         let WorkbenchState::Ready(app) = &self.state else {
             panic!("Glint Workbench 初始化失败");

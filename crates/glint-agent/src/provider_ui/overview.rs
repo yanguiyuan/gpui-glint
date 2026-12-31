@@ -684,10 +684,9 @@ impl AgentWorkspace {
                 .render()
             }
             Section::Vault => {
-                let vault_state = self.vault.read(cx);
-                let unlocked = vault_state.is_unlocked();
-                let initialized = vault_state.is_initialized();
-                let no_master = vault_state.no_master_password_enabled();
+                let unlocked = self.vault.is_unlocked(cx);
+                let initialized = self.vault.is_initialized(cx);
+                let no_master = self.vault.no_master_password_enabled(cx);
                 let status_label = if unlocked {
                     "已解锁"
                 } else if initialized {
@@ -735,15 +734,13 @@ impl AgentWorkspace {
                                 .render()
                                 .debug_selector(|| "settings-vault-action".into())
                                 .on_click(move |_, _, cx| {
-                                    vault_entity.update(cx, |vault, cx| {
-                                        if vault.is_unlocked() {
-                                            vault.lock(cx);
-                                        } else if vault.no_master_password_enabled() {
-                                            vault.unlock_passwordless_now(cx);
-                                        } else {
-                                            vault.request_navigation(cx);
-                                        }
-                                    });
+                                    if vault_entity.is_unlocked(cx) {
+                                        vault_entity.lock(cx);
+                                    } else if vault_entity.no_master_password_enabled(cx) {
+                                        vault_entity.unlock_passwordless_now(cx);
+                                    } else {
+                                        vault_entity.request_navigation(cx);
+                                    }
                                 }),
                             ),
                     )
@@ -755,18 +752,13 @@ impl AgentWorkspace {
                                     .checked(no_master)
                                     .theme(theme)
                                     .on_change(move |enabled, _, cx| {
-                                        let needs_vault_page = vault_toggle.update(
-                                            cx,
-                                            |vault, cx| {
-                                                vault.set_no_master_password(enabled, cx);
-                                                let needs_nav = (enabled && !vault.is_unlocked())
-                                                    || (!enabled && vault.is_unlocked());
-                                                if needs_nav {
-                                                    vault.request_navigation(cx);
-                                                }
-                                                needs_nav
-                                            },
-                                        );
+                                        vault_toggle.set_no_master_password(enabled, cx);
+                                        let needs_vault_page = (enabled
+                                            && !vault_toggle.is_unlocked(cx))
+                                            || (!enabled && vault_toggle.is_unlocked(cx));
+                                        if needs_vault_page {
+                                            vault_toggle.request_navigation(cx);
+                                        }
                                         if needs_vault_page {
                                             let _ = workspace_weak.update(cx, |this, cx| {
                                                 if !this.host_owns_vault {

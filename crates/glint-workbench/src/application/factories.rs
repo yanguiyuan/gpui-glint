@@ -6,44 +6,70 @@ use std::rc::Rc;
 type Navigate = Rc<dyn Fn(Route, &mut Window, &mut App)>;
 
 pub(crate) struct Services {
+    #[cfg(feature = "agent")]
     pub agent: Entity<glint_agent::AgentWorkspace>,
+    #[cfg(feature = "api")]
     pub api: Entity<glint_api::ApiView>,
+    #[cfg(all(feature = "vault", not(feature = "api")))]
+    pub vault: Entity<glint_vault::VaultPage>,
     pub plugins: Entity<glint_plugin_host::PluginHost>,
+    #[allow(dead_code)]
     pub navigate: Navigate,
 }
 
 impl Services {
-    pub(super) fn send_to_agent(&self) -> glint_req::SendToAgentHandler {
-        let navigate = self.navigate.clone();
-        let agent = self.agent.clone();
-        Rc::new(move |title, content, window, cx| {
-            navigate(Route::Agent(glint_agent::Page::Chat), window, cx);
-            agent.update(cx, |agent, cx| {
-                agent.attach_document_context(&title, &content, window, cx)
-            });
-        })
+    #[cfg(any(feature = "req", feature = "web"))]
+    pub(super) fn send_to_agent(
+        &self,
+    ) -> Rc<dyn Fn(String, String, &mut Window, &mut App)> {
+        #[cfg(feature = "agent")]
+        {
+            let navigate = self.navigate.clone();
+            let agent = self.agent.clone();
+            Rc::new(move |title, content, window, cx| {
+                navigate(Route::Agent(glint_agent::Page::Chat), window, cx);
+                agent.update(cx, |agent, cx| {
+                    agent.attach_document_context(&title, &content, window, cx)
+                });
+            })
+        }
+        #[cfg(not(feature = "agent"))]
+        {
+            Rc::new(|_, _, _, _| {})
+        }
     }
 
-    fn open_plugins(&self) -> glint_req::OpenPluginsHandler {
+    #[cfg(any(feature = "req", feature = "web"))]
+    fn open_plugins(&self) -> Rc<dyn Fn(&mut Window, &mut App)> {
         let navigate = self.navigate.clone();
         Rc::new(move |window, cx| navigate(Route::Plugins, window, cx))
     }
 }
 
+#[cfg(feature = "agent")]
 pub(super) fn agent(services: &Services, _: ShellRenderer) -> ViewFactory {
     let view = services.agent.clone();
     Box::new(move |_| view.into())
 }
 
+#[cfg(feature = "api")]
 pub(super) fn api(services: &Services, _: ShellRenderer) -> ViewFactory {
     let view = services.api.clone();
     Box::new(move |_| view.into())
 }
 
+#[cfg(all(feature = "vault", not(feature = "api")))]
+pub(super) fn vault(services: &Services, _: ShellRenderer) -> ViewFactory {
+    let view = services.vault.clone();
+    Box::new(move |_| view.into())
+}
+
+#[cfg(feature = "db")]
 pub(super) fn db(_: &Services, shell: ShellRenderer) -> ViewFactory {
     Box::new(move |cx| cx.new(|cx| glint_db::DbWorkspace::hosted(shell, cx)).into())
 }
 
+#[cfg(feature = "req")]
 pub(super) fn req(services: &Services, shell: ShellRenderer) -> ViewFactory {
     let send = services.send_to_agent();
     let open = services.open_plugins();
@@ -63,10 +89,12 @@ pub(super) fn req(services: &Services, shell: ShellRenderer) -> ViewFactory {
     })
 }
 
+#[cfg(all(feature = "review", feature = "agent"))]
 struct WorkbenchReviewBridge {
     navigate: Navigate,
     agent: Entity<glint_agent::AgentWorkspace>,
 }
+#[cfg(all(feature = "review", feature = "agent"))]
 impl glint_review::ReviewAgentBridge for WorkbenchReviewBridge {
     fn active_project_root(&self, cx: &App) -> Option<std::path::PathBuf> {
         self.agent.read(cx).active_browser_project_root(cx)
@@ -127,12 +155,18 @@ impl glint_review::ReviewAgentBridge for WorkbenchReviewBridge {
     }
 }
 
+#[cfg(feature = "review")]
 pub(super) fn review(services: &Services, shell: ShellRenderer) -> ViewFactory {
+    #[cfg(feature = "agent")]
     let agent = services.agent.clone();
+    #[cfg(feature = "agent")]
     let navigate = services.navigate.clone();
+    #[cfg(not(feature = "agent"))]
+    let _ = services;
     Box::new(move |cx| {
         cx.new(|cx| {
             let mut review = glint_review::ReviewWorkspace::hosted(shell, cx);
+            #[cfg(feature = "agent")]
             review.set_bridge(Rc::new(WorkbenchReviewBridge { navigate, agent }), cx);
             review
         })
@@ -148,20 +182,24 @@ pub(super) fn settings(_: &Services, shell: ShellRenderer) -> ViewFactory {
 }
 
 pub(super) fn plugins(services: &Services, shell: ShellRenderer) -> ViewFactory {
+    #[cfg(feature = "api")]
     let api = services.api.clone();
     let plugin_host = services.plugins.clone();
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "agent"))]
     let agent = services.agent.clone();
     Box::new(move |cx| {
+        #[cfg(feature = "api")]
         let extensions = glint_api::ApiView::plugin_manager_extensions(&api);
+        #[cfg(not(feature = "api"))]
+        let extensions = Default::default();
         let host = plugin_host;
         let page = cx.new(|cx| {
             let mut ws = glint_plugin_host::PluginWorkspace::new(host, extensions, cx);
             ws.set_host_shell(shell);
-            ws.set_show_agent_approval(true);
+            ws.set_show_agent_approval(cfg!(feature = "agent"));
             ws
         });
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "agent"))]
         {
             let page_owner = page.downgrade();
             let panel = cx.new(|cx| {
@@ -184,18 +222,24 @@ pub(super) fn plugins(services: &Services, shell: ShellRenderer) -> ViewFactory 
     })
 }
 
+#[cfg(feature = "apps")]
 pub(super) fn apps(services: &Services, shell: ShellRenderer) -> ViewFactory {
     let plugins = services.plugins.clone();
+    #[cfg(feature = "agent")]
     let agent = services.agent.clone();
     Box::new(move |cx| {
         let tools = plugins.read(cx).managed_app_plugins();
+        #[cfg(feature = "agent")]
         let root = agent.read(cx).active_project_path();
+        #[cfg(not(feature = "agent"))]
+        let root = None;
         let apps = cx.new(|cx| glint_app::Applications::new(shell, tools, cx));
         apps.update(cx, |page, cx| page.set_workspace_root(root, cx));
         apps.into()
     })
 }
 
+#[cfg(feature = "web")]
 pub(super) fn web(services: &Services, shell: ShellRenderer) -> ViewFactory {
     let send = services.send_to_agent();
     let open = services.open_plugins();
@@ -213,6 +257,7 @@ pub(super) fn web(services: &Services, shell: ShellRenderer) -> ViewFactory {
     })
 }
 
+#[cfg(feature = "web")]
 pub(crate) fn web_tweaks(
     plugins: &glint_plugin_host::PluginHost,
 ) -> Vec<glint_web::model::WebTweakSpec> {

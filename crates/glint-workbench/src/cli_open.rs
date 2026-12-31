@@ -266,6 +266,7 @@ pub fn start_ipc_listener(
     ))
 }
 
+#[allow(dead_code)]
 pub fn try_forward_to_running(endpoint_path: &Path, paths: &[PathBuf]) -> bool {
     let Ok(content) = std::fs::read_to_string(endpoint_path) else {
         return false;

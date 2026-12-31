@@ -44,6 +44,14 @@ fn main() -> Result<()> {
                 audit.dependency(name, dep["name"].as_str().unwrap());
             }
         }
+        for target in package["targets"].as_array().unwrap() {
+            let is_bin = target["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|k| k == "bin"));
+            if is_bin {
+                audit.binary(name, target["name"].as_str().unwrap());
+            }
+        }
         let src = Path::new(package["manifest_path"].as_str().unwrap()).with_file_name("src");
         for file in WalkDir::new(&src) {
             let file = file?;
@@ -80,6 +88,22 @@ fn host(name: &str) -> bool {
 }
 
 impl Audit {
+    fn binary(&mut self, package: &str, target_name: &str) {
+        // Only glint-workbench ships a desktop GUI binary; non-GUI helper/CLI/server
+        // tools remain allowed explicitly.
+        let allowed = matches!(
+            (package, target_name),
+            ("glint-workbench", "glint-workbench")
+                | ("glint-vault", "glint-vault-host")
+                | ("glint-plugin-cli", "glint-pluginctl")
+                | ("glint-plugin-server", "glint-plugin-server")
+        );
+        if !allowed {
+            self.findings
+                .insert(format!("standalone-bin {package} {target_name}"));
+        }
+    }
+
     fn dependency(&mut self, from: &str, to: &str) {
         if from == "glint-workbench" || to == "glint-runtime" {
             return;

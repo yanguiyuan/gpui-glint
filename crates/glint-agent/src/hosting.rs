@@ -136,7 +136,7 @@ impl AgentWorkspace {
 
     pub fn hosted_with_vault(
         shell: gpui_glint::components::ShellRenderer,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::with_path_vault(history_path(), vault, cx);
@@ -147,7 +147,7 @@ impl AgentWorkspace {
     pub fn hosted_with_preloaded(
         shell: gpui_glint::components::ShellRenderer,
         preloaded: PreloadedAgent,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::with_preloaded_vault(preloaded, vault, cx);
@@ -531,9 +531,7 @@ mod tests {
             r#"{"providers":[],"active":null,"active_model":""}"#,
         )
         .unwrap();
-        let vault = cx.new(|cx| {
-            glint_vault::VaultPage::new(directory.path().join("vault"), cx)
-        });
+        let vault = cx.update(|cx| glint_platform::vault::VaultHandle::unavailable(cx));
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = AgentWorkspace::with_path_vault(
                 directory.path().join("sessions.json"),

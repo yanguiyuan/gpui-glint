@@ -112,7 +112,7 @@ impl WorkbenchStateFile {
         let secondary = self.secondary_route.as_deref().and_then(route_from_id);
         let active = primary
             .or(secondary)
-            .unwrap_or(Route::Agent(glint_agent::Page::Chat));
+            .unwrap_or_else(crate::navigation::default_home_route);
         (
             active,
             secondary.filter(|other| other.module() != active.module()),
@@ -174,7 +174,9 @@ impl WorkbenchStateFile {
 pub fn route_to_id(route: Route) -> &'static str {
     // Both historical subpages have dedicated IDs despite sharing a rail item.
     match route {
+        #[cfg(feature = "agent")]
         Route::Agent(glint_agent::Page::Vault) => "agent:vault",
+        #[cfg(feature = "api")]
         Route::Api(glint_api::Page::Plugins) => "api:plugins",
         _ => crate::navigation::entry_for_route(route).saved_id,
     }
@@ -183,8 +185,12 @@ pub fn route_to_id(route: Route) -> &'static str {
 pub fn route_from_id(id: &str) -> Option<Route> {
     match id {
         "agent:settings" | "api:settings" | "preferences" => Some(Route::Settings),
+        #[cfg(feature = "agent")]
         "agent:vault" => Some(Route::Agent(glint_agent::Page::Vault)),
+        #[cfg(feature = "api")]
         "vault" | "secrets" => Some(Route::Api(glint_api::Page::Vault)),
+        #[cfg(all(feature = "vault", not(feature = "api")))]
+        "vault" | "secrets" => Some(Route::Vault),
         "api:plugins" | "extensions" => Some(Route::Plugins),
         _ => crate::navigation::nav_entries()
             .iter()
@@ -208,6 +214,7 @@ mod tests {
             .join("workbench-state.json")
     }
 
+    #[cfg(all(feature = "agent", feature = "api", feature = "db"))]
     #[test]
     fn old_layout_resolves_aliases_and_never_mounts_a_module_twice() {
         let layout = |primary: &str, secondary: &str| {
@@ -230,6 +237,7 @@ mod tests {
         assert_eq!(layout("missing", "other"), (chat, None));
     }
 
+    #[cfg(all(feature = "db", feature = "review"))]
     #[test]
     fn full_layout_survives_a_reduced_build() {
         let full = temp_state_path("optional-module");
@@ -285,6 +293,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    #[cfg(all(feature = "agent", feature = "api"))]
     #[test]
     fn legacy_route_ids_and_rail_aliases_remain_compatible() {
         use crate::navigation::entry_for_route;
@@ -307,6 +316,15 @@ mod tests {
         assert_eq!(entry_for_route(plugins).id, "nav-plugins");
     }
 
+    #[cfg(all(
+        feature = "agent",
+        feature = "api",
+        feature = "db",
+        feature = "req",
+        feature = "review",
+        feature = "web",
+        feature = "apps"
+    ))]
     #[test]
     fn route_codec_covers_all_routes() {
         use glint_agent::Page as Agent;

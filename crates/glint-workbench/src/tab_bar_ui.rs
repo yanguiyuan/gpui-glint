@@ -84,6 +84,7 @@ pub(crate) fn request_close_tab(
     }
 }
 
+#[cfg(feature = "api")]
 pub(crate) fn open_api_request_tab(
     this: &mut Workbench,
     target: crate::items::ApiRequestTarget<'_>,

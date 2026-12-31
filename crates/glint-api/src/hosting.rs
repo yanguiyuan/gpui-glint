@@ -223,7 +223,7 @@ impl ApiView {
 
     pub fn hosted_with_vault(
         shell: gpui_glint::components::ShellRenderer,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let preloaded = preload_workbench().expect("无法加载 SQLite 工作区");
@@ -233,7 +233,7 @@ impl ApiView {
     pub fn hosted_with_preloaded(
         shell: gpui_glint::components::ShellRenderer,
         preloaded: PreloadedWorkbench,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         plugin_host: Option<Entity<glint_plugin_host::PluginHost>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -292,8 +292,7 @@ impl ApiView {
 
     /// Native child windows must be hidden when the API page is unmounted.
     pub fn deactivate(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.vault
-            .update(cx, |vault, cx| vault.set_visible(false, cx));
+        self.vault.set_visible(false, cx);
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         self.response_view
             .update(cx, |panel, cx| panel.hide_webview(window, cx));

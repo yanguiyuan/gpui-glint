@@ -123,19 +123,33 @@ pub(crate) fn register_builtin_features(
     items: &mut ItemRegistry,
     openers: &mut OpenerRegistry<OpenTarget>,
 ) {
+    let _ = (&items, &openers);
+    #[cfg(feature = "api")]
     glint_api::request_item::register_platform(items, openers);
+    #[cfg(feature = "db")]
     glint_db::items::register_platform(items, openers);
+    #[cfg(feature = "web")]
     glint_web::browser_item::register_platform(items, openers);
+    #[cfg(feature = "ide")]
     glint_ide::items::register_platform(items, openers);
+    #[cfg(feature = "agent")]
     glint_agent::items::register_platform(items, openers);
 }
 
 #[cfg(test)]
+#[allow(unused_imports)]
 mod tests {
     use super::*;
     use glint_platform::resource::{OpenError, OpenOptions, ResourceId};
     use std::path::Path;
 
+    #[cfg(all(
+        feature = "api",
+        feature = "db",
+        feature = "web",
+        feature = "ide",
+        feature = "agent"
+    ))]
     #[test]
     fn openers_route_feature_items_legacy_aliases_and_external_policy() {
         let mut items = ItemRegistry::new();

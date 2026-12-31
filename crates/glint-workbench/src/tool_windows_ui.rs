@@ -2,26 +2,42 @@
 //! Project Terminal, Git Log) registered into `glint_workbench_core::dock::DockLayout`.
 
 use crate::Workbench;
+#[cfg(feature = "api")]
 use crate::tab_bar_ui;
 use glint_platform::dock::ToolWindowHandle;
+#[cfg(any(feature = "api", feature = "agent"))]
 use glint_platform::snapshot::DockSide;
 use glint_workbench_core::dock::DockLayout;
+#[cfg(feature = "api")]
 use gpui::{
     AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
     div, px, rgb,
 };
+#[cfg(not(feature = "api"))]
+use gpui::{
+    AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
+    WeakEntity, Window, div, px, rgb,
+};
+#[cfg(all(feature = "agent", not(feature = "api")))]
+use gpui::{AppContext, Entity};
 
+#[allow(dead_code)]
 pub const TOOL_API_COLLECTIONS: &str = "api.collections";
+#[allow(dead_code)]
 pub const TOOL_API_HISTORY: &str = "api.history";
+#[allow(dead_code)]
 pub const TOOL_PROJECT_TERMINAL: &str = "tool.terminal";
+#[allow(dead_code)]
 pub const TOOL_GIT_LOG: &str = "tool.git_log";
 
+#[cfg(feature = "api")]
 struct ApiCollectionsToolView {
     api: Entity<glint_api::ApiView>,
     workbench: WeakEntity<Workbench>,
 }
 
+#[cfg(feature = "api")]
 impl Render for ApiCollectionsToolView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = gpui_glint::theme::active_theme(cx).palette();
@@ -121,11 +137,13 @@ impl Render for ApiCollectionsToolView {
     }
 }
 
+#[cfg(feature = "api")]
 struct ApiHistoryToolView {
     api: Entity<glint_api::ApiView>,
     workbench: WeakEntity<Workbench>,
 }
 
+#[cfg(feature = "api")]
 impl Render for ApiHistoryToolView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = gpui_glint::theme::active_theme(cx).palette();
@@ -221,6 +239,7 @@ impl Render for ApiHistoryToolView {
     }
 }
 
+#[allow(dead_code)]
 struct ToolBridgeView {
     title: SharedString,
     status: Box<dyn Fn(&App) -> String>,
@@ -252,6 +271,7 @@ impl Render for ToolBridgeView {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) struct BuiltInToolWindow {
     id: &'static str,
     title: SharedString,
@@ -261,6 +281,7 @@ pub(crate) struct BuiltInToolWindow {
 }
 
 impl BuiltInToolWindow {
+    #[allow(dead_code)]
     pub(crate) fn new(
         id: &'static str,
         title: impl Into<SharedString>,
@@ -308,100 +329,110 @@ impl ToolWindowHandle for BuiltInToolWindow {
 pub(crate) fn register_builtin_tool_windows(
     docks: &mut DockLayout,
     workbench: WeakEntity<Workbench>,
-    api: Entity<glint_api::ApiView>,
-    agent: Entity<glint_agent::AgentWorkspace>,
+    #[cfg(feature = "api")] api: Entity<glint_api::ApiView>,
+    #[cfg(feature = "agent")] agent: Entity<glint_agent::AgentWorkspace>,
     cx: &mut App,
 ) {
-    let collections_view: AnyView = cx
-        .new(|_| ApiCollectionsToolView {
-            api: api.clone(),
-            workbench: workbench.clone(),
-        })
-        .into();
-    docks.dock_tool(
-        DockSide::Left,
-        Box::new(BuiltInToolWindow::new(
-            TOOL_API_COLLECTIONS,
-            "集合",
-            collections_view,
-            None,
-            None,
-        )),
-    );
+    let _ = (&docks, &workbench, &cx);
+    #[cfg(feature = "api")]
+    {
+        let collections_view: AnyView = cx
+            .new(|_| ApiCollectionsToolView {
+                api: api.clone(),
+                workbench: workbench.clone(),
+            })
+            .into();
+        docks.dock_tool(
+            DockSide::Left,
+            Box::new(BuiltInToolWindow::new(
+                TOOL_API_COLLECTIONS,
+                "集合",
+                collections_view,
+                None,
+                None,
+            )),
+        );
 
-    let history_view: AnyView = cx
-        .new(|_| ApiHistoryToolView { api, workbench })
-        .into();
-    docks.dock_tool(
-        DockSide::Left,
-        Box::new(BuiltInToolWindow::new(
-            TOOL_API_HISTORY,
-            "历史",
-            history_view,
-            None,
-            None,
-        )),
-    );
-    docks.dock_tool(
-        DockSide::Left,
-        Box::new(glint_ide::items::ProjectTreeToolWindow::new("当前工作区", cx)),
-    );
-    docks.dock_tool(
-        DockSide::Left,
-        Box::new(glint_ide::items::GitToolWindow::new("Git 变更", cx)),
-    );
+        let history_view: AnyView = cx
+            .new(|_| ApiHistoryToolView { api, workbench })
+            .into();
+        docks.dock_tool(
+            DockSide::Left,
+            Box::new(BuiltInToolWindow::new(
+                TOOL_API_HISTORY,
+                "历史",
+                history_view,
+                None,
+                None,
+            )),
+        );
+    }
+    #[cfg(feature = "ide")]
+    {
+        docks.dock_tool(
+            DockSide::Left,
+            Box::new(glint_ide::items::ProjectTreeToolWindow::new("当前工作区", cx)),
+        );
+        docks.dock_tool(
+            DockSide::Left,
+            Box::new(glint_ide::items::GitToolWindow::new("Git 变更", cx)),
+        );
+    }
 
-    let agent_for_term_status = agent.clone();
-    let terminal_view: AnyView = cx
-        .new(|_| ToolBridgeView {
-            title: "项目终端".into(),
-            status: Box::new(move |cx| {
-                let agent_ref = agent_for_term_status.read(cx);
-                if agent_ref.project_terminal_running(cx) {
-                    "终端进程运行中".to_owned()
-                } else if agent_ref.project_terminal_open() {
-                    "终端已打开（空闲）".to_owned()
-                } else {
-                    "终端未启动".to_owned()
-                }
-            }),
-        })
-        .into();
-    let agent_for_term_running = agent.clone();
-    docks.dock_tool(
-        DockSide::Bottom,
-        Box::new(BuiltInToolWindow::new(
-            TOOL_PROJECT_TERMINAL,
-            "项目终端",
-            terminal_view,
-            Some(Box::new(move |cx| {
-                agent_for_term_running.read(cx).project_terminal_running(cx)
-            })),
-            None,
-        )),
-    );
+    #[cfg(feature = "agent")]
+    {
+        let agent_for_term_status = agent.clone();
+        let terminal_view: AnyView = cx
+            .new(|_| ToolBridgeView {
+                title: "项目终端".into(),
+                status: Box::new(move |cx| {
+                    let agent_ref = agent_for_term_status.read(cx);
+                    if agent_ref.project_terminal_running(cx) {
+                        "终端进程运行中".to_owned()
+                    } else if agent_ref.project_terminal_open() {
+                        "终端已打开（空闲）".to_owned()
+                    } else {
+                        "终端未启动".to_owned()
+                    }
+                }),
+            })
+            .into();
+        let agent_for_term_running = agent.clone();
+        docks.dock_tool(
+            DockSide::Bottom,
+            Box::new(BuiltInToolWindow::new(
+                TOOL_PROJECT_TERMINAL,
+                "项目终端",
+                terminal_view,
+                Some(Box::new(move |cx| {
+                    agent_for_term_running.read(cx).project_terminal_running(cx)
+                })),
+                None,
+            )),
+        );
 
-    let agent_for_git = agent;
-    let git_log_view: AnyView = cx
-        .new(|_| ToolBridgeView {
-            title: "Git 日志".into(),
-            status: Box::new(move |cx| {
-                if agent_for_git.read(cx).project_git_log_open(cx) {
-                    "Git 日志面板已激活".to_owned()
-                } else {
-                    "点击底栏展开 Git 日志".to_owned()
-                }
-            }),
-        })
-        .into();
-    docks.dock_tool(
-        DockSide::Bottom,
-        Box::new(BuiltInToolWindow::new(
-            TOOL_GIT_LOG,
-            "Git 日志",
-            git_log_view,
-            None,
-            None,
-        )),
-    );
+        let agent_for_git = agent;
+        let git_log_view: AnyView = cx
+            .new(|_| ToolBridgeView {
+                title: "Git 日志".into(),
+                status: Box::new(move |cx| {
+                    if agent_for_git.read(cx).project_git_log_open(cx) {
+                        "Git 日志面板已激活".to_owned()
+                    } else {
+                        "点击底栏展开 Git 日志".to_owned()
+                    }
+                }),
+            })
+            .into();
+        docks.dock_tool(
+            DockSide::Bottom,
+            Box::new(BuiltInToolWindow::new(
+                TOOL_GIT_LOG,
+                "Git 日志",
+                git_log_view,
+                None,
+                None,
+            )),
+        );
+    }
 }

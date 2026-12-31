@@ -8,25 +8,52 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["webview", "markdown"]
+default = [
+    "webview",
+    "api",
+    "agent",
+    "db",
+    "ide",
+    "markdown",
+    "req",
+    "review",
+    "web",
+    "apps",
+    "vault",
+]
+api = ["dep:glint-api"]
+agent = ["dep:glint-agent", "ide"]
+db = ["dep:glint-db"]
+ide = ["dep:glint-ide"]
 markdown = ["dep:glint-mdeditor"]
-webview = ["glint-api/webview", "glint-web/webview", "gpui-glint/webview"]
+req = ["dep:glint-req"]
+review = ["dep:glint-review"]
+web = ["dep:glint-web"]
+apps = ["dep:glint-app"]
+vault = ["dep:glint-vault"]
+webview = ["glint-api?/webview", "glint-web?/webview", "gpui-glint/webview"]
+
+# Single-product / edition presets (replacing former standalone feature binaries)
+edition-api = ["webview", "api", "vault"]
+edition-agent = ["agent", "vault"]
+edition-markdown = ["markdown"]
+edition-vault = ["vault"]
 
 [dependencies]
 glint-workbench-core.workspace = true
 glint-platform.workspace = true
 glint-runtime.workspace = true
-glint-app.workspace = true
-glint-ide.workspace = true
-glint-vault.workspace = true
-glint-api = { workspace = true, default-features = false }
 glint-plugin-host.workspace = true
-glint-agent.workspace = true
-glint-db.workspace = true
+glint-app = { workspace = true, optional = true }
+glint-ide = { workspace = true, optional = true }
+glint-vault = { workspace = true, optional = true }
+glint-api = { workspace = true, default-features = false, optional = true }
+glint-agent = { workspace = true, optional = true }
+glint-db = { workspace = true, optional = true }
 glint-mdeditor = { workspace = true, optional = true }
-glint-req.workspace = true
-glint-review.workspace = true
-glint-web = { workspace = true, default-features = false }
+glint-req = { workspace = true, optional = true }
+glint-review = { workspace = true, optional = true }
+glint-web = { workspace = true, default-features = false, optional = true }
 gpui-glint.workspace = true
 async-channel.workspace = true
 serde = { workspace = true, features = ["derive"] }

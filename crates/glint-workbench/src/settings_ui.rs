@@ -47,6 +47,7 @@ impl SettingsWorkspace {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn register(
         &mut self,
         contributor: Box<dyn SettingsContributor>,
@@ -55,6 +56,7 @@ impl SettingsWorkspace {
         self.register_inner(None, contributor, cx);
     }
 
+    #[allow(dead_code)]
     pub fn register_for_owner(
         &mut self,
         owner_id: impl Into<String>,
@@ -64,6 +66,7 @@ impl SettingsWorkspace {
         self.register_inner(Some(owner_id.into()), contributor, cx);
     }
 
+    #[allow(dead_code)]
     fn register_inner(
         &mut self,
         owner_id: Option<String>,
@@ -654,6 +657,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "review")]
     #[gpui::test]
     fn settings_workspace_routes_contributors_filters_and_handles_pending_selection(
         cx: &mut gpui::TestAppContext,
@@ -748,11 +752,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_root);
     }
 
+    #[cfg(feature = "review")]
     struct HostHarness {
         settings: Entity<SettingsWorkspace>,
         sync_count: usize,
     }
 
+    #[cfg(feature = "review")]
     impl Render for HostHarness {
         fn render(
             &mut self,
@@ -763,6 +769,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "review")]
     #[gpui::test]
     fn reentrant_host_activate_on_review_section_does_not_panic(
         cx: &mut gpui::TestAppContext,

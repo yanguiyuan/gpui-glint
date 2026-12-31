@@ -20,14 +20,19 @@ impl Workbench {
             };
             popout::set_shell_mode(&self.shell_modes, kind, mode);
         }
+        #[cfg(feature = "agent")]
         self.agent.update(cx, |agent, cx| {
             agent.set_host_split_pane(is_split, cx);
         });
+        #[cfg(feature = "db")]
         if let Some(db) = self.views.get::<glint_db::DbWorkspace>(ModuleKind::Db) {
             db.update(cx, |db, cx| db.set_host_split_pane(is_split, cx));
         }
+        #[cfg(not(any(feature = "agent", feature = "db")))]
+        let _ = (is_split, cx);
     }
 
+    #[allow(dead_code)]
     pub(super) fn is_route_visible_in_main(&self, route: Route) -> bool {
         self.panes.primary.module() == route.module()
             || self.panes.secondary
@@ -131,6 +136,7 @@ impl Workbench {
     }
 
     pub(super) fn sync_web_occlusion(&self, cx: &mut Context<Self>) {
+        #[cfg(feature = "web")]
         if let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) {
             let state = glint_web::WebHostState {
                 in_main_pane: self.is_route_visible_in_main(Route::Web),
@@ -144,6 +150,8 @@ impl Workbench {
             };
             web.update(cx, |web, cx| web.set_host_state(state, cx));
         }
+        #[cfg(not(feature = "web"))]
+        let _ = cx;
     }
 
     pub(crate) fn deactivate_leaving_route(
@@ -152,20 +160,23 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let secondary_is_api = self.panes.secondary
-            .is_some_and(|sec| matches!(sec, Route::Api(_)));
+        let _ = window;
+        #[cfg(feature = "api")]
+        {
+            let secondary_is_api = self.panes.secondary
+                .is_some_and(|sec| matches!(sec, Route::Api(_)));
+            let api_popped = self.popouts.contains_key(&ModuleKind::Api);
+            if matches!(self.panes.primary, Route::Api(_))
+                && !matches!(next, Route::Api(_))
+                && !secondary_is_api
+                && !api_popped
+            {
+                self.api.update(cx, |api, cx| api.deactivate(window, cx));
+            }
+        }
         let secondary_is_settings = self.panes.secondary
             .is_some_and(|sec| matches!(sec, Route::Settings));
-        let api_popped = self.popouts.contains_key(&ModuleKind::Api);
         let settings_popped = self.popouts.contains_key(&ModuleKind::Settings);
-
-        if matches!(self.panes.primary, Route::Api(_))
-            && !matches!(next, Route::Api(_))
-            && !secondary_is_api
-            && !api_popped
-        {
-            self.api.update(cx, |api, cx| api.deactivate(window, cx));
-        }
         if matches!(self.panes.primary, Route::Settings)
             && !matches!(next, Route::Settings)
             && !secondary_is_settings
@@ -178,14 +189,17 @@ impl Workbench {
 
     pub(super) fn activate_route_entity(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
         match target {
+            #[cfg(feature = "api")]
             Route::Api(page) => {
                 self.api
                     .update(cx, |api, cx| api.navigate(page, window, cx));
             }
+            #[cfg(feature = "agent")]
             Route::Agent(page) => {
                 self.agent
                     .update(cx, |agent, cx| agent.navigate(page, window, cx));
             }
+            #[cfg(feature = "db")]
             Route::Db => {
                 self.module_entity::<glint_db::DbWorkspace>(ModuleKind::Db, cx);
             }
@@ -194,9 +208,11 @@ impl Workbench {
                 let focus = self.module_entity::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown, cx).read(cx).focus.clone();
                 window.focus(&focus, cx);
             }
+            #[cfg(feature = "req")]
             Route::Requirements => {
                 self.module_entity::<glint_req::ReqWorkspace>(ModuleKind::Requirements, cx);
             }
+            #[cfg(feature = "review")]
             Route::Review => {
                 let review = self.module_entity::<glint_review::ReviewWorkspace>(ModuleKind::Review, cx);
                 review.update(cx, |review, cx| {
@@ -204,17 +220,24 @@ impl Workbench {
                     review.sync_active_project(cx);
                 });
             }
+            #[cfg(feature = "apps")]
             Route::Apps => {
                 self.module_entity::<glint_app::Applications>(ModuleKind::Apps, cx);
+            }
+            #[cfg(all(feature = "vault", not(feature = "api")))]
+            Route::Vault => {
+                self.module_entity::<glint_vault::VaultPage>(ModuleKind::Vault, cx);
             }
             Route::Plugins => {
                 self.module_entity::<glint_plugin_host::PluginWorkspace>(ModuleKind::Plugins, cx).update(cx, |page, cx| page.open(cx));
             }
+            #[cfg(feature = "web")]
             Route::Web => {
                 self.module_entity::<glint_web::WebWorkspace>(ModuleKind::Web, cx);
             }
             Route::Settings => {
                 let settings = self.module_entity::<settings_ui::SettingsWorkspace>(ModuleKind::Settings, cx);
+                #[cfg(feature = "review")]
                 self.sync_review_model_options(cx);
                 settings.update(cx, |settings, cx| settings.activate(window, cx));
             }
@@ -223,6 +246,7 @@ impl Workbench {
 
     pub(crate) fn open_in_split(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
         let split = self.panes.primary.split_with(target);
+        #[cfg(feature = "agent")]
         if split == navigation::SplitTarget::ProjectAgent {
             if self.panes.secondary.is_some() {
                 self.close_split(window, cx);
@@ -248,6 +272,7 @@ impl Workbench {
         self.activate_route_entity(target, window, cx);
         let old_secondary = self.panes.secondary;
         self.panes.secondary = Some(target);
+        #[cfg(feature = "api")]
         if let Some(old @ Route::Api(_)) = old_secondary
             && old.module() != target.module()
             && !self.is_route_visible_in_main(old)
@@ -255,6 +280,8 @@ impl Workbench {
         {
             self.api.update(cx, |api, cx| api.deactivate(window, cx));
         }
+        #[cfg(not(feature = "api"))]
+        let _ = old_secondary;
         self.sync_shell_modes(cx);
         self.persist_layout_state();
         self.sync_navigation(cx);
@@ -265,12 +292,15 @@ impl Workbench {
         let Some(closed) = self.panes.secondary.take() else {
             return;
         };
+        #[cfg(feature = "api")]
         if matches!(closed, Route::Api(_))
             && !self.is_route_visible_in_main(closed)
             && !self.popouts.contains_key(&closed.module())
         {
             self.api.update(cx, |api, cx| api.deactivate(window, cx));
         }
+        #[cfg(not(feature = "api"))]
+        let _ = (closed, window);
         self.sync_shell_modes(cx);
         self.persist_layout_state();
         self.sync_navigation(cx);
@@ -282,6 +312,7 @@ impl Workbench {
             self.close_split(window, cx);
             return;
         }
+        #[cfg(feature = "agent")]
         if self.panes.primary == Route::Agent(glint_agent::Page::Projects)
             && self.agent.read(cx).project_agent_open()
         {
@@ -290,6 +321,7 @@ impl Workbench {
             });
             return;
         }
+        #[cfg(feature = "agent")]
         if self.panes.primary == Route::Agent(glint_agent::Page::Chat) {
             self.open_in_split(Route::Agent(glint_agent::Page::Projects), window, cx);
             return;
@@ -372,7 +404,7 @@ impl Workbench {
         popout::set_shell_mode(&self.shell_modes, module, ShellMode::PopoutWindow);
         let weak_self = cx.entity().downgrade();
         if let Some(handle) = popout::open_popout_window(module, content, weak_self, cx) {
-            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+            #[cfg(all(feature = "webview", feature = "web", any(target_os = "macos", target_os = "windows")))]
             if module == ModuleKind::Web
                 && let Some(raw_handle) = handle.raw_handle
                 && let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web)
@@ -416,7 +448,7 @@ impl Workbench {
     }
 
     // Rescue native children before DestroyWindow destroys the popout's HWND tree.
-    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    #[cfg(all(feature = "webview", feature = "web", any(target_os = "macos", target_os = "windows")))]
     fn restore_native_children(&self, module: ModuleKind, cx: &mut App) {
         if module == ModuleKind::Web
             && self.popouts.contains_key(&module)
@@ -433,7 +465,7 @@ impl Workbench {
         _window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        #[cfg(all(feature = "webview", feature = "web", any(target_os = "macos", target_os = "windows")))]
         self.restore_native_children(module, cx);
         if let Some(handle) = self.popouts.remove(&module) {
             let _ = handle.window.update(cx, |_, window, _| {
@@ -446,7 +478,7 @@ impl Workbench {
     }
 
     pub(crate) fn on_popout_closed(&mut self, module: ModuleKind, cx: &mut Context<Self>) {
-        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        #[cfg(all(feature = "webview", feature = "web", any(target_os = "macos", target_os = "windows")))]
         self.restore_native_children(module, cx);
         if self.popouts.remove(&module).is_some() {
             self.sync_shell_modes(cx);

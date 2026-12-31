@@ -5,7 +5,9 @@
 use crate::Route;
 use crate::resources;
 use crate::state;
+#[cfg(feature = "api")]
 use glint_api::request_item::{ApiRequestItem, RequestDraftModel, RequestExecutionSlot};
+#[cfg(feature = "ide")]
 use glint_ide::items::IdeFileLocation;
 use glint_platform::command::{CommandRule, CommandScope, FeatureCommandBus};
 use glint_platform::item::{ItemHandle, ItemRegistry};
@@ -16,9 +18,13 @@ use glint_platform::workspace::{
     WorkspaceId, WorkspaceServiceRegistry, WorkspaceSession, WorkspaceTaskId,
 };
 use glint_workbench_core::dock::DockLayout;
-use glint_workbench_core::pane::{CloseOutcome, DirtyItemEntry, OpenMode, PaneId, TabWorkspace};
+use glint_workbench_core::pane::{CloseOutcome, DirtyItemEntry, PaneId, TabWorkspace};
+#[cfg(feature = "api")]
+use glint_workbench_core::pane::OpenMode;
 use glint_workbench_core::split_tree::SplitTree;
-use gpui::{AnyView, App, AppContext, SharedString, Window};
+use gpui::{AnyView, App, SharedString, Window};
+#[cfg(feature = "api")]
+use gpui::AppContext;
 
 #[allow(dead_code)]
 pub const LEGACY_ROUTE_ITEM_TYPE: &str = "legacy.route";
@@ -26,6 +32,7 @@ pub const LEGACY_ROUTE_ITEM_TYPE: &str = "legacy.route";
 #[allow(dead_code)]
 pub const MARKDOWN_DOCUMENT_ITEM_TYPE: &str = "markdown.document";
 
+#[cfg(feature = "api")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ApiRequestTarget<'a> {
     pub workspace: &'a str,
@@ -184,6 +191,7 @@ impl PlatformHostState {
     }
 
     /// Open (or focus an existing tab for) an API request in the active pane as an `ApiRequestItem`.
+    #[cfg(feature = "api")]
     pub(crate) fn open_api_request(
         &mut self,
         target: ApiRequestTarget<'_>,
@@ -407,6 +415,7 @@ pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
             }))
         }),
     );
+    #[cfg(feature = "ide")]
     let _ = bus.register(
         "review",
         "review.jump_to_finding",
@@ -661,7 +670,14 @@ impl ItemHandle for MarkdownResourceItem {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "agent",
+    feature = "api",
+    feature = "db",
+    feature = "ide",
+    feature = "web"
+))]
 mod tests {
     use super::*;
     use glint_agent::items::AGENT_SESSION_ITEM_TYPE;

@@ -6,15 +6,24 @@ use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModuleKind {
+    #[cfg(feature = "agent")]
     Agent,
+    #[cfg(feature = "api")]
     Api,
+    #[cfg(feature = "db")]
     Db,
     #[cfg(feature = "markdown")]
     Markdown,
+    #[cfg(feature = "req")]
     Requirements,
+    #[cfg(feature = "review")]
     Review,
+    #[cfg(feature = "web")]
     Web,
+    #[cfg(feature = "apps")]
     Apps,
+    #[cfg(all(feature = "vault", not(feature = "api")))]
+    Vault,
     Plugins,
     Settings,
 }
@@ -38,51 +47,78 @@ impl ModuleKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitTarget {
     SeparatePane,
+    #[allow(dead_code)]
     ProjectAgent,
     Navigate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
+    #[cfg(feature = "api")]
     Api(glint_api::Page),
+    #[cfg(feature = "agent")]
     Agent(glint_agent::Page),
+    #[cfg(feature = "db")]
     Db,
     #[cfg(feature = "markdown")]
     Markdown,
+    #[cfg(feature = "req")]
     Requirements,
+    #[cfg(feature = "review")]
     Review,
+    #[cfg(feature = "web")]
     Web,
+    #[cfg(feature = "apps")]
     Apps,
+    #[cfg(all(feature = "vault", not(feature = "api")))]
+    Vault,
     Plugins,
     Settings,
 }
 
+pub fn default_home_route() -> Route {
+    MODULES[0].home
+}
+
 impl Route {
     pub fn split_with(self, target: Self) -> SplitTarget {
-        use glint_agent::Page::{Chat, Projects};
         if self.module() != target.module() {
-            SplitTarget::SeparatePane
-        } else if matches!(
-            (self, target),
-            (Self::Agent(Chat), Self::Agent(Projects)) | (Self::Agent(Projects), Self::Agent(Chat))
-        ) {
-            SplitTarget::ProjectAgent
-        } else {
-            SplitTarget::Navigate
+            return SplitTarget::SeparatePane;
         }
+        #[cfg(feature = "agent")]
+        {
+            use glint_agent::Page::{Chat, Projects};
+            if matches!(
+                (self, target),
+                (Self::Agent(Chat), Self::Agent(Projects))
+                    | (Self::Agent(Projects), Self::Agent(Chat))
+            ) {
+                return SplitTarget::ProjectAgent;
+            }
+        }
+        SplitTarget::Navigate
     }
 
     pub fn module(self) -> ModuleKind {
         match self {
+            #[cfg(feature = "agent")]
             Self::Agent(_) => ModuleKind::Agent,
+            #[cfg(feature = "api")]
             Self::Api(_) => ModuleKind::Api,
+            #[cfg(feature = "db")]
             Self::Db => ModuleKind::Db,
             #[cfg(feature = "markdown")]
             Self::Markdown => ModuleKind::Markdown,
+            #[cfg(feature = "req")]
             Self::Requirements => ModuleKind::Requirements,
+            #[cfg(feature = "review")]
             Self::Review => ModuleKind::Review,
+            #[cfg(feature = "web")]
             Self::Web => ModuleKind::Web,
+            #[cfg(feature = "apps")]
             Self::Apps => ModuleKind::Apps,
+            #[cfg(all(feature = "vault", not(feature = "api")))]
+            Self::Vault => ModuleKind::Vault,
             Self::Plugins => ModuleKind::Plugins,
             Self::Settings => ModuleKind::Settings,
         }
@@ -117,10 +153,14 @@ pub fn nav_entries() -> &'static [NavEntry] {
             .into_iter()
             .map(|page| {
                 let group = match page.route {
+                    #[cfg(feature = "agent")]
                     Route::Agent(_) => NavGroup::Agent,
+                    #[cfg(feature = "api")]
                     Route::Api(glint_api::Page::Mcp | glint_api::Page::Vault) => NavGroup::Tools,
+                    #[cfg(feature = "api")]
                     Route::Api(_) => NavGroup::Api,
                     Route::Plugins | Route::Settings => NavGroup::Footer,
+                    #[allow(unreachable_patterns)]
                     _ => NavGroup::Tools,
                 };
                 NavEntry { page, group }
@@ -132,8 +172,15 @@ pub fn nav_entries() -> &'static [NavEntry] {
 
 pub fn entry_for_route(route: Route) -> &'static NavEntry {
     let canonical = match route {
+        #[cfg(all(feature = "agent", feature = "api"))]
         Route::Agent(glint_agent::Page::Vault) => Route::Api(glint_api::Page::Vault),
+        #[cfg(all(feature = "agent", feature = "vault", not(feature = "api")))]
+        Route::Agent(glint_agent::Page::Vault) => Route::Vault,
+        #[cfg(all(feature = "agent", not(feature = "vault"), not(feature = "api")))]
+        Route::Agent(glint_agent::Page::Vault) => Route::Settings,
+        #[cfg(feature = "agent")]
         Route::Agent(glint_agent::Page::Settings) => Route::Settings,
+        #[cfg(feature = "api")]
         Route::Api(glint_api::Page::Plugins) => Route::Plugins,
         other => other,
     };
@@ -203,7 +250,7 @@ pub struct Navigation {
 impl Default for Navigation {
     fn default() -> Self {
         Self {
-            route: Route::Agent(glint_agent::Page::Chat),
+            route: default_home_route(),
             secondary_route: None,
             popped_modules: HashSet::new(),
             git_log_open: false,
@@ -383,25 +430,44 @@ mod tests {
         assert_eq!(
             ids,
             [
+                #[cfg(feature = "agent")]
                 "agent:chat",
+                #[cfg(feature = "agent")]
                 "agent:projects",
+                #[cfg(feature = "agent")]
                 "agent:partners",
+                #[cfg(feature = "agent")]
                 "agent:channels",
+                #[cfg(feature = "agent")]
                 "agent:calendar",
+                #[cfg(feature = "agent")]
                 "agent:workflows",
+                #[cfg(feature = "api")]
                 "api:requests",
+                #[cfg(feature = "api")]
                 "api:environments",
+                #[cfg(feature = "api")]
                 "api:proxies",
+                #[cfg(feature = "api")]
                 "api:history",
+                #[cfg(feature = "api")]
                 "api:mcp",
+                #[cfg(feature = "db")]
                 "db",
                 #[cfg(feature = "markdown")]
                 "markdown",
+                #[cfg(feature = "req")]
                 "requirements",
+                #[cfg(feature = "review")]
                 "review",
+                #[cfg(feature = "web")]
                 "web",
+                #[cfg(feature = "apps")]
                 "apps",
+                #[cfg(feature = "api")]
                 "api:vault",
+                #[cfg(all(feature = "vault", not(feature = "api")))]
+                "vault",
                 "plugins",
                 "settings"
             ]
@@ -413,15 +479,24 @@ mod tests {
         assert_eq!(
             shortcuts,
             [
+                #[cfg(feature = "agent")]
                 (1, "agent:chat"),
+                #[cfg(feature = "agent")]
                 (2, "agent:projects"),
+                #[cfg(feature = "api")]
                 (3, "api:requests"),
+                #[cfg(feature = "db")]
                 (4, "db"),
                 #[cfg(feature = "markdown")]
                 (5, "markdown"),
+                #[cfg(feature = "req")]
                 (6, "requirements"),
+                #[cfg(feature = "web")]
                 (7, "web"),
+                #[cfg(feature = "api")]
                 (8, "api:vault"),
+                #[cfg(all(feature = "vault", not(feature = "api")))]
+                (8, "vault"),
                 (9, "plugins")
             ]
         );
@@ -449,11 +524,15 @@ mod tests {
                 assert!(slots.insert(slot));
             }
         }
+        #[cfg(feature = "agent")]
         assert_eq!(ModuleKind::Agent.label(), "Agent");
+        #[cfg(feature = "api")]
         assert_eq!(ModuleKind::Api.label(), "API 工作台");
+        #[cfg(feature = "db")]
         assert_eq!(ModuleKind::Db.label(), "数据库管理");
     }
 
+    #[cfg(all(feature = "agent", feature = "api", feature = "db", feature = "web"))]
     #[test]
     fn split_selection_preserves_shared_entity_constraints() {
         use glint_agent::Page::{Chat, Projects};
@@ -472,6 +551,7 @@ mod tests {
         assert_eq!(ModuleKind::Web.descriptor().split_fallback, chat);
     }
 
+    #[cfg(all(feature = "agent", feature = "api", feature = "db", feature = "web"))]
     #[test]
     fn popout_prefers_recent_routes_then_available_module_homes() {
         let chat = Route::Agent(glint_agent::Page::Chat);
@@ -501,6 +581,7 @@ mod tests {
 
     struct Harness {
         navigation: Entity<Navigation>,
+        #[allow(dead_code)]
         last: Option<Action>,
         _subscription: Subscription,
     }
@@ -511,6 +592,15 @@ mod tests {
         }
     }
 
+    #[cfg(all(
+        feature = "agent",
+        feature = "api",
+        feature = "db",
+        feature = "req",
+        feature = "review",
+        feature = "web",
+        feature = "apps"
+    ))]
     #[gpui::test]
     fn unified_rail_dispatches_routes_and_shared_actions(cx: &mut gpui::TestAppContext) {
         let (host, window) = cx.add_window_view(|_, cx| {
@@ -634,6 +724,7 @@ mod tests {
         });
         let _ = host;
         window.run_until_parked();
+        #[cfg(feature = "agent")]
         assert!(window.debug_bounds("nav-agent").is_some());
         assert!(window.debug_bounds("nav-settings").is_some());
         assert!(window.debug_bounds("nav-db").is_none());
@@ -642,18 +733,29 @@ mod tests {
 
     #[test]
     fn git_log_and_mcp_use_distinct_icons_and_enabled_slots_are_stable() {
-        let mcp = nav_entries().iter().find(|e| e.id == "nav-mcp").unwrap();
-        assert_ne!(mcp.icon, Icon::GitBranch);
+        #[cfg(feature = "api")]
+        {
+            let mcp = nav_entries().iter().find(|e| e.id == "nav-mcp").unwrap();
+            assert_ne!(mcp.icon, Icon::GitBranch);
+        }
         for slot in 1..=9 {
-            assert_eq!(
-                route_for_slot(slot).is_some(),
-                slot != 5 || cfg!(feature = "markdown"),
-                "slot {slot}"
-            );
+            let expected = match slot {
+                1 | 2 => cfg!(feature = "agent"),
+                3 => cfg!(feature = "api"),
+                4 => cfg!(feature = "db"),
+                5 => cfg!(feature = "markdown"),
+                6 => cfg!(feature = "review"),
+                7 => cfg!(feature = "req"),
+                8 => cfg!(feature = "web"),
+                9 => true,
+                _ => false,
+            };
+            assert_eq!(route_for_slot(slot).is_some(), expected, "slot {slot}");
         }
         assert!(route_for_slot(10).is_none());
         assert!(!is_toggleable_nav_id("nav-agent"));
         assert!(!is_toggleable_nav_id("nav-settings"));
+        #[cfg(feature = "db")]
         assert!(is_toggleable_nav_id("nav-db"));
     }
 }

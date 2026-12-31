@@ -1,7 +1,6 @@
 [package]
 name = "glint-vault"
 version = "0.1.0"
-default-run = "glint-vault"
 edition.workspace = true
 rust-version.workspace = true
 description = "An encrypted local vault with an embeddable native Glint page."
@@ -9,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+glint-platform.workspace = true
 glint-runtime.workspace = true
 gpui-glint.workspace = true
 gpui.workspace = true

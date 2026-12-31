@@ -280,7 +280,7 @@ pub struct AgentWorkspace {
     schedule: schedule_ui::ScheduleHost,
     workflow_ui: Entity<workflow_ui::WorkflowView>,
 
-    vault: Entity<glint_vault::VaultPage>,
+    vault: glint_platform::vault::VaultHandle,
     host_owns_vault: bool,
     subagent_ui: subagent_ui::State,
     markdown_views:
@@ -577,7 +577,7 @@ impl AgentWorkspace {
 
     fn with_path_vault(
         path: PathBuf,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::with_preloaded_vault(hosting::PreloadedAgent::load(path), vault, cx)
@@ -585,7 +585,7 @@ impl AgentWorkspace {
 
     fn with_preloaded_vault(
         preloaded: hosting::PreloadedAgent,
-        vault: Option<Entity<glint_vault::VaultPage>>,
+        vault: Option<glint_platform::vault::VaultHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let hosting::PreloadedAgent {
@@ -1126,14 +1126,17 @@ impl AgentWorkspace {
             host_owns_vault: vault.is_some(),
             vault: {
                 let vault = vault.unwrap_or_else(|| {
-                    cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), cx))
+                    glint_platform::vault::VaultHandle::unavailable(cx)
                 });
-                subscriptions.push(cx.observe(&vault, |this, _, cx| {
-                    if this.page == Page::Vault {
-                        cx.notify();
-                    }
+                let weak_self = cx.weak_entity();
+                subscriptions.push(vault.observe(cx, move |cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        if this.page == Page::Vault {
+                            cx.notify();
+                        }
+                    });
                 }));
-                vault_environment::bind(vault.read(cx).environment());
+                vault_environment::bind(vault.environment(cx));
                 vault
             },
             runs: Default::default(),
@@ -1243,9 +1246,7 @@ impl AgentWorkspace {
         workspace._subscriptions.push(cx.observe_self(|this, cx| {
             this.notify_finished_background_tasks(cx);
             if !this.host_owns_vault {
-                this.vault.update(cx, |vault, cx| {
-                    vault.set_visible(this.page == crate::Page::Vault, cx);
-                });
+                this.vault.set_visible(this.page == crate::Page::Vault, cx);
             }
         }));
         workspace._subscriptions.push(cx.observe(&workspace.git_commit, |_, _, cx| cx.notify()));
@@ -1336,15 +1337,19 @@ impl AgentWorkspace {
                 }
             },
         ));
-        workspace._subscriptions.push(cx.subscribe(
-            &workspace.vault,
-            |this, _, _: &glint_vault::VaultEvent, cx| {
-                if !this.host_owns_vault {
-                    this.page = crate::Page::Vault;
-                    cx.notify();
-                }
-            },
-        ));
+        {
+            let weak_self = cx.weak_entity();
+            if let Some(sub) = workspace.vault.subscribe_navigation(cx, move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    if !this.host_owns_vault {
+                        this.page = crate::Page::Vault;
+                        cx.notify();
+                    }
+                });
+            }) {
+                workspace._subscriptions.push(sub);
+            }
+        }
         workspace.start_storage(cx);
         workspace.start_background_tasks_refresh(cx);
         workspace.refresh_project_metadata(workspace.history.projects.clone(), cx);

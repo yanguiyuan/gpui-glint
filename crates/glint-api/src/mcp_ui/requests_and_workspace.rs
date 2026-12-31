@@ -32,7 +32,7 @@ impl ApiView {
             )
             .map_err(|e| e.to_string())?,
             "vault_list" => {
-                let entries = self.vault.read(cx).environment().entries();
+                let entries = self.vault.environment(cx).entries();
                 let Some(entries) = entries else {
                     return Ok(McpOutcome::EarlyReturn(json!({"status":"locked","message":"请先在应用中解锁密码箱"})));
                 };
@@ -67,7 +67,7 @@ impl ApiView {
             "vault_get" => {
                 let entry_id = text(&args, "entry_id")?;
                 let include_secrets = flag(&args, "include_secrets");
-                let Some(entries) = self.vault.read(cx).unlocked_entries() else {
+                let Some(entries) = self.vault.unlocked_entries(cx) else {
                     return Ok(McpOutcome::EarlyReturn(json!({"status":"locked","message":"请先在应用中解锁密码箱"})));
                 };
                 let entry = entries

@@ -51,6 +51,7 @@ impl Render for PopoutWindowView {
 pub struct PopoutHandle {
     pub window: WindowHandle<PopoutWindowView>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    #[allow(dead_code)]
     pub raw_handle: Option<gpui_glint::components::wry::raw_window_handle::RawWindowHandle>,
 }
 

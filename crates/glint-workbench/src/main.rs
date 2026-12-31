@@ -3,13 +3,14 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(feature = "agent")]
 mod api_tools;
 mod app_icon;
 mod application;
 mod background_tasks_ui;
 mod boot;
 mod cli_open;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "agent"))]
 mod desktop_adapter;
 #[cfg(feature = "markdown")]
 mod md_association;
@@ -99,17 +100,22 @@ fn bind_workbench_keys(cx: &mut App) {
 
 /// Compile-time typed shared host services owned by the composition root.
 pub(crate) struct HostServices {
+    #[cfg(feature = "vault")]
     pub vault: Entity<glint_vault::VaultPage>,
     pub plugin_host: Entity<glint_plugin_host::PluginHost>,
 }
 
 pub(crate) struct Workbench {
+    #[cfg(feature = "agent")]
     _api_tools_task: gpui::Task<()>,
     services: HostServices,
     views: glint_workbench_core::WindowViews<ModuleKind>,
     platform: items::PlatformHostState,
+    #[cfg(feature = "api")]
     api: Entity<glint_api::ApiView>,
+    #[cfg(feature = "agent")]
     agent: Entity<glint_agent::AgentWorkspace>,
+    #[cfg(feature = "review")]
     review_settings: Option<Entity<glint_review::ReviewSettingsView>>,
     navigation: Entity<Navigation>,
     route_indicator: Entity<RouteIndicator>,
@@ -117,6 +123,7 @@ pub(crate) struct Workbench {
     shell_modes: popout::ShellModeMap,
     popouts: HashMap<ModuleKind, popout::PopoutHandle>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    #[allow(dead_code)]
     main_window_handle: Option<gpui_glint::components::wry::raw_window_handle::RawWindowHandle>,
     switcher: Entity<CommandPalette>,
     panes: glint_platform::panes::PaneGroup<Route>,
@@ -126,21 +133,31 @@ pub(crate) struct Workbench {
     secondary_picker: Option<gpui::Point<gpui::Pixels>>,
     light_theme: ThemePreset,
     dark_theme: ThemePreset,
+    #[allow(dead_code)]
     toc_style: gpui_glint::components::DocumentTocStyle,
+    #[allow(dead_code)]
     content_width: gpui_glint::components::DocumentContentWidth,
+    #[allow(dead_code)]
     git_log_open: bool,
+    #[allow(dead_code)]
     terminal_open: bool,
+    #[allow(dead_code)]
     terminal_running: bool,
     tasks_menu_open: bool,
     customizer_open: bool,
     hidden_nav_ids: HashSet<String>,
     persisted_state: state::WorkbenchStateFile,
     last_plugin_fingerprint: u64,
+    #[allow(dead_code)]
     last_provider_fingerprint: u64,
     synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
     synced_language_servers: Vec<glint_plugin_host::ResolvedLanguageServer>,
     synced_text_transforms: Vec<gpui_glint::text_transform::TextTransformSpec>,
+    #[cfg(feature = "api")]
+    #[allow(dead_code)]
     synced_web_sidebars: Vec<glint_api::ResolvedWebSidebar>,
+    #[cfg(feature = "api")]
+    #[allow(dead_code)]
     web_history_sidebars:
         std::collections::HashMap<String, Entity<glint_api::ToolHistorySidebar>>,
     _subscriptions: Vec<Subscription>,
@@ -148,13 +165,16 @@ pub(crate) struct Workbench {
 
 impl Workbench {
     fn from_preloaded(
-        preloaded_api: glint_api::PreloadedWorkbench,
-        preloaded_agent: glint_agent::PreloadedAgent,
-        preloaded_plugins: glint_plugin_host::PreloadedPluginHost,
+        preloaded: application::Preloaded,
         saved_state: state::WorkbenchStateFile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let preloaded_plugins = preloaded.plugins;
+        #[cfg(feature = "api")]
+        let preloaded_api = preloaded.api;
+        #[cfg(feature = "agent")]
+        let preloaded_agent = preloaded.agent;
         let hidden_nav_ids: HashSet<String> = saved_state
             .hidden_nav_ids
             .iter()
@@ -183,9 +203,16 @@ impl Workbench {
             )
         };
 
+        #[cfg(feature = "vault")]
         let vault = cx.new(|cx| {
             glint_vault::VaultPage::new(glint_vault::default_path(), cx)
         });
+        #[cfg(all(feature = "vault", any(feature = "api", feature = "agent")))]
+        let vault_handle = Some(glint_vault::VaultPage::handle(vault.clone()));
+        #[cfg(all(not(feature = "vault"), any(feature = "api", feature = "agent")))]
+        let vault_handle: Option<glint_platform::vault::VaultHandle> = None;
+
+        #[cfg(all(feature = "agent", feature = "review"))]
         glint_agent::set_workflow_review_handler(std::sync::Arc::new(|input| {
             Box::pin(glint_review::workflow_runner::run_workflow_review(
                 glint_review::workflow_runner::WorkflowReviewRequest {
@@ -205,33 +232,49 @@ impl Workbench {
         }));
         let plugin_host =
             cx.new(|_| glint_plugin_host::PluginHost::from_preloaded(preloaded_plugins));
-        let api_shell = make_shell(ModuleKind::Api);
-        let api = cx.new(|cx| {
-            glint_api::ApiView::hosted_with_preloaded(
-                api_shell,
-                preloaded_api,
-                Some(vault.clone()),
-                Some(plugin_host.clone()),
-                cx,
-            )
-        });
-        let (tools, api_tools_task, plugin_catalog_subscription) =
-            api_tools::ApiTools::connect(&api, &plugin_host, cx);
-        let agent_shell = make_shell(ModuleKind::Agent);
-        let agent = cx.new(|cx| {
-            let mut agent = glint_agent::AgentWorkspace::hosted_with_preloaded(
-                agent_shell,
-                preloaded_agent,
-                Some(vault.clone()),
-                cx,
-            );
-            agent.set_host_tools(tools);
-            let source_api = api.clone();
-            agent.set_wps_channel_credential_source(std::rc::Rc::new(move |cx| {
-                source_api.read(cx).wps_channel_credentials(cx)
-            }));
-            agent
-        });
+        #[cfg(feature = "api")]
+        let api = {
+            let api_shell = make_shell(ModuleKind::Api);
+            cx.new(|cx| {
+                glint_api::ApiView::hosted_with_preloaded(
+                    api_shell,
+                    preloaded_api,
+                    vault_handle.clone(),
+                    Some(plugin_host.clone()),
+                    cx,
+                )
+            })
+        };
+        #[cfg(feature = "agent")]
+        let (tools, api_tools_task, plugin_catalog_subscription) = {
+            #[cfg(feature = "api")]
+            let api_opt = Some(&api);
+            #[cfg(not(feature = "api"))]
+            let api_opt: Option<()> = None;
+            api_tools::ApiTools::connect(api_opt, &plugin_host, cx)
+        };
+        #[cfg(feature = "agent")]
+        let agent = {
+            let agent_shell = make_shell(ModuleKind::Agent);
+            cx.new(|cx| {
+                let mut agent = glint_agent::AgentWorkspace::hosted_with_preloaded(
+                    agent_shell,
+                    preloaded_agent,
+                    vault_handle.clone(),
+                    cx,
+                );
+                agent.set_host_tools(tools);
+                #[cfg(feature = "api")]
+                {
+                    let source_api = api.clone();
+                    agent.set_wps_channel_credential_source(std::rc::Rc::new(move |cx| {
+                        source_api.read(cx).wps_channel_credentials(cx)
+                    }));
+                }
+                agent
+            })
+        };
+        #[cfg(feature = "agent")]
         let (initial_light, initial_dark, toc_style, content_width) = {
             let agent = agent.read(cx);
             (
@@ -241,21 +284,36 @@ impl Workbench {
                 agent.host_content_width(),
             )
         };
+        #[cfg(not(feature = "agent"))]
+        let (initial_light, initial_dark, toc_style, content_width) = (
+            ThemePreset::default(),
+            ThemePreset::default(),
+            gpui_glint::components::DocumentTocStyle::default(),
+            gpui_glint::components::DocumentContentWidth::default(),
+        );
         let route_indicator = cx.new(|_| RouteIndicator::new());
         route_slot.set(route_indicator.clone());
         let switcher = switcher::create_palette(cx);
+        #[cfg(feature = "api")]
         api.update(cx, |api, _| {
             api.set_host_theme_preferences(initial_light, initial_dark);
             api.set_host_background_tasks(true);
         });
+        #[cfg(feature = "agent")]
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
         let tasks = cx.new(|cx| {
-            background_tasks_ui::BackgroundTasksView::new(api.clone(), agent.clone(), cx)
+            background_tasks_ui::BackgroundTasksView::new(
+                #[cfg(feature = "api")]
+                api.clone(),
+                #[cfg(feature = "agent")]
+                agent.clone(),
+                cx,
+            )
         });
         task_menu.set(tasks.clone());
         let initial_plugin_fp = plugin_host.read(cx).plugin_sync_fingerprint();
-        let subscriptions = vec![
-            plugin_catalog_subscription,
+        #[allow(unused_mut)]
+        let mut subscriptions = vec![
             cx.subscribe_in(&tasks, window, Self::handle_background_tasks_event),
             cx.subscribe_in(
                 &route_indicator,
@@ -302,17 +360,6 @@ impl Workbench {
                 },
             ),
             cx.subscribe_in(
-                &vault,
-                window,
-                |this, _, _: &glint_vault::VaultEvent, window, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Api(glint_api::Page::Vault)),
-                        window,
-                        cx,
-                    );
-                },
-            ),
-            cx.subscribe_in(
                 &navigation,
                 window,
                 |this, _, action: &Action, window, cx| {
@@ -325,6 +372,7 @@ impl Workbench {
                     this.last_plugin_fingerprint = fp;
                     this.sync_disabled_plugins(cx);
                     this.sync_language_plugins(cx);
+                    #[cfg(feature = "req")]
                     if let Some(req) = this.views.get::<glint_req::ReqWorkspace>(ModuleKind::Requirements) {
                         let host_ref = this.services.plugin_host.read(cx);
                         let providers = host_ref.requirements_provider_plugins();
@@ -337,110 +385,136 @@ impl Workbench {
                     this.sync_web_tweaks(cx);
                     this.sync_web_sidebars(cx);
                     this.sync_editor_actions(cx);
+                    #[cfg(feature = "apps")]
                     if let Some(apps) = this.views.get::<glint_app::Applications>(ModuleKind::Apps) {
                         let tools = this.services.plugin_host.read(cx).managed_app_plugins();
                         apps.update(cx, |page, cx| page.sync_plugins(tools, cx));
                     }
                 }
             }),
-            cx.observe(&api, |this, _, cx| {
-                let route = {
-                    let api_ref = this.api.read(cx);
-                    if matches!(this.panes.primary, Route::Api(_)) {
-                        Route::Api(api_ref.page())
-                    } else {
-                        this.panes.primary
-                    }
-                };
-                if route != this.panes.primary {
-                    this.set_route_and_persist(route, false, cx);
-                    this.sync_navigation(cx);
-                    cx.notify();
-                }
-            }),
-            cx.observe(&agent, |this, _, cx| {
-                let route = if matches!(this.panes.primary, Route::Agent(_)) {
-                    Route::Agent(this.agent.read(cx).page())
+        ];
+        #[cfg(feature = "agent")]
+        subscriptions.push(plugin_catalog_subscription);
+        #[cfg(feature = "vault")]
+        subscriptions.push(cx.subscribe_in(
+            &vault,
+            window,
+            |this, _, _: &glint_vault::VaultEvent, window, cx| {
+                #[cfg(feature = "api")]
+                let target = Route::Api(glint_api::Page::Vault);
+                #[cfg(not(feature = "api"))]
+                let target = Route::Vault;
+                this.dispatch(Action::Navigate(target), window, cx);
+            },
+        ));
+        #[cfg(feature = "api")]
+        subscriptions.push(cx.observe(&api, |this, _, cx| {
+            let route = {
+                let api_ref = this.api.read(cx);
+                if matches!(this.panes.primary, Route::Api(_)) {
+                    Route::Api(api_ref.page())
                 } else {
                     this.panes.primary
-                };
-                    let (
-                        light_theme,
-                        dark_theme,
-                        toc_style,
-                        content_width,
-                        git_log_open,
-                        terminal_open,
-                        terminal_running,
-                        active_project,
-                        provider_fp,
-                    ) = {
-                        use std::hash::{Hash, Hasher};
-                        let agent = this.agent.read(cx);
-                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        agent.available_review_models().hash(&mut hasher);
-                        agent.provider_ids().hash(&mut hasher);
-                        (
-                            agent.host_light_theme(),
-                            agent.host_dark_theme(),
-                            agent.host_toc_style(),
-                            agent.host_content_width(),
-                            agent.project_git_log_open(cx),
-                            agent.project_terminal_open(),
-                            agent.project_terminal_running(cx),
-                            agent.active_project_path(),
-                            hasher.finish(),
-                        )
-                    };
-                    if provider_fp != this.last_provider_fingerprint {
-                        this.last_provider_fingerprint = provider_fp;
-                        this.sync_review_model_options(cx);
-                    }
-                    if let Some(apps) = this.views.get::<glint_app::Applications>(ModuleKind::Apps) {
-                        apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
-                    }
-                if light_theme != this.light_theme || dark_theme != this.dark_theme {
-                    this.light_theme = light_theme;
-                    this.dark_theme = dark_theme;
-                    this.api.update(cx, |api, _| {
-                        api.set_host_theme_preferences(light_theme, dark_theme);
-                    });
                 }
-                if route != this.panes.primary
-                    || toc_style != this.toc_style
-                    || content_width != this.content_width
-                    || git_log_open != this.git_log_open
-                    || terminal_open != this.terminal_open
-                    || terminal_running != this.terminal_running
-                {
-                    this.set_route_and_persist(route, false, cx);
-                    this.git_log_open = git_log_open;
-                    this.terminal_open = terminal_open;
-                    this.terminal_running = terminal_running;
-                    if toc_style != this.toc_style {
-                        this.toc_style = toc_style;
-                        #[cfg(feature = "markdown")]
-                        if let Some(markdown) = this.views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown) {
-                            markdown.update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
-                        }
+            };
+            if route != this.panes.primary {
+                this.set_route_and_persist(route, false, cx);
+                this.sync_navigation(cx);
+                cx.notify();
+            }
+        }));
+        #[cfg(feature = "agent")]
+        subscriptions.push(cx.observe(&agent, |this, _, cx| {
+            let route = if matches!(this.panes.primary, Route::Agent(_)) {
+                Route::Agent(this.agent.read(cx).page())
+            } else {
+                this.panes.primary
+            };
+            let (
+                light_theme,
+                dark_theme,
+                toc_style,
+                content_width,
+                git_log_open,
+                terminal_open,
+                terminal_running,
+                active_project,
+                provider_fp,
+            ) = {
+                use std::hash::{Hash, Hasher};
+                let agent = this.agent.read(cx);
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                agent.available_review_models().hash(&mut hasher);
+                agent.provider_ids().hash(&mut hasher);
+                (
+                    agent.host_light_theme(),
+                    agent.host_dark_theme(),
+                    agent.host_toc_style(),
+                    agent.host_content_width(),
+                    agent.project_git_log_open(cx),
+                    agent.project_terminal_open(),
+                    agent.project_terminal_running(cx),
+                    agent.active_project_path(),
+                    hasher.finish(),
+                )
+            };
+            if provider_fp != this.last_provider_fingerprint {
+                this.last_provider_fingerprint = provider_fp;
+                #[cfg(feature = "review")]
+                this.sync_review_model_options(cx);
+            }
+            #[cfg(feature = "apps")]
+            if let Some(apps) = this.views.get::<glint_app::Applications>(ModuleKind::Apps) {
+                apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
+            }
+            #[cfg(not(feature = "apps"))]
+            let _ = active_project;
+            if light_theme != this.light_theme || dark_theme != this.dark_theme {
+                this.light_theme = light_theme;
+                this.dark_theme = dark_theme;
+                #[cfg(feature = "api")]
+                this.api.update(cx, |api, _| {
+                    api.set_host_theme_preferences(light_theme, dark_theme);
+                });
+            }
+            if route != this.panes.primary
+                || toc_style != this.toc_style
+                || content_width != this.content_width
+                || git_log_open != this.git_log_open
+                || terminal_open != this.terminal_open
+                || terminal_running != this.terminal_running
+            {
+                this.set_route_and_persist(route, false, cx);
+                this.git_log_open = git_log_open;
+                this.terminal_open = terminal_open;
+                this.terminal_running = terminal_running;
+                if toc_style != this.toc_style {
+                    this.toc_style = toc_style;
+                    #[cfg(feature = "markdown")]
+                    if let Some(markdown) = this.views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown) {
+                        markdown.update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
                     }
-                    if content_width != this.content_width {
-                        this.content_width = content_width;
-                        #[cfg(feature = "markdown")]
-                        if let Some(markdown) = this.views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown) {
-                            markdown
-                                .update(cx, |md, cx| md.set_host_content_width(content_width, cx));
-                        }
-                    }
-                    this.sync_navigation(cx);
-                    cx.notify();
                 }
-            }),
-        ];
+                if content_width != this.content_width {
+                    this.content_width = content_width;
+                    #[cfg(feature = "markdown")]
+                    if let Some(markdown) = this.views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown) {
+                        markdown
+                            .update(cx, |md, cx| md.set_host_content_width(content_width, cx));
+                    }
+                }
+                this.sync_navigation(cx);
+                cx.notify();
+            }
+        }));
         let owner = cx.entity().downgrade();
         let services = application::Services {
+            #[cfg(feature = "api")]
             api: api.clone(),
+            #[cfg(feature = "agent")]
             agent: agent.clone(),
+            #[cfg(all(feature = "vault", not(feature = "api")))]
+            vault: vault.clone(),
             plugins: plugin_host.clone(),
             navigate: std::rc::Rc::new(move |route, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
@@ -457,17 +531,27 @@ impl Workbench {
         tool_windows_ui::register_builtin_tool_windows(
             &mut platform.docks,
             cx.entity().downgrade(),
+            #[cfg(feature = "api")]
             api.clone(),
+            #[cfg(feature = "agent")]
             agent.clone(),
             cx,
         );
         let mut workbench = Self {
             views,
             platform,
-            services: HostServices { vault, plugin_host },
+            services: HostServices {
+                #[cfg(feature = "vault")]
+                vault,
+                plugin_host,
+            },
+            #[cfg(feature = "agent")]
             _api_tools_task: api_tools_task,
+            #[cfg(feature = "api")]
             api,
+            #[cfg(feature = "agent")]
             agent,
+            #[cfg(feature = "review")]
             review_settings: None,
             navigation,
             route_indicator,
@@ -477,7 +561,10 @@ impl Workbench {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             main_window_handle,
             switcher,
-            panes: glint_platform::panes::PaneGroup::new(Route::Agent(glint_agent::Page::Chat), saved_state.split_ratio),
+            panes: glint_platform::panes::PaneGroup::new(
+                navigation::default_home_route(),
+                saved_state.split_ratio,
+            ),
             split_resizing: None,
             split_bounds_width: std::rc::Rc::new(std::cell::Cell::new(1200.0)),
             rail_menu: None,
@@ -498,7 +585,9 @@ impl Workbench {
             synced_syntax_plugins: Vec::new(),
             synced_language_servers: Vec::new(),
             synced_text_transforms: Vec::new(),
+            #[cfg(feature = "api")]
             synced_web_sidebars: Vec::new(),
+            #[cfg(feature = "api")]
             web_history_sidebars: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -506,6 +595,7 @@ impl Workbench {
         workbench.sync_navigation(cx);
         workbench.sync_language_plugins(cx);
         workbench.sync_editor_actions(cx);
+        #[cfg(feature = "agent")]
         workbench.install_editor_action_handler(cx);
         workbench
     }
@@ -520,8 +610,17 @@ impl Render for Workbench {
             tab_workspace
         } else if let Some(sec_route) = self.panes.secondary {
             self.render_split_view(sec_route, cx)
-        } else if matches!(self.panes.primary, Route::Web) {
-            self.render_pane_content(Route::Web, cx)
+        } else if {
+            #[cfg(feature = "web")]
+            {
+                matches!(self.panes.primary, Route::Web)
+            }
+            #[cfg(not(feature = "web"))]
+            {
+                false
+            }
+        } {
+            self.render_pane_content(self.panes.primary, cx)
         } else {
             let route_key = self.panes.primary.module() as usize;
             div()
@@ -703,27 +802,36 @@ mod tests {
 
     #[test]
     fn slot_shortcuts_map_to_expected_routes() {
+        #[cfg(feature = "agent")]
         assert_eq!(
             navigation::route_for_slot(1),
             Some(Route::Agent(glint_agent::Page::Chat))
         );
+        #[cfg(feature = "agent")]
         assert_eq!(
             navigation::route_for_slot(2),
             Some(Route::Agent(glint_agent::Page::Projects))
         );
+        #[cfg(feature = "api")]
         assert_eq!(
             navigation::route_for_slot(3),
             Some(Route::Api(glint_api::Page::Requests))
         );
+        #[cfg(feature = "db")]
         assert_eq!(navigation::route_for_slot(4), Some(Route::Db));
         #[cfg(feature = "markdown")]
         assert_eq!(navigation::route_for_slot(5), Some(Route::Markdown));
+        #[cfg(feature = "req")]
         assert_eq!(navigation::route_for_slot(6), Some(Route::Requirements));
+        #[cfg(feature = "web")]
         assert_eq!(navigation::route_for_slot(7), Some(Route::Web));
+        #[cfg(feature = "api")]
         assert_eq!(
             navigation::route_for_slot(8),
             Some(Route::Api(glint_api::Page::Vault))
         );
+        #[cfg(all(feature = "vault", not(feature = "api")))]
+        assert_eq!(navigation::route_for_slot(8), Some(Route::Vault));
         assert_eq!(navigation::route_for_slot(9), Some(Route::Plugins));
     }
 
@@ -732,6 +840,7 @@ mod tests {
         cx.update(bind_workbench_keys);
     }
 
+    #[cfg(all(feature = "agent", feature = "api", feature = "db"))]
     #[test]
     fn route_modules_group_subpages_correctly() {
         assert_eq!(
