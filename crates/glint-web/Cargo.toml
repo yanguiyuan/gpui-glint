@@ -12,6 +12,7 @@ default = []
 webview = ["gpui-glint/webview"]
 
 [dependencies]
+glint-platform.workspace = true
 async-channel.workspace = true
 gpui.workspace = true
 gpui-glint.workspace = true

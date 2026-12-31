@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+glint-platform.workspace = true
 chrono.workspace = true
 glint-plugin.workspace = true
 gpui.workspace = true

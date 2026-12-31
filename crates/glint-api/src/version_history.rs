@@ -22,7 +22,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("versions.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name.update(cx, |e, cx| e.set_value("API", cx));
             host.save_group(cx);
@@ -63,7 +63,7 @@ mod tests {
             assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
         });
         let reopened = window.update(|_, cx| {
-            cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx))
+            cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx))
         });
         reopened.update(window, |h, cx| {
             assert_eq!(h.current_versions[0], 1);
@@ -78,7 +78,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let host = cx.new(|cx| {
-            let mut h = Workbench::with_store(
+            let mut h = ApiView::with_store(
                 storage::Store::open(&directory.path().join("versions.sqlite3")).unwrap(),
                 cx,
             );
@@ -132,7 +132,7 @@ mod tests {
     }
 }
 
-impl Workbench {
+impl ApiView {
     pub(super) fn matching_version(&self, request: usize, draft: &Draft) -> Option<usize> {
         let fingerprint = Fingerprint::new(draft);
         let versions = &self.workspace.entries[request].request.versions;

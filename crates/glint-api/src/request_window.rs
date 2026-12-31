@@ -83,8 +83,8 @@ mod tests {
         panic!("shared request did not reach expected state");
     }
 
-    fn setup(path: &std::path::Path, cx: &mut Context<Workbench>) -> Workbench {
-        let mut host = Workbench::with_store(storage::Store::open(path).unwrap(), cx);
+    fn setup(path: &std::path::Path, cx: &mut Context<ApiView>) -> ApiView {
+        let mut host = ApiView::with_store(storage::Store::open(path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name.update(cx, |e, cx| e.set_value("API", cx));
         host.save_group(cx);
@@ -93,10 +93,10 @@ mod tests {
     }
 
     fn open(
-        host: &Entity<Workbench>,
+        host: &Entity<ApiView>,
         index: usize,
         window: &mut gpui::VisualTestContext,
-    ) -> Entity<Workbench> {
+    ) -> Entity<ApiView> {
         window.update(|window, cx| {
             host.update(cx, |host, cx| host.open_request_window(index, window, cx))
         });
@@ -105,7 +105,7 @@ mod tests {
     }
 
     fn child_for(
-        editor: &Entity<Workbench>,
+        editor: &Entity<ApiView>,
         window: &gpui::VisualTestContext,
     ) -> gpui::WindowHandle<RequestWindow> {
         window
@@ -286,7 +286,7 @@ mod tests {
         );
         host.update(window, |host, cx| host.persist(cx));
         let reopened =
-            window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+            window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.read_with(window, |host, _| {
             assert_eq!(host.workspace.entries[1].request.draft.triggers.len(), 1);
             let token = host.workspace.collections[0]
@@ -574,7 +574,7 @@ mod tests {
 }
 
 pub(super) struct SharedRequest {
-    pub editor: Entity<Workbench>,
+    pub editor: Entity<ApiView>,
     pub running: bool,
     pub websocket: bool,
     pub connected: bool,
@@ -586,7 +586,7 @@ pub(super) struct SharedRequest {
 }
 
 pub(super) struct RequestWindow {
-    editor: Entity<Workbench>,
+    editor: Entity<ApiView>,
     _subscription: Subscription,
 }
 impl Render for RequestWindow {
@@ -636,7 +636,7 @@ impl Render for RequestWindow {
     }
 }
 
-impl Workbench {
+impl ApiView {
     pub(super) fn shared_request_editor(&self, index: usize) -> Option<Entity<Self>> {
         self.workspace
             .request(index)

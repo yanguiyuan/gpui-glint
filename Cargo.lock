@@ -3338,6 +3338,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "glint-ide",
+ "glint-platform",
  "glint-review",
  "glint-runtime",
  "glint-vault",
@@ -3387,6 +3388,7 @@ dependencies = [
  "encoding_rs",
  "form_urlencoded",
  "futures-util",
+ "glint-platform",
  "glint-plugin-host",
  "glint-plugin-registry",
  "glint-runtime",
@@ -3426,6 +3428,7 @@ name = "glint-app"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "glint-platform",
  "glint-plugin",
  "glint-runtime",
  "gpui-ce",
@@ -3444,6 +3447,7 @@ name = "glint-db"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "glint-platform",
  "gpui-ce",
  "gpui-glint",
  "gpui_ce_platform",
@@ -3484,11 +3488,19 @@ dependencies = [
 name = "glint-mdeditor"
 version = "0.1.0"
 dependencies = [
+ "glint-platform",
  "gpui-ce",
  "gpui-glint",
  "gpui_ce_platform",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "glint-platform"
+version = "0.1.0"
+dependencies = [
+ "gpui-glint",
 ]
 
 [[package]]
@@ -3584,6 +3596,7 @@ name = "glint-req"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "glint-platform",
  "glint-plugin",
  "gpui-ce",
  "gpui-glint",
@@ -3602,6 +3615,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "glint-ide",
+ "glint-platform",
  "glint-runtime",
  "globset",
  "gpui-ce",
@@ -3657,6 +3671,7 @@ name = "glint-web"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "glint-platform",
  "gpui-ce",
  "gpui-glint",
  "serde",
@@ -3676,6 +3691,7 @@ dependencies = [
  "glint-db",
  "glint-ide",
  "glint-mdeditor",
+ "glint-platform",
  "glint-plugin-host",
  "glint-req",
  "glint-review",

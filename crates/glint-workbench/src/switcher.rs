@@ -1,4 +1,5 @@
-use crate::navigation::{NAV_ENTRIES, NavGroup, Route, entry_for_route};
+use crate::navigation::{NavGroup, Route, entry_for_route, nav_entries};
+use glint_platform::command::{CommandRegistry, DuplicateCommandId};
 use gpui::{AnyElement, Context, Entity, MouseButton, deferred, div, prelude::*, px, rgb, rgba};
 use gpui_glint::{
     components::{CommandItem, CommandPalette, Icon},
@@ -58,9 +59,12 @@ pub fn split_shortcut_hint() -> &'static str {
     }
 }
 
-pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalette> {
-    let mut items = Vec::with_capacity(NAV_ENTRIES.len() + 11);
-    for entry in NAV_ENTRIES {
+static COMMANDS: std::sync::LazyLock<CommandRegistry<SwitcherCommand>> =
+    std::sync::LazyLock::new(|| build_commands().expect("invalid built-in command registration"));
+
+fn build_commands() -> Result<CommandRegistry<SwitcherCommand>, DuplicateCommandId> {
+    let mut commands = CommandRegistry::default();
+    for entry in nav_entries() {
         let (group_label, category) = match entry.group {
             NavGroup::Agent => ("Agent", "导航"),
             NavGroup::Api => ("API 工作台", "导航"),
@@ -75,31 +79,43 @@ pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalet
         if let Some(slot) = entry.shortcut_slot {
             item = item.shortcut(platform_shortcut_label(slot));
         }
-        items.push(item);
+        commands.register(item, SwitcherCommand::Navigate(entry.route))?;
     }
 
-    items.extend([
+    commands.register(
         CommandItem::new(CMD_TOGGLE_SPLIT, "开关左右分屏对照")
             .group("多上下文与窗口")
             .category("操作")
             .keywords("split side by side dual pane 分屏 并排 对照 双栏")
             .shortcut(split_shortcut_hint())
             .icon(Icon::Sidebar),
+        SwitcherCommand::ToggleSplit,
+    )?;
+    commands.register(
         CommandItem::new(CMD_SWAP_SPLIT, "交换左右分屏内容")
             .group("多上下文与窗口")
             .category("操作")
             .keywords("swap flip split panes 交换 左右 分屏")
             .icon(Icon::Shuffle),
+        SwitcherCommand::SwapSplitPanes,
+    )?;
+    commands.register(
         CommandItem::new(CMD_PROJECTS_WITH_AGENT, "项目 + Agent 同屏协作")
             .group("多上下文与窗口")
             .category("操作")
             .keywords("project agent chat side by side 项目 对话 同屏 协作")
             .icon(Icon::Box),
+        SwitcherCommand::OpenProjectsWithAgent,
+    )?;
+    commands.register(
         CommandItem::new(CMD_POPOUT_CURRENT, "将当前模块弹出到独立窗口")
             .group("多上下文与窗口")
             .category("操作")
             .keywords("popout detach window multi monitor 独立 窗口 弹出 多屏")
             .icon(Icon::External),
+        SwitcherCommand::PopoutCurrent,
+    )?;
+    commands.register(
         CommandItem::new(CMD_NAV_BACK, "返回上一页面")
             .group("多上下文与窗口")
             .category("操作")
@@ -110,6 +126,9 @@ pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalet
                 "Ctrl+["
             })
             .icon(Icon::ArrowLeft),
+        SwitcherCommand::NavBack,
+    )?;
+    commands.register(
         CommandItem::new(CMD_NAV_FORWARD, "前进到下一页面")
             .group("多上下文与窗口")
             .category("操作")
@@ -120,33 +139,53 @@ pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalet
                 "Ctrl+]"
             })
             .icon(Icon::ArrowRight),
+        SwitcherCommand::NavForward,
+    )?;
+    commands.register(
         CommandItem::new(CMD_TOGGLE_GIT_LOG, "切换底部 Git 日志")
             .group("工作台操作")
             .category("操作")
             .keywords("git log graph branch history 提交 日志")
             .icon(Icon::GitBranch),
+        SwitcherCommand::ToggleGitLog,
+    )?;
+    commands.register(
         CommandItem::new(CMD_TOGGLE_TERMINAL, "切换项目终端")
             .group("工作台操作")
             .category("操作")
             .keywords("terminal shell console bash zsh 终端 命令行")
             .icon(Icon::Shell),
+        SwitcherCommand::ToggleTerminal,
+    )?;
+    commands.register(
         CommandItem::new(CMD_TOGGLE_THEME, "切换明暗主题")
             .group("工作台操作")
             .category("操作")
             .keywords("theme dark light appearance 主题 浅色 深色 暗黑")
             .icon(Icon::HalfCircle),
+        SwitcherCommand::ToggleTheme,
+    )?;
+    commands.register(
         CommandItem::new(CMD_CUSTOMIZE_RAIL, "自定义侧栏模块")
             .group("工作台操作")
             .category("操作")
             .keywords("sidebar rail customize hide show modules 侧栏 自定义 显示 隐藏")
             .icon(Icon::Filter),
+        SwitcherCommand::ToggleRailCustomizer,
+    )?;
+    commands.register(
         CommandItem::new(CMD_RESET_RAIL, "恢复全部侧栏模块")
             .group("工作台操作")
             .category("操作")
             .keywords("reset restore sidebar rail 恢复 重置 侧栏")
             .icon(Icon::Refresh),
-    ]);
+        SwitcherCommand::ResetRailVisibility,
+    )?;
+    Ok(commands)
+}
 
+pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalette> {
+    let items = COMMANDS.items().cloned();
     cx.new(|cx| {
         let mut palette =
             CommandPalette::with_placeholder(items, "跳转工作区或执行工作台命令…", cx);
@@ -156,23 +195,7 @@ pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalet
 }
 
 pub fn resolve_command(id: &str) -> Option<SwitcherCommand> {
-    match id {
-        CMD_TOGGLE_SPLIT => Some(SwitcherCommand::ToggleSplit),
-        CMD_SWAP_SPLIT => Some(SwitcherCommand::SwapSplitPanes),
-        CMD_NAV_BACK => Some(SwitcherCommand::NavBack),
-        CMD_NAV_FORWARD => Some(SwitcherCommand::NavForward),
-        CMD_PROJECTS_WITH_AGENT => Some(SwitcherCommand::OpenProjectsWithAgent),
-        CMD_POPOUT_CURRENT => Some(SwitcherCommand::PopoutCurrent),
-        CMD_TOGGLE_GIT_LOG => Some(SwitcherCommand::ToggleGitLog),
-        CMD_TOGGLE_TERMINAL => Some(SwitcherCommand::ToggleTerminal),
-        CMD_TOGGLE_THEME => Some(SwitcherCommand::ToggleTheme),
-        CMD_CUSTOMIZE_RAIL => Some(SwitcherCommand::ToggleRailCustomizer),
-        CMD_RESET_RAIL => Some(SwitcherCommand::ResetRailVisibility),
-        _ => NAV_ENTRIES
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| SwitcherCommand::Navigate(entry.route)),
-    }
+    COMMANDS.resolve(id).copied()
 }
 
 pub fn render_secondary_picker_menu(
@@ -183,7 +206,7 @@ pub fn render_secondary_picker_menu(
     cx: &mut Context<super::Workbench>,
 ) -> AnyElement {
     let p = theme.palette();
-    let entries: Vec<_> = NAV_ENTRIES
+    let entries: Vec<_> = nav_entries()
         .iter()
         .filter(|e| primary_route.split_with(e.route) != crate::navigation::SplitTarget::Navigate)
         .collect();
@@ -396,21 +419,21 @@ pub fn render_rail_customizer(
     let sections = [
         (
             "Agent",
-            NAV_ENTRIES
+            nav_entries()
                 .iter()
                 .filter(|e| e.toggleable && e.group == NavGroup::Agent)
                 .collect::<Vec<_>>(),
         ),
         (
             "API",
-            NAV_ENTRIES
+            nav_entries()
                 .iter()
                 .filter(|e| e.toggleable && e.group == NavGroup::Api)
                 .collect::<Vec<_>>(),
         ),
         (
             "工具与管理",
-            NAV_ENTRIES
+            nav_entries()
                 .iter()
                 .filter(|e| e.toggleable && matches!(e.group, NavGroup::Tools | NavGroup::Footer))
                 .collect::<Vec<_>>(),
@@ -620,8 +643,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn palette_shows_navigation_first_and_resolves_every_item() {
+        let mut items = COMMANDS.items();
+        for entry in nav_entries() {
+            let item = items.next().unwrap();
+            assert_eq!(item.id.as_ref(), entry.id);
+        }
+        assert_eq!(items.len(), 11);
+        for item in items {
+            assert!(resolve_command(item.id.as_ref()).is_some());
+        }
+    }
+
+    #[test]
     fn resolve_command_covers_all_nav_entries_and_workbench_commands() {
-        for entry in NAV_ENTRIES {
+        for entry in nav_entries() {
             assert_eq!(
                 resolve_command(entry.id),
                 Some(SwitcherCommand::Navigate(entry.route)),

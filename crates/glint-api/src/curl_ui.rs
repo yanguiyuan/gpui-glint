@@ -137,7 +137,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(storage::Store::open(&path).unwrap(), cx)
+            ApiView::with_store(storage::Store::open(&path).unwrap(), cx)
         });
         assert!(window.debug_bounds("open-curl-import").is_none());
         click(window, "collection-more");

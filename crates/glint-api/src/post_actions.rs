@@ -61,7 +61,7 @@ pub fn extract(
     Ok((staged, names))
 }
 
-impl super::Workbench {
+impl super::ApiView {
     pub(super) fn apply_extractors_for_id(
         &mut self,
         draft: &super::model::Draft,
@@ -224,7 +224,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             for (kind, name) in [
                 (GroupEdit::CreateCollection, "API"),
                 (GroupEdit::CreateEnvironment, "Development"),
@@ -301,7 +301,7 @@ mod tests {
             host.persist(cx);
         });
         let reopened =
-            window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+            window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, cx| {
             assert_eq!(host.snapshot(cx).extractors[0].value, "$.token");
             assert_eq!(host.environment_values(1, Some("API")).0["token"], "abc");

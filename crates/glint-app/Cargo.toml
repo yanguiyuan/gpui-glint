@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+glint-platform.workspace = true
 async-channel.workspace = true
 glint-plugin = { workspace = true, default-features = false }
 glint-runtime.workspace = true

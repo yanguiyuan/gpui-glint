@@ -6,3 +6,6 @@ pub use workspace::{
     RegisterDefaultAppHandler, SaveDocument, SendToAgentHandler, bind_workspace_keys,
     open_external,
 };
+
+mod feature;
+pub use feature::NAVIGATION;

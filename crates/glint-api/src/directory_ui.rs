@@ -1018,7 +1018,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bindings.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut h = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut h = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             h.group_edit = Some(GroupEdit::CreateCollection);
             h.group_name.update(cx, |e, cx| e.set_value("API", cx));
             h.save_group(cx);
@@ -1217,7 +1217,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name.update(cx, |e, cx| e.set_value("API", cx));
             host.save_group(cx);
@@ -1388,7 +1388,7 @@ mod row_delete_tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&dir.path().join("completions.sqlite3")).unwrap(),
                 cx,
             );
@@ -1451,7 +1451,7 @@ mod row_delete_tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&dir.path().join("test.sqlite3")).unwrap(),
                 cx,
             );

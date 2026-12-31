@@ -3,7 +3,7 @@ use super::{McpOutcome, encode, flag, name, optional_text, record_summary, text}
 use crate::workspace_service::patch_draft;
 use serde_json::{Value, json};
 
-impl Workbench {
+impl ApiView {
     pub(super) fn mcp_call_requests_and_workspace(
         &mut self,
         operation: &str,

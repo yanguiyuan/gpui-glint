@@ -10,7 +10,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&directory.path().join("presets.sqlite3")).unwrap(),
                 cx,
             );
@@ -103,7 +103,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&directory.path().join("layout.sqlite3")).unwrap(),
                 cx,
             );
@@ -163,7 +163,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("directory-auth.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.workspace
                 .collections
                 .push(RequestGroups::create_collection("API", &[]).unwrap());

@@ -1,4 +1,5 @@
 mod activity_ui;
+mod api_ui;
 mod app_icon;
 mod background_tasks_ui;
 mod collection_import;
@@ -24,6 +25,7 @@ mod tool_history_ui;
 mod tool_sources;
 pub use tool_history_ui::ToolHistorySidebar;
 mod model;
+mod navigation;
 mod oauth;
 mod oauth_ui;
 mod pair_ui;
@@ -60,7 +62,6 @@ mod version_diff;
 mod version_history;
 mod websocket;
 mod websocket_ui;
-mod workbench;
 mod workspace_adapter;
 mod workspace_host;
 mod workspace_service;
@@ -70,8 +71,11 @@ mod workspace_ui;
 
 pub use hosting::{Page, PreloadedWorkbench, preload_workbench};
 use ui_helpers::{method_color, record_time, status_label, tab_button};
-pub use workbench::Workbench;
-use workbench::{GroupEdit, PairInput, TabCloseMode, TraceEntry};
+pub use api_ui::ApiView;
+/// Compatibility name for existing embedders. New hosts should use [ApiView].
+pub use api_ui::ApiView as Workbench;
+pub use navigation::NAVIGATION;
+use api_ui::{GroupEdit, PairInput, TabCloseMode, TraceEntry};
 
 use environment::EnvironmentVariables;
 use gpui::{
@@ -194,7 +198,7 @@ pub fn run() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let app = cx.new(Workbench::new);
+                    let app = cx.new(ApiView::new);
                     let closing = app.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         let _ = closing.update(cx, |app, cx| app.persist(cx));

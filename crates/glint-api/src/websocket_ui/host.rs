@@ -1,6 +1,6 @@
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(crate) fn ws_host_context(&self) -> WebSocketHostContext {
         WebSocketHostContext {
             sending: self.sending.is_some(),

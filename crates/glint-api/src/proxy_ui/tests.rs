@@ -38,7 +38,7 @@ fn click(window: &mut gpui::VisualTestContext, selector: impl Into<String>) {
 fn proxy_settings_scroll_inside_panel_and_keep_tabs_fixed(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("scroll.sqlite3")).unwrap(),
             cx,
         );
@@ -95,7 +95,7 @@ fn deleting_proxy_requires_confirmation_and_persists_only_on_confirm(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("delete.sqlite3")).unwrap(),
             cx,
         );
@@ -143,7 +143,7 @@ fn mapping_search_filters_domain_and_ip_and_keeps_row_actions_correct(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("search.sqlite3")).unwrap(),
             cx,
         );
@@ -243,7 +243,7 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("proxy.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         for name in ["Dev", "Test"] {
             host.group_edit = Some(GroupEdit::CreateEnvironment);
             host.group_name.update(cx, |e, cx| e.set_value(name, cx));
@@ -323,7 +323,7 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
         host.reset_environment_rows(2, cx);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     let reopened_proxy = reopened.read_with(window, |host, _| {
         assert_eq!(host.workspace.proxies[0].name, "共享代理");
         assert_eq!(host.effective_proxy(1), host.effective_proxy(2));
@@ -352,7 +352,7 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("import.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.workspace.proxies.push(environment::ProxyProfile {
             id: uuid::Uuid::new_v4().to_string(),
             name: "Hosts".into(),
@@ -466,7 +466,7 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
 fn compact_proxy_layout_aligns_columns_and_switches_modes(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("layout.sqlite3")).unwrap(),
             cx,
         );
@@ -578,7 +578,7 @@ fn add_mapping_is_fixed_and_focuses_new_last_row_in_a_large_table(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("add-row.sqlite3")).unwrap(),
             cx,
         );
@@ -633,7 +633,7 @@ fn add_mapping_is_fixed_and_focuses_new_last_row_in_a_large_table(
 fn standard_table_add_and_delete_follow_proxy_and_row_identity(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("table.sqlite3")).unwrap(),
             cx,
         );
@@ -709,8 +709,8 @@ fn standard_table_add_and_delete_follow_proxy_and_row_identity(cx: &mut gpui::Te
 
 fn oauth_proxy_workspace(
     directory: &std::path::Path,
-    cx: &mut Context<Workbench>,
-) -> Workbench {
+    cx: &mut Context<ApiView>,
+) -> ApiView {
     let profile = environment::ProxyProfile {
         id: model::new_id(),
         name: "环境代理".into(),
@@ -732,7 +732,7 @@ fn oauth_proxy_workspace(
     data.variables.push(variables);
     data.proxies = vec![profile, other];
     data.selected_environment = 1;
-    Workbench::with_workspace(
+    ApiView::with_workspace(
         storage::Store::open(&directory.join("proxy-oauth.sqlite3")).unwrap(),
         data,
         cx,
@@ -835,7 +835,7 @@ fn proxy_listener_starts_on_configured_port_captures_and_stops_on_workspace_swit
             .unwrap();
     });
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&directory.path().join("listener.sqlite3")).unwrap(),
             cx,
         );

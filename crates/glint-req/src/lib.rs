@@ -1844,3 +1844,6 @@ impl Render for ReqWorkspace {
             .child(root)
     }
 }
+
+mod feature;
+pub use feature::NAVIGATION;

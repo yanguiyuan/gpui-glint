@@ -42,7 +42,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let host = cx.new(|cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&directory.path().join("api.sqlite3")).unwrap(),
                 cx,
             )
@@ -81,7 +81,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&directory.path().join("api.sqlite3")).unwrap(),
                 cx,
             );
@@ -155,7 +155,7 @@ mod tests {
 
 pub use crate::mcp_ui::ExtraMcpToolHandler;
 
-impl Workbench {
+impl ApiView {
     /// Registers additional workbench-provided MCP tools (e.g., `glint_review_*`) on the live
     /// loopback MCP server so external MCP clients share the same unified `glint-workbench --mcp`
     /// endpoint and audit history.
@@ -317,7 +317,7 @@ impl Workbench {
     }
 }
 
-impl Workbench {
+impl ApiView {
     /// Explicit native UI import into Agent; never exposed as a model tool.
     pub fn wps_channel_credentials(&self, cx: &App) -> Result<(String, String), String> {
         let values = self.active_environment_values(cx);
@@ -358,7 +358,7 @@ mod channel_import_tests {
     fn channel_import_respects_wps_action_variable_bindings(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let host = cx.new(|cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&dir.path().join("api.sqlite3")).unwrap(),
                 cx,
             )

@@ -8,7 +8,7 @@ mod scope_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("scopes.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             for name in ["A", "B"] {
                 host.workspace.collections.push(
                     RequestGroups::create_collection(name, &host.workspace.collections).unwrap(),
@@ -180,10 +180,10 @@ mod scope_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("parent-child.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(storage::Store::open(&path).unwrap(), cx)
+            ApiView::with_store(storage::Store::open(&path).unwrap(), cx)
         });
         host.update(window, |host, cx| {
-            let call = |host: &mut Workbench, op: &str, args: serde_json::Value, cx: &mut Context<Workbench>| {
+            let call = |host: &mut ApiView, op: &str, args: serde_json::Value, cx: &mut Context<ApiView>| {
                 host.mcp_call(&format!("glint_{op}"), args, cx).unwrap()
             };
             call(host, "environment_create", serde_json::json!({"name": "Base"}), cx);

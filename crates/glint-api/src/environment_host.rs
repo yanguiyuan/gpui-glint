@@ -1,8 +1,8 @@
-//! Host-level environment coordination, completion resolution, and Workbench ↔ EnvironmentView bridge.
+//! Host-level environment coordination, completion resolution, and ApiView ↔ EnvironmentView bridge.
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(super) fn environment_snapshot(&self, cx: &App) -> environment_ui::EnvironmentSnapshot {
         environment_ui::EnvironmentSnapshot {
             workspace_id: self.workspace.storage.workspace_id.clone(),

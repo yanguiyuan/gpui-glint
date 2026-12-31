@@ -1,7 +1,7 @@
 //! Bridges service commands to live editors and GPUI execution tasks.
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(super) fn execute_workspace_tool(
         &mut self,
         call: workspace_service::Invocation,

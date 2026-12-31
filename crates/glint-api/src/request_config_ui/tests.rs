@@ -12,7 +12,7 @@ fn click(window: &mut gpui::VisualTestContext, selector: String) {
 fn row_delete_requires_confirmation_and_tracks_row_identity(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("test.sqlite3")).unwrap(),
             cx,
         );

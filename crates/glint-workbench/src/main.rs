@@ -38,10 +38,6 @@ use popout::ShellMode;
 use shell::{IndicatorEvent, RouteIndicator, ShellRouteSlot, ShellTasksSlot, build_module_shell};
 use std::collections::{HashMap, HashSet};
 
-const MIN_SPLIT_RATIO: f32 = 0.28;
-const MAX_SPLIT_RATIO: f32 = 0.72;
-const DEFAULT_SPLIT_RATIO: f32 = 0.52;
-
 actions!(
     glint_workbench,
     [
@@ -99,7 +95,7 @@ pub(crate) struct Workbench {
     _api_tools_task: gpui::Task<()>,
     plugin_host: Entity<glint_plugin_host::PluginHost>,
     plugins_page: Option<Entity<glint_plugin_host::PluginWorkspace>>,
-    api: Entity<glint_api::Workbench>,
+    api: Entity<glint_api::ApiView>,
     agent: Entity<glint_agent::AgentWorkspace>,
     db: Option<Entity<glint_db::DbWorkspace>>,
     markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
@@ -117,13 +113,9 @@ pub(crate) struct Workbench {
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     main_window_handle: Option<gpui_glint::components::wry::raw_window_handle::RawWindowHandle>,
     switcher: Entity<CommandPalette>,
-    route: Route,
-    secondary_route: Option<Route>,
-    split_ratio: f32,
+    panes: glint_platform::panes::PaneGroup<Route>,
     split_resizing: Option<(gpui::Pixels, f32)>,
     split_bounds_width: std::rc::Rc<std::cell::Cell<f32>>,
-    route_back: Vec<Route>,
-    route_forward: Vec<Route>,
     rail_menu: Option<(Route, gpui::Point<gpui::Pixels>)>,
     secondary_picker: Option<gpui::Point<gpui::Pixels>>,
     light_theme: ThemePreset,
@@ -163,11 +155,6 @@ impl Workbench {
             .filter(|id| navigation::is_toggleable_nav_id(id))
             .cloned()
             .collect();
-        let initial_split_ratio = saved_state
-            .split_ratio
-            .filter(|v| v.is_finite())
-            .unwrap_or(DEFAULT_SPLIT_RATIO)
-            .clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
         let navigation = cx.new(|_| Navigation::default());
         let task_menu = ShellTasksSlot::default();
         let route_slot = ShellRouteSlot::default();
@@ -197,7 +184,7 @@ impl Workbench {
             cx.new(|_| glint_plugin_host::PluginHost::from_preloaded(preloaded_plugins));
         let api_shell = make_shell(ModuleKind::Api);
         let api = cx.new(|cx| {
-            glint_api::Workbench::hosted_with_preloaded(
+            glint_api::ApiView::hosted_with_preloaded(
                 api_shell,
                 preloaded_api,
                 Some(vault.clone()),
@@ -318,23 +305,23 @@ impl Workbench {
             cx.observe(&api, |this, _, cx| {
                 let route = {
                     let api_ref = this.api.read(cx);
-                    if matches!(this.route, Route::Api(_)) {
+                    if matches!(this.panes.primary, Route::Api(_)) {
                         Route::Api(api_ref.page())
                     } else {
-                        this.route
+                        this.panes.primary
                     }
                 };
-                if route != this.route {
+                if route != this.panes.primary {
                     this.set_route_and_persist(route, false, cx);
                     this.sync_navigation(cx);
                     cx.notify();
                 }
             }),
             cx.observe(&agent, |this, _, cx| {
-                let route = if matches!(this.route, Route::Agent(_)) {
+                let route = if matches!(this.panes.primary, Route::Agent(_)) {
                     Route::Agent(this.agent.read(cx).page())
                 } else {
-                    this.route
+                    this.panes.primary
                 };
                     let (
                         light_theme,
@@ -378,7 +365,7 @@ impl Workbench {
                         api.set_host_theme_preferences(light_theme, dark_theme);
                     });
                 }
-                if route != this.route
+                if route != this.panes.primary
                     || toc_style != this.toc_style
                     || content_width != this.content_width
                     || git_log_open != this.git_log_open
@@ -430,13 +417,9 @@ impl Workbench {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             main_window_handle,
             switcher,
-            route: Route::Agent(glint_agent::Page::Chat),
-            secondary_route: None,
-            split_ratio: initial_split_ratio,
+            panes: glint_platform::panes::PaneGroup::new(Route::Agent(glint_agent::Page::Chat), saved_state.split_ratio),
             split_resizing: None,
             split_bounds_width: std::rc::Rc::new(std::cell::Cell::new(1200.0)),
-            route_back: Vec::new(),
-            route_forward: Vec::new(),
             rail_menu: None,
             secondary_picker: None,
             light_theme: initial_light,
@@ -471,15 +454,15 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::AnimationExt as _;
-        let content = if let Some(sec_route) = self.secondary_route {
+        let content = if let Some(sec_route) = self.panes.secondary {
             self.render_split_view(sec_route, cx)
-        } else if matches!(self.route, Route::Web) {
+        } else if matches!(self.panes.primary, Route::Web) {
             self.render_pane_content(Route::Web, cx)
         } else {
-            let route_key = self.route.module() as usize;
+            let route_key = self.panes.primary.module() as usize;
             div()
                 .size_full()
-                .child(self.render_pane_content(self.route, cx))
+                .child(self.render_pane_content(self.panes.primary, cx))
                 .with_animation(
                     ("workbench-route-enter", route_key),
                     gpui::Animation::new(std::time::Duration::from_millis(110))
@@ -506,10 +489,10 @@ impl Render for Workbench {
             switcher::render_rail_context_menu(route, position, is_popped, theme, cx)
         });
 
-        let secondary_picker_overlay = self.secondary_picker.zip(self.secondary_route).map(
+        let secondary_picker_overlay = self.secondary_picker.zip(self.panes.secondary).map(
             |(position, current_sec)| {
                 switcher::render_secondary_picker_menu(
-                    self.route,
+                    self.panes.primary,
                     current_sec,
                     position,
                     theme,
@@ -526,7 +509,7 @@ impl Render for Workbench {
                     if event.dragging() {
                         let w = this.split_bounds_width.get().max(400.0);
                         let delta = f32::from(event.position.x - start_x) / w;
-                        this.split_ratio = (start_ratio + delta).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                        this.panes.resize(start_ratio + delta);
                         cx.notify();
                     } else {
                         this.split_resizing = None;

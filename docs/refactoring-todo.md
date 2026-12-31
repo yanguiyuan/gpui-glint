@@ -1,5 +1,7 @@
 # gpui-glint 全项目架构改造 TodoList
 
+> 本清单跟踪模块内部重构。跨模块平台改造见[架构全景](glint-platform.md)和[实施路线图](glint-platform-roadmap.md)。
+
 - **评估日期**：2026-12-28
 - **适用范围**：根 crate `gpui-glint` 与 `crates/` 下全部 16 个 workspace crate
 - **关联文档**：衔接 [architecture.md](architecture.md)（四层单向架构与按名识层命名规范）、[architecture-modularization.md](architecture-modularization.md)（全局配置中心与后台服务 RAII 启停）与 [refactoring-roadmap.md](refactoring-roadmap.md)（历史 P0–P3-10 已基本收官），作为当前全仓库的统一重构追踪清单。
@@ -20,7 +22,7 @@
 | --- | ---: | ---: | --- | --- | ---: | --- |
 | `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；2 个返回 `Stateful<Div>` 的 `IntoElement`（`Button` / `IconButton`） | 0 | P4 |
 | `glint-agent` | 106,965 | 168 | **0 / 0（已迁移）** | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P2 / P3 |
-| `glint-api` | 60,856 | 96 | **0 / 0（已迁移）** | `Workbench`（零 `WeakEntity<Workbench>`；已抽出 `ActivityPanel`、`ExtractorCell`、`OAuthView`、`WebSocketView`、`CollectionTreeSidebar`、`ResponsePanel`、`RequestConfigView`、`BeforeActionsView`） | 11 | P2-API-1 已收官 |
+| `glint-api` | 60,856 | 96 | **0 / 0（已迁移）** | `ApiView`（旧名 `Workbench`，零 `WeakEntity<Workbench>`；已抽出 `ActivityPanel`、`ExtractorCell`、`OAuthView`、`WebSocketView`、`CollectionTreeSidebar`、`ResponsePanel`、`RequestConfigView`、`BeforeActionsView`） | 11 | P2-API-1 已收官 |
 | `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
 | `glint-app` | 11,647 | 21 | **0 / 0（已迁移）** | `Applications`（9 个 `impl` 文件） | 9 | P2 |
 | `glint-db` | 7,981 | 21 | **0 / 0（已迁移）** | `DbWorkbench`（薄 L1 协调器，零 `park/restore`，独立 `TableTabView`/`SqlTabView`/`SchemaSidebar`/Dialog 实体） | **0（标杆完成）** | 完成 |

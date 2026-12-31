@@ -32,7 +32,7 @@ fn response_header_right_click_offers_copy_rows_and_matching_plugin_actions(
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -84,6 +84,13 @@ fn response_header_right_click_offers_copy_rows_and_matching_plugin_actions(
     assert!(window.debug_bounds("response-header-copy-1").is_some());
     assert!(window.debug_bounds("response-header-action-0").is_some());
     assert!(window.debug_bounds("response-header-action-1").is_none());
+
+    // Dismiss the first menu before clicking the row it covers.
+    window.simulate_click(
+        gpui::point(location.left() + gpui::px(2.), location.center().y),
+        gpui::Modifiers::default(),
+    );
+    assert!(window.debug_bounds("response-header-context-menu").is_none());
 
     // A header the matcher rejects keeps only the built-in rows.
     let trace = window.debug_bounds("response-header-1-0").unwrap();

@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+glint-platform.workspace = true
 gpui.workspace = true
 gpui-glint.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }

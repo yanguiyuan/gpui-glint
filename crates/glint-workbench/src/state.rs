@@ -147,7 +147,7 @@ pub fn route_from_id(id: &str) -> Option<Route> {
         "agent:settings" => Some(Route::Settings),
         "agent:vault" => Some(Route::Agent(glint_agent::Page::Vault)),
         "api:plugins" => Some(Route::Plugins),
-        _ => crate::navigation::NAV_ENTRIES
+        _ => crate::navigation::nav_entries()
             .iter()
             .find(|entry| entry.saved_id == id)
             .map(|entry| entry.route),
@@ -241,7 +241,7 @@ mod tests {
             assert_eq!(route_to_id(route), id);
             assert_eq!(route_from_id(id), Some(route), "mismatch for {id}");
         }
-        for entry in crate::navigation::NAV_ENTRIES {
+        for entry in crate::navigation::nav_entries() {
             assert_eq!(route_from_id(route_to_id(entry.route)), Some(entry.route));
         }
         assert_eq!(route_from_id("unknown:page"), None);

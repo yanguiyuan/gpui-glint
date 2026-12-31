@@ -2,7 +2,7 @@ use super::super::*;
 use super::{McpOutcome, flag, name, optional_text, text};
 use serde_json::{Value, json};
 
-impl Workbench {
+impl ApiView {
     pub(super) fn mcp_call_env_and_system(
         &mut self,
         operation: &str,

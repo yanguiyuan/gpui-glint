@@ -2,11 +2,11 @@ use super::*;
 use crate::*;
 use serde_json::{Value, json};
 fn dispatch(
-    host: &mut Workbench,
+    host: &mut ApiView,
     tool: &str,
     arguments: Value,
     client: &str,
-    cx: &mut Context<Workbench>,
+    cx: &mut Context<ApiView>,
 ) -> Result<Value, String> {
     let (reply, receiver) = std::sync::mpsc::channel();
     host.execute_mcp_call(
@@ -33,7 +33,7 @@ fn mcp_calls_record_success_failure_and_redact_before_persisting(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
-    let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     host.update(cx, |host, cx| {
         dispatch(
             host,
@@ -98,7 +98,7 @@ fn rail_opens_grouped_history_details_and_returns_to_requests(cx: &mut gpui::Tes
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         for (stamp, tool, success) in [
             ("2026-10-16T12:00:00Z", "glint_request_get", true),
             ("2026-10-17T12:00:00Z", "glint_request_send", false),
@@ -197,7 +197,7 @@ fn external_jsonl_source_syncs_and_filters_in_history_ui(cx: &mut gpui::TestAppC
         .unwrap();
     }
     let (host, window) = cx.add_window_view(|_, cx| {
-        Workbench::with_store(storage::Store::open(&db_path).unwrap(), cx)
+        ApiView::with_store(storage::Store::open(&db_path).unwrap(), cx)
     });
     host.update(window, |host, cx| {
         host.workspace
@@ -255,7 +255,7 @@ fn vault_mcp_tools_are_only_exposed_in_hosted_workbench_and_redact_audit(
             glint_vault::VaultPage::new(vault_path, cx)
         });
         vault.update(cx, |vault, cx| vault.lock(cx));
-        Workbench::with_workspace_vault(store, data, Some(vault), cx)
+        ApiView::with_workspace_vault(store, data, Some(vault), cx)
     });
     host.update(cx, |host, cx| {
         assert!(dispatch(host, "glint_vault_list", json!({}), "Agent", cx).is_err());

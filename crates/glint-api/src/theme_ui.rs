@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(super) fn theme(&self, cx: &App) -> ThemePreset {
         gpui_glint::theme::active_theme(cx)
     }

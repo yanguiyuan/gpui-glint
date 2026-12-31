@@ -4,7 +4,7 @@ fn template_suggestions_follow_global_environment_and_extraction(cx: &mut gpui::
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         for (kind, name) in [
             (GroupEdit::CreateCollection, "API"),
             (GroupEdit::CreateEnvironment, "Development"),
@@ -114,7 +114,7 @@ fn global_environment_survives_request_switch_versions_and_restart(cx: &mut gpui
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         for (kind, name) in [
             (GroupEdit::CreateCollection, "API"),
             (GroupEdit::CreateEnvironment, "Development"),
@@ -168,7 +168,7 @@ fn global_environment_survives_request_switch_versions_and_restart(cx: &mut gpui
             .get("environment")
             .is_none()
     );
-    let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert_eq!(host.selected_environment(cx), 2);
         host.choose(1, cx);
@@ -181,7 +181,7 @@ fn sidebar_resize_drags_across_content_clamps_and_stops_on_release(cx: &mut gpui
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) =
-        cx.add_window_view(|_, cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        cx.add_window_view(|_, cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     let initial = window.debug_bounds("sidebar-resize-handle").unwrap();
     let initial_search = window.debug_bounds("sidebar-search-input").unwrap();
     let drag = |window: &mut gpui::VisualTestContext, target_x: f32| {
@@ -266,7 +266,7 @@ fn native_tree_drag_reorders_moves_and_persists(cx: &mut gpui::TestAppContext) {
             .as_nanos()
     ));
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -369,7 +369,7 @@ fn native_tree_drag_reorders_moves_and_persists(cx: &mut gpui::TestAppContext) {
                 .contains(&(0, "Folder".into()))
         );
     });
-    let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, _| {
         assert_eq!(host.workspace.entries[0].request.collection, "Other");
         assert_eq!(host.workspace.entries[0].request.group, "Folder");
@@ -377,6 +377,10 @@ fn native_tree_drag_reorders_moves_and_persists(cx: &mut gpui::TestAppContext) {
         assert_eq!(host.workspace.entries[0].request.versions.len(), 1);
         assert_eq!(host.workspace.collections[0].collection, "Other");
     });
+    drop(reopened);
+    drop(host);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 #[gpui::test]
@@ -390,7 +394,7 @@ fn history_click_restores_matching_response_headers_and_preview(cx: &mut gpui::T
             .as_nanos()
     ));
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -462,7 +466,7 @@ fn history_click_restores_matching_response_headers_and_preview(cx: &mut gpui::T
         );
         assert!(host.notice.contains("未保存响应"));
     });
-    let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, _| {
         assert_eq!(
             host.workspace.entries[0].request.history[1]
@@ -476,6 +480,10 @@ fn history_click_restores_matching_response_headers_and_preview(cx: &mut gpui::T
             "second"
         )
     });
+    drop(reopened);
+    drop(host);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 #[gpui::test]
@@ -489,7 +497,7 @@ fn tls_setting_click_persists_and_restores_per_request(cx: &mut gpui::TestAppCon
             .as_nanos()
     ));
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -520,7 +528,7 @@ fn tls_setting_click_persists_and_restores_per_request(cx: &mut gpui::TestAppCon
         host.load(&saved, cx);
         host.persist(cx);
     });
-    let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert!(host.snapshot(cx).skip_tls_verification)
     });
@@ -534,6 +542,10 @@ fn tls_setting_click_persists_and_restores_per_request(cx: &mut gpui::TestAppCon
             .unwrap()
             .skip_tls_verification
     );
+    drop(reopened);
+    drop(host);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 #[gpui::test]
@@ -549,7 +561,7 @@ fn request_tree_menus_create_root_and_nested_requests_without_toggling_folders(
             .as_nanos()
     ));
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.add_request(cx);
         assert!(
             host.workspace.is_empty(),
@@ -645,6 +657,9 @@ fn request_tree_menus_create_root_and_nested_requests_without_toggling_folders(
     let saved = storage::Store::open(&path).unwrap().load().unwrap();
     assert!(saved.requests[0].group.is_empty());
     assert_eq!(saved.requests.last().unwrap().group, "目录/子目录/第三层");
+    drop(host);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 
@@ -653,7 +668,7 @@ fn form_body_mode_edits_switches_versions_and_survives_restart(cx: &mut gpui::Te
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -668,7 +683,7 @@ fn form_body_mode_edits_switches_versions_and_survives_restart(cx: &mut gpui::Te
     });
     let format = window.debug_bounds("request-body-format").unwrap();
     window.simulate_click(
-        point(format.right() - px(20.), format.center().y),
+        format.center(),
         gpui::Modifiers::default(),
     );
     host.update(window, |host, cx| {
@@ -711,7 +726,7 @@ fn form_body_mode_edits_switches_versions_and_survives_restart(cx: &mut gpui::Te
         );
         host.persist(cx);
     });
-    let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert_eq!(host.snapshot(cx).body_format, BodyFormat::UrlEncoded);
         assert_eq!(host.snapshot(cx).form[0].key, "token");
@@ -730,7 +745,7 @@ fn send_validation_shows_specific_error_toasts_without_starting_network(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&directory.path().join("workspace.sqlite3")).unwrap(),
             cx,
         );
@@ -787,7 +802,7 @@ fn send_validation_shows_specific_error_toasts_without_starting_network(
 
 #[gpui::test]
 fn request_body_card_scrolls_fully_above_response_panel(cx: &mut gpui::TestAppContext) {
-    struct BodyPanel(Entity<Workbench>, gpui::ScrollHandle);
+    struct BodyPanel(Entity<ApiView>, gpui::ScrollHandle);
     impl Render for BodyPanel {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -811,7 +826,7 @@ fn request_body_card_scrolls_fully_above_response_panel(cx: &mut gpui::TestAppCo
     let directory = tempfile::tempdir().unwrap();
     for method in ["POST", "WS"] {
         let host = cx.new(|cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&directory.path().join(format!("{method}.sqlite3"))).unwrap(),
                 cx,
             );
@@ -865,7 +880,7 @@ fn response_search_shortcuts_open_and_focus_inline_controls(cx: &mut gpui::TestA
     });
     let directory = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&directory.path().join("workspace.sqlite3")).unwrap(),
             cx,
         );
@@ -911,7 +926,7 @@ fn response_search_shortcuts_open_and_focus_inline_controls(cx: &mut gpui::TestA
 #[gpui::test]
 fn response_search_opens_cycles_refreshes_and_closes(cx: &mut gpui::TestAppContext) {
     cx.update(bind_text_entry_keys);
-    struct ResponsePanel(Entity<Workbench>, f32);
+    struct ResponsePanel(Entity<ApiView>, f32);
     impl Render for ResponsePanel {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -925,7 +940,7 @@ fn response_search_opens_cycles_refreshes_and_closes(cx: &mut gpui::TestAppConte
     let path =
         std::env::temp_dir().join(format!("glint-api-search-{}.sqlite3", uuid::Uuid::new_v4()));
     let host = cx.new(|cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.response_data = Some(HttpResponse {
             status: 200,
             headers: vec![],
@@ -1011,13 +1026,16 @@ fn response_search_opens_cycles_refreshes_and_closes(cx: &mut gpui::TestAppConte
         assert_eq!(host.response_content(cx), "RUST 新响应");
     });
     drop(host);
+    drop(panel);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 
 #[gpui::test]
 fn many_response_headers_scroll_within_the_panel(cx: &mut gpui::TestAppContext) {
     cx.update(bind_text_entry_keys);
-    struct ResponsePanel(Entity<Workbench>);
+    struct ResponsePanel(Entity<ApiView>);
     impl Render for ResponsePanel {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -1039,7 +1057,7 @@ fn many_response_headers_scroll_within_the_panel(cx: &mut gpui::TestAppContext) 
     ));
     let host = cx.new(|cx| {
         let store = storage::Store::open(&path).unwrap();
-        let mut host = Workbench::with_store(store, cx);
+        let mut host = ApiView::with_store(store, cx);
         host.add_request(cx);
         host.response_view
             .update(cx, |panel, cx| panel.set_tab(1, cx));
@@ -1099,13 +1117,16 @@ fn many_response_headers_scroll_within_the_panel(cx: &mut gpui::TestAppContext) 
         ..Default::default()
     });
     assert!(scroll.offset().y < px(0.));
+    drop(host);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 
 #[gpui::test]
 fn request_title_rename_saves_cancels_and_survives_restart(cx: &mut gpui::TestAppContext) {
     struct NamePanel {
-        host: Entity<Workbench>,
+        host: Entity<ApiView>,
         bounds: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     }
     impl Render for NamePanel {
@@ -1127,7 +1148,7 @@ fn request_title_rename_saves_cancels_and_survives_restart(cx: &mut gpui::TestAp
             .as_nanos()
     ));
     let host = cx.new(|cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("My API", cx));
@@ -1191,7 +1212,7 @@ fn request_title_rename_saves_cancels_and_survives_restart(cx: &mut gpui::TestAp
     let saved = storage::Store::open(&path).unwrap().load().unwrap();
     assert_eq!(saved.requests[0].name, "获取用户 🦀");
     assert_eq!(saved.requests[1].name, "新建请求 2");
-    let reopened = window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, _| {
         assert_eq!(host.workspace.entries[0].request.name, "获取用户 🦀")
     });
@@ -1204,6 +1225,10 @@ fn request_title_rename_saves_cancels_and_survives_restart(cx: &mut gpui::TestAp
         assert!(!host.editing_request_name);
         assert_eq!(host.workspace.entries[0].request.name, "新建请求 2");
     });
+    drop(reopened);
+    drop(host);
+    window.update(|window, _| window.remove_window());
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }
 
@@ -1211,7 +1236,7 @@ fn request_title_rename_saves_cancels_and_survives_restart(cx: &mut gpui::TestAp
 fn saving_only_versions_unique_request_parameters(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("versions.sqlite3");
-    let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     host.update(cx, |host, cx| {
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
@@ -1248,7 +1273,7 @@ fn saving_only_versions_unique_request_parameters(cx: &mut gpui::TestAppContext)
         assert_eq!(host.workspace.entries[0].request.versions.len(), 2);
         host.persist(cx);
     });
-    let reopened = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(cx, |host, cx| {
         host.save(cx);
         assert_eq!(host.workspace.entries[0].request.versions.len(), 2);
@@ -1270,7 +1295,7 @@ fn edits_and_environment_save_survive_workbench_restart(cx: &mut gpui::TestAppCo
             .as_nanos()
     ));
     let store = storage::Store::open(&path).unwrap();
-    let host = cx.new(|cx| Workbench::with_store(store, cx));
+    let host = cx.new(|cx| ApiView::with_store(store, cx));
     host.update(cx, |host, cx| {
         assert!(host.workspace.is_empty() && host.workspace.collections.is_empty());
         host.group_edit = Some(GroupEdit::CreateCollection);
@@ -1324,7 +1349,7 @@ fn edits_and_environment_save_survive_workbench_restart(cx: &mut gpui::TestAppCo
         "https://example.test"
     );
     let store = storage::Store::open(&path).unwrap();
-    let reopened = cx.new(|cx| Workbench::with_store(store, cx));
+    let reopened = cx.new(|cx| ApiView::with_store(store, cx));
     reopened.update(cx, |host, cx| {
         assert_eq!(
             host.endpoint.read(cx).value().text.as_ref(),
@@ -1343,5 +1368,6 @@ fn edits_and_environment_save_survive_workbench_restart(cx: &mut gpui::TestAppCo
     );
     drop(host);
     drop(reopened);
+    cx.update(|_| {});
     std::fs::remove_file(path).unwrap();
 }

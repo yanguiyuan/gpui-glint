@@ -13,7 +13,7 @@ fn request_tree_context_menu_collapses_and_expands_all_directories(cx: &mut gpui
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tree-context.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         let woa = host.workspace.create_collection("WOA").unwrap();
         host.workspace
             .create_directory(woa, "", "应用消息")
@@ -88,7 +88,7 @@ fn request_delete_requires_confirmation_and_supports_dismissal(cx: &mut gpui::Te
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name.update(cx, |e, cx| e.set_value("API", cx));
         host.save_group(cx);
@@ -154,7 +154,7 @@ fn request_menu_copies_current_draft_with_new_identity(cx: &mut gpui::TestAppCon
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name.update(cx, |e, cx| e.set_value("API", cx));
         host.save_group(cx);
@@ -218,7 +218,7 @@ fn directory_delete_confirms_and_preserves_nested_requests(cx: &mut gpui::TestAp
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name.update(cx, |e, cx| e.set_value("API", cx));
         host.save_group(cx);

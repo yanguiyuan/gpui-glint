@@ -1,7 +1,7 @@
 //! Standalone L2 workspace management dialog (`WorkspaceDialog`).
 //!
 //! Renders the workspace list, create/rename form, delete confirmation, and
-//! transfer entry buttons without referencing `Workbench`. All host lifecycle
+//! transfer entry buttons without referencing `ApiView`. All host lifecycle
 //! mutations (switching, creating, renaming, deleting, opening transfer) are
 //! emitted up via `WorkspaceDialogEvent`.
 
@@ -430,7 +430,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name
                 .update(cx, |e, cx| e.set_value("原项目", cx));
@@ -518,7 +518,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite3");
-        let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         host.update(cx, |host, cx| {
             for name in ["A", "B"] {
                 let mut variables = EnvironmentVariables::default();
@@ -568,7 +568,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&dir.path().join("test.sqlite3")).unwrap(),
                 cx,
             )
@@ -614,7 +614,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = storage::Store::open(&dir.path().join("test.sqlite3")).unwrap();
         let other_id = store.create_workspace("临时工作区").unwrap();
-        let (host, window) = cx.add_window_view(|_, cx| Workbench::with_store(store, cx));
+        let (host, window) = cx.add_window_view(|_, cx| ApiView::with_store(store, cx));
         let trigger = window.debug_bounds("workspace-switcher").unwrap();
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         let rename = window.debug_bounds("rename-workspace-default").unwrap();
@@ -666,7 +666,7 @@ mod tests {
         let path = dir.path().join("test.sqlite3");
         let mut store = storage::Store::open(&path).unwrap();
         let other_id = store.create_workspace("保留工作区").unwrap();
-        let (host, window) = cx.add_window_view(|_, cx| Workbench::with_store(store, cx));
+        let (host, window) = cx.add_window_view(|_, cx| ApiView::with_store(store, cx));
         let trigger = window.debug_bounds("workspace-switcher").unwrap();
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         for confirm in [false, true] {
@@ -734,7 +734,7 @@ mod tests {
     fn invalid_names_and_escape_keep_workspace_unchanged(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&dir.path().join("test.sqlite3")).unwrap(),
                 cx,
             )

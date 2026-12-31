@@ -291,7 +291,7 @@ impl WebWorkspace {
                 if let Some(handler) = self.send_to_agent.clone() {
                     let title = title.unwrap_or_else(|| "Web 摘录".to_owned());
                     // Defer so `Entity<WebWorkspace>` finishes its mutable update before
-                    // `Workbench::dispatch` calls `web.deactivate(window, cx)`.
+                    // the shell pushes the updated pane visibility back to us.
                     window.defer(cx, move |window, cx| {
                         handler(title, content, window, cx);
                     });
@@ -439,14 +439,16 @@ impl WebWorkspace {
     pub fn reparent_sessions_to_window(
         &mut self,
         raw_handle: gpui_glint::components::wry::raw_window_handle::RawWindowHandle,
-        hide: bool,
         cx: &mut Context<Self>,
     ) {
+        // A deferred creation captured the previous window's native handle.
+        // The next visible render will reschedule it on the new window.
+        self._create_task = None;
+        self.creating_app_id = None;
         for session in &self.sessions {
             session.webview.update(cx, |v, cx| {
-                if hide {
-                    let _ = v.set_visible(false, cx);
-                }
+                // Keep children hidden until the new owner lays them out.
+                let _ = v.set_visible(false, cx);
                 let _ = v.reparent_to_raw_handle(raw_handle);
             });
         }

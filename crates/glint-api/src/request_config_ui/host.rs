@@ -1,8 +1,8 @@
-//! Thin L1 coordinator bridging `Workbench` and `RequestConfigView`.
+//! Thin L1 coordinator bridging `ApiView` and `RequestConfigView`.
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(crate) fn active_request_identity(&self, cx: &App) -> (String, String, String) {
         let request_id = self
             .workspace

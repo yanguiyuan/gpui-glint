@@ -96,7 +96,7 @@ pub struct ApiTools {
 
 impl ApiTools {
     pub fn connect(
-        api: &Entity<glint_api::Workbench>,
+        api: &Entity<glint_api::ApiView>,
         plugin_host: &Entity<glint_plugin_host::PluginHost>,
         cx: &mut Context<super::Workbench>,
     ) -> (Arc<dyn HostTools>, Task<()>, gpui::Subscription) {
@@ -254,7 +254,7 @@ impl ApiTools {
 
 impl HostTools for ApiTools {
     fn catalog(&self) -> Vec<Value> {
-        let mut tools = glint_api::Workbench::tool_catalog();
+        let mut tools = glint_api::ApiView::tool_catalog();
         tools.extend(glint_db::DbWorkspace::agent_tool_catalog());
         tools.extend(glint_review::agent_tools::tool_catalog());
         if let Ok(plugin_catalog) = self.plugin_catalog.read() {

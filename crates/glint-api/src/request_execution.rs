@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(super) fn start_presigned_upload(
         &mut self,
         entry: plugins::PresignedUploadEntry,

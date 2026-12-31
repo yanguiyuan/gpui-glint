@@ -2,7 +2,7 @@ use super::{OAuthEvent, OAuthHostContext};
 use crate::*;
 use std::sync::Arc;
 
-impl Workbench {
+impl ApiView {
     pub(crate) fn oauth_host_context(&self, cx: &App) -> OAuthHostContext {
         let auth = self.authentication.read(cx);
         let selected_auth = auth.value().selected.as_ref().map(|s| s.to_string());

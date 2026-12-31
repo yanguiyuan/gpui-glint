@@ -12,7 +12,7 @@ pub(super) enum BackgroundTasksEvent {
 impl EventEmitter<BackgroundTasksEvent> for BackgroundTasksView {}
 
 pub(super) struct BackgroundTasksView {
-    api: gpui::WeakEntity<glint_api::Workbench>,
+    api: gpui::WeakEntity<glint_api::ApiView>,
     agent: gpui::WeakEntity<glint_agent::AgentWorkspace>,
     apps: Option<gpui::WeakEntity<glint_app::Applications>>,
     open: bool,
@@ -91,7 +91,7 @@ impl BackgroundTasksView {
     }
 
     pub(super) fn new(
-        api: Entity<glint_api::Workbench>,
+        api: Entity<glint_api::ApiView>,
         agent: Entity<glint_agent::AgentWorkspace>,
         cx: &mut Context<Self>,
     ) -> Self {

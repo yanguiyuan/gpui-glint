@@ -76,12 +76,21 @@ fn main() -> Result<()> {
 const BUSINESS_PREFIXES: &[&str] = &["Proxy", "OAuth", "Env", "Mcp", "Request"];
 
 fn host(name: &str) -> bool {
-    name.ends_with("Workspace") || name.ends_with("Workbench")
+    name.ends_with("Workspace") || name.ends_with("Workbench") || name == "ApiView"
 }
 
 impl Audit {
     fn dependency(&mut self, from: &str, to: &str) {
         if from == "glint-workbench" || to == "glint-runtime" {
+            return;
+        }
+        // UI features contribute to the platform. Foundation crates stay below it.
+        if to == "glint-platform"
+            && !matches!(
+                from,
+                "gpui-glint" | "glint-runtime" | "glint-plugin" | "glint-plugin-registry"
+            )
+        {
             return;
         }
         if to == "gpui-glint"
@@ -121,7 +130,7 @@ impl Audit {
             BUSINESS_PREFIXES.iter().any(|word| source.contains(word))
         } else {
             (domain && source.contains("gpui"))
-                || ["Workspace", "Workbench", "Render"]
+                || ["Workspace", "Workbench", "ApiView", "Render"]
                     .iter()
                     .any(|word| source.contains(word))
         };
@@ -210,7 +219,7 @@ impl UiUse {
         if root == "gpui_glint" && module.is_some_and(|m| m == "paths" || m == "process") {
             return;
         }
-        for name in ["gpui", "gpui_glint", "gpui_platform"] {
+        for name in ["gpui", "gpui_glint", "gpui_platform", "glint_platform"] {
             if root == name {
                 self.0.insert(name);
             }
@@ -273,6 +282,31 @@ mod tests {
     }
 
     #[test]
+    fn platform_contracts_do_not_reverse_feature_or_toolkit_dependencies() {
+        let mut audit = Audit::default();
+        audit.dependency("glint-api", "glint-platform");
+        audit.dependency("glint-platform", "gpui-glint");
+        audit.dependency("glint-platform", "glint-api");
+        audit.dependency("gpui-glint", "glint-platform");
+        assert_eq!(
+            audit.regressions(""),
+            [
+                "dependency glint-platform -> glint-api",
+                "dependency gpui-glint -> glint-platform"
+            ]
+        );
+    }
+
+    #[test]
+    fn api_root_remains_subject_to_host_limits() {
+        let mut audit = Audit::default();
+        audit
+            .source("glint-api", "api_ui.rs", "impl ApiView {} impl ApiView {}")
+            .unwrap();
+        assert_eq!(audit.regressions(""), ["host-impls glint-api ApiView 2"]);
+    }
+
+    #[test]
     fn detect_imports_and_paths_in_service_submodules() {
         let mut audit = Audit::default();
         audit
@@ -280,6 +314,7 @@ mod tests {
                 "app",
                 "jobs_service/mod.rs",
                 r#"
+            use glint_platform::NavEntry;
             use gpui as ui;
             use gpui_glint::paths::display_path;
             type Theme = gpui_glint::theme::ThemePreset;
@@ -299,7 +334,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             audit.regressions("domain-ui app/src/jobs_service/mod.rs gpui_glint"),
-            ["domain-ui app/src/jobs_service/mod.rs gpui"]
+            [
+                "domain-ui app/src/jobs_service/mod.rs glint_platform",
+                "domain-ui app/src/jobs_service/mod.rs gpui"
+            ]
         );
     }
 

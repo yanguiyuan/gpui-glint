@@ -1,8 +1,8 @@
-//! Thin L1 coordinator bridging `Workbench` and `BeforeActionsView`.
+//! Thin L1 coordinator bridging `ApiView` and `BeforeActionsView`.
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(crate) fn plugin_enabled(&self, plugin: &gpui_glint::plugins::Plugin, cx: &App) -> bool {
         self.plugin_host.read(cx).plugin_enabled(plugin)
     }

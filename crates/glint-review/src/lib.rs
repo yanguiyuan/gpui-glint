@@ -30,3 +30,6 @@ pub use review_ui::{
     REVIEW_SETTINGS_ITEM_ID, ReviewBottomPanel, ReviewBottomPanelCallbacks, ReviewEvent,
     ReviewSettingsContributor, ReviewSettingsEvent, ReviewSettingsView, ReviewWorkspace,
 };
+
+mod feature;
+pub use feature::NAVIGATION;

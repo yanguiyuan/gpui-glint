@@ -5,7 +5,7 @@ fn websocket_draft_messages_validation_and_switch_cleanup(cx: &mut gpui::TestApp
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -61,7 +61,7 @@ fn websocket_draft_messages_validation_and_switch_cleanup(cx: &mut gpui::TestApp
         host.persist(cx);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert_eq!(host.snapshot(cx).method, "WS");
         assert_eq!(host.snapshot(cx).url, "ws://localhost:1234/echo");
@@ -73,7 +73,7 @@ fn event_detail_formats_json_preserves_raw_and_keeps_selection(cx: &mut gpui::Te
     let directory = tempfile::tempdir().unwrap();
     let raw = r#"{"event":"message","data":{"text":"你好","ids":[1,2]}}"#;
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&directory.path().join("events.sqlite3")).unwrap(),
             cx,
         );
@@ -153,7 +153,7 @@ fn plugin_titles_replace_previews_for_unselected_events_and_keep_raw_messages(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        Workbench::with_store(
+        ApiView::with_store(
             storage::Store::open(&dir.path().join("titles.sqlite3")).unwrap(),
             cx,
         )
@@ -219,7 +219,7 @@ fn websocket_session_history_keeps_events_across_clear_restart_and_replay(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ws-history.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name.update(cx, |e, cx| e.set_value("WS", cx));
         host.save_group(cx);
@@ -285,7 +285,7 @@ fn websocket_session_history_keeps_events_across_clear_restart_and_replay(
         assert_eq!(host.workspace.entries[0].request.history.len(), 1);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, _| {
         assert_eq!(host.workspace.entries[0].request.history.len(), 2);
         let events = &host.workspace.entries[0].request.history[1]
@@ -306,7 +306,7 @@ fn websocket_preferences_persist_and_history_selection_only_pauses_follow(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("preferences.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name.update(cx, |e, cx| e.set_value("WS", cx));
         host.save_group(cx);
@@ -367,7 +367,7 @@ fn websocket_preferences_persist_and_history_selection_only_pauses_follow(
         assert!(host.ws.read(cx).raw);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert!(!host.snapshot(cx).websocket_follow_latest);
         assert!(host.snapshot(cx).websocket_raw);
@@ -386,7 +386,7 @@ fn websocket_preferences_persist_and_history_selection_only_pauses_follow(
 fn full_payload_retention_and_eviction_keep_stable_event_ids(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        Workbench::with_store(
+        ApiView::with_store(
             storage::Store::open(&directory.path().join("retention.sqlite3")).unwrap(),
             cx,
         )
@@ -432,7 +432,7 @@ fn decrypted_tab_preserves_original_ignores_stale_results_and_persists_plugin(
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("decoder.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("WS", cx));
@@ -541,7 +541,7 @@ fn decrypted_tab_preserves_original_ignores_stale_results_and_persists_plugin(
         host.persist(cx);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert_eq!(
             host.snapshot(cx).event_decoder.unwrap().id,
@@ -559,7 +559,7 @@ fn both_event_tabs_fold_nested_json_without_changing_copy_or_raw(
     let dir = tempfile::tempdir().unwrap();
     let payload = r#"{"data":{"items":[{"id":1},{"id":2}]},"ok":true}"#;
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(
+        let mut host = ApiView::with_store(
             storage::Store::open(&dir.path().join("fold.sqlite3")).unwrap(),
             cx,
         );

@@ -678,3 +678,6 @@ impl Applications {
         buttons
     }
 }
+
+mod feature;
+pub use feature::NAVIGATION;

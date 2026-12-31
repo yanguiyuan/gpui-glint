@@ -156,6 +156,7 @@ impl State {
         }
     }
 }
+
 impl AgentWorkspace {
     pub(super) fn reveal_preview_in_project(&mut self, path: String, cx: &mut Context<Self>) {
         let target_root = self
@@ -225,8 +226,7 @@ impl AgentWorkspace {
         });
         cx.notify();
     }
-}
-impl AgentWorkspace {
+
     pub fn reload_preview_after_undo(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         self.reload_previews_after_external_change(paths, cx);
     }

@@ -2,6 +2,8 @@
 
 本文档定义 `gpui-glint` 工作区（根组件库 `gpui-glint` 与各业务工作台 crate）的**四层单向架构**、**GPUI 视图实体通信模式**与**按名识层命名规范**，适用于新功能开发与历史巨石模块重构。
 
+[平台架构全景](glint-platform.md) 说明目标架构、目录与接口设计。[实施路线图](glint-platform-roadmap.md) 列出里程碑、验收条件和回退方案。
+
 ## 1. 四层单向架构
 
 依赖方向**只能从上往下**，严禁反向依赖或跨层直接修改内部状态：
@@ -20,7 +22,7 @@ L4 Foundation / UI Kit（gpui-glint 通用视觉与交互原语，零业务概�
 ```
 
 ### L1 Shell / Coordinator 层（薄协调层）
-- **定位**：应用壳子与顶层协调器（如 `glint-workbench`、各业务 crate 顶层 `Workbench` 与 `shell_ui.rs`）。
+- **定位**：应用壳子与顶层协调器（如 `glint-workbench`、兼容期的 API 根实体 `ApiView` 与 `shell_ui.rs`）。
 - **职责**：持有跨页面共享的 `Workspace` 数据与应用级后台服务（如 `mcp_server`、`updater`）；负责页面路由、主题下发、订阅子视图事件、触发 SQLite 持久化以及跨模块联动（例如删除代理时清理环境绑定）。
 - **禁区**：不编写具体页面的表单渲染、局部校验、临时弹窗状态与行增删逻辑。
 
@@ -111,6 +113,6 @@ L4 Foundation / UI Kit（gpui-glint 通用视觉与交互原语，零业务概�
 
 - **依赖方向**。检查普通本地依赖，包含可选依赖。允许工作台装配、依赖 `glint-runtime` 和 UI 模块使用 `gpui-glint`。其他边按包名逐对审核。
 - **领域边界**。检查 `glint-runtime`、`glint-plugin`、`glint-plugin-registry` 及业务包中 `domain`、`model`、`storage`、`database`、`repository`、`runner`、`*_service` 模块及其子目录，排除 `*_ui`。检查直接的 GPUI、平台及组件库引用，保留 `gpui_glint::paths` 与 `gpui_glint::process` 工具路径。
-- **命名与宿主规模**。业务包的非宿主顶层 `Render` 实现放入 `*_ui` 文件或目录。根组件库检查第 5 节列出的类型前缀。以 `Workspace` 或 `Workbench` 结尾的宿主超过 40 个字段或 1 个固有实现块时，按存量上限检查。
+- **命名与宿主规模**。业务包的非宿主顶层 `Render` 实现放入 `*_ui` 文件或目录。根组件库检查第 5 节列出的类型前缀。`ApiView` 及以 `Workspace` 或 `Workbench` 结尾的宿主超过 40 个字段或 1 个固有实现块时，按存量上限检查。
 
 `xtask/architecture-baseline.txt` 按依赖边、文件与引用库、类型或宿主计数记录存量。失败时优先修正新增代码。迁移后在同一变更中删除已消除的条目、调低计数。确需增加例外时在评审中说明原因。工具不展开宏、不解析间接重导出，也不能判断运行时借用和服务生命周期，仍需按第 3、5 节评审。

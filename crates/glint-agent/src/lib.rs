@@ -1915,3 +1915,6 @@ pub fn initialize(cx: &mut App) {
         ]);
     }
 }
+
+mod feature;
+pub use feature::NAVIGATION;

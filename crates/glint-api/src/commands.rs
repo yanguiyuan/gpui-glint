@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(super) fn command_items<R: crate::model::RequestSlice + ?Sized>(
         requests: &R,
     ) -> Vec<CommandItem> {

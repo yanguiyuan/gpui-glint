@@ -648,7 +648,7 @@ mod tests {
     fn custom_update_source_is_validated_persisted_and_reset(cx: &mut gpui::TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
-        let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         let update = host.read_with(cx, |host, _| host.update.clone());
         let source = updater::UpdateSource {
             url: "https://gateway.yanguiyuan.cn/plugins".into(),
@@ -686,7 +686,7 @@ mod tests {
             assert!(!panel.apply_source(None, cx));
             panel.state = UpdateState::Idle;
         });
-        let reopened = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        let reopened = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         let reopened_update = reopened.read_with(cx, |host, cx| {
             assert_eq!(host.workspace.update_source.as_ref(), Some(&source));
             assert_eq!(
@@ -698,7 +698,7 @@ mod tests {
         reopened_update.update(cx, |panel, cx| {
             assert!(panel.apply_source(None, cx));
         });
-        let reset = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        let reset = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         reset.update(cx, |host, _| {
             assert!(host.workspace.update_source.is_none())
         });
@@ -710,7 +710,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let host = cx.new(|cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&directory.path().join("workspace.sqlite3")).unwrap(),
                 cx,
             )
@@ -755,7 +755,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let host = Workbench::with_store(
+            let host = ApiView::with_store(
                 storage::Store::open(&directory.path().join("workspace.sqlite3")).unwrap(),
                 cx,
             );

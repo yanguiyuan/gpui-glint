@@ -19,7 +19,7 @@ fn collection_rename_menu_validates_preserves_requests_defaults_and_reopens(
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.workspace
             .collections
             .push(RequestGroups::create_collection("Original", &[]).unwrap());

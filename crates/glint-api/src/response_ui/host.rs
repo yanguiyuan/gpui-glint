@@ -1,8 +1,8 @@
-//! Thin L1 coordinator bridging `Workbench` and `ResponsePanel`.
+//! Thin L1 coordinator bridging `ApiView` and `ResponsePanel`.
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(crate) fn response_panel_host_context(&self, cx: &App) -> ResponsePanelHostContext {
         let (tab, header_menu_index) = {
             let panel = self.response_view.read(cx);

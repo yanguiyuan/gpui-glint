@@ -217,7 +217,7 @@ pub(super) fn build_module_shell(
                 .flex_shrink_0()
                 .on_click(move |_, window, cx| {
                     let _ = weak_pop.update(cx, |wb, cx| {
-                        let route = wb.route;
+                        let route = wb.panes.primary;
                         wb.popout_route(route, window, cx);
                     });
                 });
@@ -315,7 +315,7 @@ pub(super) fn build_module_shell(
                         .h(px(22.))
                         .on_click(move |_, window, cx| {
                             let _ = weak_pop.update(cx, |wb, cx| {
-                                if let Some(sec) = wb.secondary_route {
+                                if let Some(sec) = wb.panes.secondary {
                                     wb.popout_route(sec, window, cx);
                                 }
                             });

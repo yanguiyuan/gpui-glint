@@ -15,15 +15,16 @@ impl Workbench {
     }
 
     pub(super) fn sync_shell_modes(&self, cx: &mut Context<Self>) {
-        let is_split = self.secondary_route.is_some();
-        let sec_route = self.secondary_route.unwrap_or(self.route);
+        self.sync_web_occlusion(cx);
+        let is_split = self.panes.secondary.is_some();
+        let sec_route = self.panes.secondary.unwrap_or(self.panes.primary);
         for descriptor in navigation::MODULES {
             let kind = descriptor.home.module();
             let mode = if self.popouts.contains_key(&kind) {
                 ShellMode::PopoutWindow
             } else if is_split {
-                if self.route.module() == kind {
-                    ShellMode::SplitPrimary(self.route)
+                if self.panes.primary.module() == kind {
+                    ShellMode::SplitPrimary(self.panes.primary)
                 } else {
                     ShellMode::SplitSecondary(sec_route)
                 }
@@ -41,18 +42,16 @@ impl Workbench {
     }
 
     pub(super) fn is_route_visible_in_main(&self, route: Route) -> bool {
-        self.route.module() == route.module()
-            || self
-                .secondary_route
+        self.panes.primary.module() == route.module()
+            || self.panes.secondary
                 .is_some_and(|sec| sec.module() == route.module())
     }
 
     pub(super) fn persist_layout_state(&mut self) {
-        self.persisted_state.last_route = Some(state::route_to_id(self.route).to_owned());
-        self.persisted_state.secondary_route = self
-            .secondary_route
+        self.persisted_state.last_route = Some(state::route_to_id(self.panes.primary).to_owned());
+        self.persisted_state.secondary_route = self.panes.secondary
             .map(|r| state::route_to_id(r).to_owned());
-        self.persisted_state.split_ratio = Some(self.split_ratio);
+        self.persisted_state.split_ratio = Some(self.panes.ratio());
         state::save(&self.persisted_state);
     }
 
@@ -62,18 +61,14 @@ impl Workbench {
         record_history: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.route != route {
-            if record_history {
-                self.route_back.push(self.route);
-                if self.route_back.len() > 40 {
-                    self.route_back.remove(0);
-                }
-                self.route_forward.clear();
-            }
-            self.route = route;
+        // Commands, history and direct file opens all share the same single-mount rule.
+        if self.panes.secondary.is_some_and(|other| other.module() == route.module()) {
+            self.panes.secondary = (self.panes.primary.module() != route.module())
+                .then_some(self.panes.primary);
+        }
+        if self.panes.navigate(route, record_history) {
             self.sync_shell_modes(cx);
             self.persist_layout_state();
-            let _ = cx;
         }
     }
 
@@ -149,13 +144,17 @@ impl Workbench {
     }
 
     pub(super) fn sync_web_occlusion(&self, cx: &mut Context<Self>) {
-        let occluded = self.tasks_menu_open
-            || self.customizer_open
-            || self.rail_menu.is_some()
-            || self.secondary_picker.is_some()
-            || self.switcher.read(cx).is_open();
         if let Some(web) = &self.web {
-            web.update(cx, |web, cx| web.set_host_occluded(occluded, cx));
+            let state = glint_web::WebHostState {
+                in_main_pane: self.is_route_visible_in_main(Route::Web),
+                in_popout: self.popouts.contains_key(&ModuleKind::Web),
+                main_overlay: self.tasks_menu_open
+                    || self.customizer_open
+                    || self.rail_menu.is_some()
+                    || self.secondary_picker.is_some()
+                    || self.switcher.read(cx).is_open(),
+            };
+            web.update(cx, |web, cx| web.set_host_state(state, cx));
         }
     }
 
@@ -165,35 +164,21 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let secondary_is_web = self
-            .secondary_route
-            .is_some_and(|sec| matches!(sec, Route::Web));
-        let secondary_is_api = self
-            .secondary_route
+        let secondary_is_api = self.panes.secondary
             .is_some_and(|sec| matches!(sec, Route::Api(_)));
-        let secondary_is_settings = self
-            .secondary_route
+        let secondary_is_settings = self.panes.secondary
             .is_some_and(|sec| matches!(sec, Route::Settings));
-        let web_popped = self.popouts.contains_key(&ModuleKind::Web);
         let api_popped = self.popouts.contains_key(&ModuleKind::Api);
         let settings_popped = self.popouts.contains_key(&ModuleKind::Settings);
 
-        if matches!(self.route, Route::Web)
-            && !matches!(next, Route::Web)
-            && !secondary_is_web
-            && !web_popped
-            && let Some(web) = &self.web
-        {
-            web.update(cx, |web, cx| web.deactivate(window, cx));
-        }
-        if matches!(self.route, Route::Api(_))
+        if matches!(self.panes.primary, Route::Api(_))
             && !matches!(next, Route::Api(_))
             && !secondary_is_api
             && !api_popped
         {
             self.api.update(cx, |api, cx| api.deactivate(window, cx));
         }
-        if matches!(self.route, Route::Settings)
+        if matches!(self.panes.primary, Route::Settings)
             && !matches!(next, Route::Settings)
             && !secondary_is_settings
             && !settings_popped
@@ -237,8 +222,7 @@ impl Workbench {
                 self.ensure_plugins(cx).update(cx, |page, cx| page.open(cx));
             }
             Route::Web => {
-                let web = self.ensure_web(cx);
-                web.update(cx, |web, cx| web.activate(window, cx));
+                self.ensure_web(cx);
             }
             Route::Settings => {
                 let settings = self.ensure_settings(cx);
@@ -249,9 +233,9 @@ impl Workbench {
     }
 
     pub(crate) fn open_in_split(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
-        let split = self.route.split_with(target);
+        let split = self.panes.primary.split_with(target);
         if split == navigation::SplitTarget::ProjectAgent {
-            if self.secondary_route.is_some() {
+            if self.panes.secondary.is_some() {
                 self.close_split(window, cx);
             }
             self.dispatch(
@@ -273,24 +257,14 @@ impl Workbench {
             self.recall_popout(target.module(), Some(window), cx);
         }
         self.activate_route_entity(target, window, cx);
-        let old_secondary = self.secondary_route;
-        self.secondary_route = Some(target);
-        if let Some(old) = old_secondary
+        let old_secondary = self.panes.secondary;
+        self.panes.secondary = Some(target);
+        if let Some(old @ Route::Api(_)) = old_secondary
             && old.module() != target.module()
             && !self.is_route_visible_in_main(old)
             && !self.popouts.contains_key(&old.module())
         {
-            match old {
-                Route::Web => {
-                    if let Some(web) = &self.web {
-                        web.update(cx, |web, cx| web.deactivate(window, cx));
-                    }
-                }
-                Route::Api(_) => {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                _ => {}
-            }
+            self.api.update(cx, |api, cx| api.deactivate(window, cx));
         }
         self.sync_shell_modes(cx);
         self.persist_layout_state();
@@ -299,21 +273,14 @@ impl Workbench {
     }
 
     pub(crate) fn close_split(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(closed) = self.secondary_route.take() else {
+        let Some(closed) = self.panes.secondary.take() else {
             return;
         };
-        if !self.is_route_visible_in_main(closed) && !self.popouts.contains_key(&closed.module()) {
-            match closed {
-                Route::Web => {
-                    if let Some(web) = &self.web {
-                        web.update(cx, |web, cx| web.deactivate(window, cx));
-                    }
-                }
-                Route::Api(_) => {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                _ => {}
-            }
+        if matches!(closed, Route::Api(_))
+            && !self.is_route_visible_in_main(closed)
+            && !self.popouts.contains_key(&closed.module())
+        {
+            self.api.update(cx, |api, cx| api.deactivate(window, cx));
         }
         self.sync_shell_modes(cx);
         self.persist_layout_state();
@@ -322,11 +289,11 @@ impl Workbench {
     }
 
     pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.secondary_route.is_some() {
+        if self.panes.secondary.is_some() {
             self.close_split(window, cx);
             return;
         }
-        if self.route == Route::Agent(glint_agent::Page::Projects)
+        if self.panes.primary == Route::Agent(glint_agent::Page::Projects)
             && self.agent.read(cx).project_agent_open()
         {
             self.agent.update(cx, |agent, cx| {
@@ -334,23 +301,22 @@ impl Workbench {
             });
             return;
         }
-        if self.route == Route::Agent(glint_agent::Page::Chat) {
+        if self.panes.primary == Route::Agent(glint_agent::Page::Chat) {
             self.open_in_split(Route::Agent(glint_agent::Page::Projects), window, cx);
             return;
         }
         let target = self
-            .route_back
+            .panes.history()
             .iter()
             .rev()
             .copied()
-            .find(|r| r.module() != self.route.module())
-            .unwrap_or_else(|| self.route.module().descriptor().split_fallback);
+            .find(|r| r.module() != self.panes.primary.module())
+            .unwrap_or_else(|| self.panes.primary.module().descriptor().split_fallback);
         self.open_in_split(target, window, cx);
     }
 
     pub(crate) fn swap_split_panes(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(sec) = self.secondary_route.replace(self.route) {
-            self.route = sec;
+        if self.panes.swap() {
             self.sync_shell_modes(cx);
             self.persist_layout_state();
             self.sync_navigation(cx);
@@ -359,20 +325,16 @@ impl Workbench {
     }
 
     pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prev) = self.route_back.pop() else {
+        let Some(prev) = self.panes.back_target() else {
             return;
         };
-        let current = self.route;
-        self.route_forward.push(current);
         self.apply_navigation_without_history(prev, window, cx);
     }
 
     pub(crate) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next) = self.route_forward.pop() else {
+        let Some(next) = self.panes.forward_target() else {
             return;
         };
-        let current = self.route;
-        self.route_back.push(current);
         self.apply_navigation_without_history(next, window, cx);
     }
 
@@ -382,12 +344,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .secondary_route
-            .is_some_and(|sec| sec.module() == next.module())
-        {
-            self.secondary_route = Some(self.route);
-        } else {
+        if !self.panes.secondary.is_some_and(|sec| sec.module() == next.module()) {
             self.deactivate_leaving_route(next, window, cx);
         }
         self.activate_route_entity(next, window, cx);
@@ -397,18 +354,7 @@ impl Workbench {
     }
 
     pub(super) fn module_view(&mut self, module: ModuleKind, cx: &mut Context<Self>) -> AnyView {
-        match module {
-            ModuleKind::Agent => self.agent.clone().into(),
-            ModuleKind::Api => self.api.clone().into(),
-            ModuleKind::Db => self.ensure_db(cx).into(),
-            ModuleKind::Markdown => self.ensure_markdown(cx).into(),
-            ModuleKind::Requirements => self.ensure_req(cx).into(),
-            ModuleKind::Review => self.ensure_review(cx).into(),
-            ModuleKind::Web => self.ensure_web(cx).into(),
-            ModuleKind::Apps => self.ensure_apps(cx).into(),
-            ModuleKind::Plugins => self.ensure_plugins(cx).into(),
-            ModuleKind::Settings => self.ensure_settings(cx).into(),
-        }
+        (module.descriptor().mount)(self, cx)
     }
 
     pub(crate) fn popout_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,11 +363,10 @@ impl Workbench {
             self.focus_popout(module, cx);
             return;
         }
-        if self
-            .secondary_route
+        if self.panes.secondary
             .is_some_and(|sec| sec.module() == module)
         {
-            self.secondary_route = None;
+            self.panes.secondary = None;
         }
         self.activate_route_entity(route, window, cx);
         let content = self.module_view(module, cx);
@@ -434,22 +379,22 @@ impl Workbench {
                 && let Some(web) = self.web.clone()
             {
                 web.update(cx, |w, cx| {
-                    w.reparent_sessions_to_window(raw_handle, false, cx);
+                    w.reparent_sessions_to_window(raw_handle, cx);
                 });
             }
             self.popouts.insert(module, handle);
             // If the main window was displaying the module that just popped out, switch
             // the main window to a recent non-popped route so it never lands on a dead-end
             // placeholder without navigation chrome.
-            if self.route.module() == module
+            if self.panes.primary.module() == module
                 && let Some(fallback) = navigation::popout_fallback(
-                    &self.route_back,
-                    self.secondary_route,
+                    self.panes.history(),
+                    self.panes.secondary,
                     |kind| self.popouts.contains_key(&kind),
                 )
             {
-                if self.secondary_route == Some(fallback) {
-                    self.secondary_route = None;
+                if self.panes.secondary == Some(fallback) {
+                    self.panes.secondary = None;
                 }
                 self.activate_route_entity(fallback, window, cx);
                 self.set_route_and_persist(fallback, false, cx);
@@ -471,6 +416,18 @@ impl Workbench {
         }
     }
 
+    // Rescue native children before DestroyWindow destroys the popout's HWND tree.
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    fn restore_native_children(&self, module: ModuleKind, cx: &mut App) {
+        if module == ModuleKind::Web
+            && self.popouts.contains_key(&module)
+            && let Some(raw_handle) = self.main_window_handle
+            && let Some(web) = &self.web
+        {
+            web.update(cx, |web, cx| web.reparent_sessions_to_window(raw_handle, cx));
+        }
+    }
+
     pub(crate) fn recall_popout(
         &mut self,
         module: ModuleKind,
@@ -478,16 +435,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-        if module == ModuleKind::Web
-            && let Some(raw_handle) = self.main_window_handle
-            && let Some(web) = self.web.clone()
-        {
-            // Rescue child WebView HWNDs back to the main window BEFORE closing the
-            // popout window so Win32 DestroyWindow does not destroy live sessions.
-            web.update(cx, |w, cx| {
-                w.reparent_sessions_to_window(raw_handle, true, cx);
-            });
-        }
+        self.restore_native_children(module, cx);
         if let Some(handle) = self.popouts.remove(&module) {
             let _ = handle.window.update(cx, |_, window, _| {
                 window.remove_window();
@@ -500,14 +448,7 @@ impl Workbench {
 
     pub(crate) fn on_popout_closed(&mut self, module: ModuleKind, cx: &mut Context<Self>) {
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
-        if module == ModuleKind::Web
-            && let Some(raw_handle) = self.main_window_handle
-            && let Some(web) = self.web.clone()
-        {
-            web.update(cx, |w, cx| {
-                w.reparent_sessions_to_window(raw_handle, true, cx);
-            });
-        }
+        self.restore_native_children(module, cx);
         if self.popouts.remove(&module).is_some() {
             self.sync_shell_modes(cx);
             self.sync_navigation(cx);
@@ -572,7 +513,7 @@ impl Workbench {
     pub(super) fn render_split_view(&mut self, sec_route: Route, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme(cx);
         let p = theme.palette();
-        let ratio = self.split_ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+        let ratio = self.panes.ratio();
         let split_bounds_w = self.split_bounds_width.clone();
         let has_wallpaper = theme.has_wallpaper();
 
@@ -618,7 +559,7 @@ impl Workbench {
                 bar.child(div().flex_shrink_0().pr_3().child(tasks))
             });
 
-        let primary_el = self.render_pane_content(self.route, cx);
+        let primary_el = self.render_pane_content(self.panes.primary, cx);
         let secondary_el = self.render_pane_content(sec_route, cx);
 
         let divider = div()
@@ -639,7 +580,7 @@ impl Workbench {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.split_resizing = Some((event.position.x, this.split_ratio));
+                            this.split_resizing = Some((event.position.x, this.panes.ratio()));
                             cx.stop_propagation();
                         }),
                     ),

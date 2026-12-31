@@ -2,11 +2,13 @@ mod actions_menu;
 pub mod bridge;
 mod dialogs;
 mod harness;
+mod hosting;
 pub mod model;
 mod sessions;
 pub mod storage;
 mod topbar;
 
+pub use hosting::{NAVIGATION, WebHostState};
 use actions_menu::ActionsMenuPopup;
 use gpui::{
     AppContext, Context, Entity, SharedString, Task, Window, div, prelude::*, px, rgb,
@@ -17,6 +19,7 @@ use gpui_glint::components::{
 };
 use gpui_glint::theme::ThemePreset;
 use model::{ProfileScope, ProxyMode, TweakPolicy, WebAppIcon, WebAppSpec, WebTweakSpec};
+#[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -71,6 +74,7 @@ pub struct WebWorkspace {
     harness: harness::Harness,
     shell: Option<ShellRenderer>,
     config_path: PathBuf,
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     profiles_dir: PathBuf,
     apps: Vec<WebAppSpec>,
     active_app_id: Option<String>,
@@ -112,6 +116,26 @@ pub struct WebWorkspace {
 }
 
 impl WebWorkspace {
+    pub fn set_host_state(&mut self, state: WebHostState, cx: &mut Context<Self>) {
+        let active = state.in_main_pane || state.in_popout;
+        let occluded = state.main_overlay && !state.in_popout;
+        if self.active_in_host == active && self.occluded == occluded {
+            return;
+        }
+        self.occluded = occluded;
+        if self.active_in_host != active {
+            self.active_in_host = active;
+            if active {
+                self.apply_default_open_right_sidebar();
+            } else {
+                self.close_actions_menu(cx);
+            }
+            self.sync_right_sidebar_active(cx);
+        }
+        self.sync_native_visibility(cx);
+        cx.notify();
+    }
+
     pub fn hosted(shell: ShellRenderer, cx: &mut Context<Self>) -> Self {
         Self::new_with_paths(
             storage::default_config_path(),
@@ -123,7 +147,7 @@ impl WebWorkspace {
 
     pub fn new_with_paths(
         config_path: PathBuf,
-        profiles_dir: PathBuf,
+        _profiles_dir: PathBuf,
         shell: Option<ShellRenderer>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -141,7 +165,8 @@ impl WebWorkspace {
             harness: harness::Harness::default(),
             shell,
             config_path,
-            profiles_dir,
+            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+            profiles_dir: _profiles_dir,
             apps: saved.apps,
             active_app_id: saved.active_app_id,
             sidebar_width: saved
@@ -308,40 +333,6 @@ impl WebWorkspace {
                 cx.defer(move |cx| cb(is_active, cx));
             }
         }
-    }
-
-    /// Hide native child views when a global GPUI overlay (e.g. topbar menu) is open.
-    pub fn set_host_occluded(&mut self, occluded: bool, cx: &mut Context<Self>) {
-        if self.occluded == occluded {
-            return;
-        }
-        self.occluded = occluded;
-        self.sync_native_visibility(cx);
-        cx.notify();
-    }
-
-    pub fn activate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_host_active(true, cx);
-    }
-
-    pub fn set_host_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        self.active_in_host = active;
-        if !active {
-            self.close_actions_menu(cx);
-        } else {
-            self.apply_default_open_right_sidebar();
-        }
-        self.sync_right_sidebar_active(cx);
-        self.sync_native_visibility(cx);
-        cx.notify();
-    }
-
-    /// Must be called when the host switches away from `Route::Web`.
-    pub fn deactivate(&mut self, _window: &Window, cx: &mut Context<Self>) {
-        self.active_in_host = false;
-        self.close_actions_menu(cx);
-        self.sync_native_visibility(cx);
-        cx.notify();
     }
 
     /// Switch to the requested (or currently active) WebApp and insert a prompt into its composer.

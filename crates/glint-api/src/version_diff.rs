@@ -217,7 +217,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut h = Workbench::with_store(
+            let mut h = ApiView::with_store(
                 storage::Store::open(&directory.path().join("diff.sqlite3")).unwrap(),
                 cx,
             );

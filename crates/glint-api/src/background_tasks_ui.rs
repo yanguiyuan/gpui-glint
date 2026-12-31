@@ -34,7 +34,7 @@ pub(super) struct WsSessionState {
     pub(super) error: Option<String>,
 }
 impl WsSessionState {
-    pub(super) fn empty(cx: &mut Context<Workbench>) -> Self {
+    pub(super) fn empty(cx: &mut Context<ApiView>) -> Self {
         Self {
             sequence: 0,
             history: None,
@@ -67,7 +67,7 @@ impl WsSessionState {
         }
     }
 }
-impl Workbench {
+impl ApiView {
     pub(super) fn swap_ws_state(&mut self, state: &mut WsSessionState, cx: &mut Context<Self>) {
         self.ws.update(cx, |ws, cx| {
             ws.swap_session(state);
@@ -310,9 +310,9 @@ impl Workbench {
 mod tests {
     use super::*;
     fn wait_for(
-        host: &Entity<Workbench>,
+        host: &Entity<ApiView>,
         window: &mut gpui::VisualTestContext,
-        ready: impl Fn(&Workbench, &App) -> bool,
+        ready: impl Fn(&ApiView, &App) -> bool,
     ) {
         for _ in 0..500 {
             window.run_until_parked();
@@ -360,7 +360,7 @@ mod tests {
         let (second_url, second_server) = echo_server("second");
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&dir.path().join("live-background.sqlite3")).unwrap(),
                 cx,
             );
@@ -499,7 +499,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&dir.path().join("background.sqlite3")).unwrap(),
                 cx,
             );

@@ -27,3 +27,6 @@ pub use sidebar_ui::{SchemaSidebar, SchemaSidebarEvent};
 pub use sql_tab_ui::SqlTabView;
 pub use table_tab_ui::{TableTabView, TableViewMode};
 pub use workbench::{DbWorkbench, DbWorkbench as DbWorkspace};
+
+mod feature;
+pub use feature::NAVIGATION;

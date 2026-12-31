@@ -424,7 +424,7 @@ mod tests {
         cx.update(bind_text_entry_keys);
         let directory = tempfile::tempdir().unwrap();
         let host = cx.new(|cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&directory.path().join("templates.sqlite3")).unwrap(),
                 cx,
             );
@@ -519,7 +519,7 @@ mod tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&directory.path().join("preview.sqlite3")).unwrap(),
                 cx,
             );

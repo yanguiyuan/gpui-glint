@@ -12,6 +12,7 @@ default = ["webview"]
 webview = ["gpui-glint/webview"]
 
 [dependencies]
+glint-platform.workspace = true
 glint-runtime.workspace = true
 glint-vault.workspace = true
 gpui-glint = { workspace = true, features = ["plugins"] }

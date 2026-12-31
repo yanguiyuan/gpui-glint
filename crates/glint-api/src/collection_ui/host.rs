@@ -1,6 +1,6 @@
 use super::*;
 
-impl Workbench {
+impl ApiView {
     pub(crate) fn collection_tree_host_context(&self, cx: &App) -> CollectionTreeHostContext {
         let (collapsed, query) = {
             let tree = self.collection_tree.read(cx);

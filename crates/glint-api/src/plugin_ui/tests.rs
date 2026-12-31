@@ -6,7 +6,7 @@ fn environment_settings_start_collapsed_and_persist_with_the_request(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -56,7 +56,7 @@ fn environment_settings_start_collapsed_and_persist_with_the_request(
         host.persist(cx);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.read_with(window, |host, cx| {
         assert_eq!(
             host.snapshot(cx).plugins[0].environment_bindings["wps_app_id"],
@@ -72,7 +72,7 @@ fn enabled_plugins_persist_per_request_and_restore_from_versions(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace.sqlite3");
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+        let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
         host.group_edit = Some(GroupEdit::CreateCollection);
         host.group_name
             .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -116,7 +116,7 @@ fn enabled_plugins_persist_per_request_and_restore_from_versions(
         host.persist(cx);
     });
     let reopened =
-        window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(window, |host, cx| {
         assert_eq!(
             host.snapshot(cx)
@@ -147,7 +147,7 @@ mod action_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name
                 .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -226,7 +226,7 @@ mod action_tests {
             host.persist(cx);
         });
         let reopened =
-            window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+            window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, cx| {
             let actions = host.snapshot(cx).plugins;
             assert_eq!(actions.len(), 2);
@@ -244,7 +244,7 @@ mod remote_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name
                 .update(cx, |entry, cx| entry.set_value("API", cx));
@@ -302,7 +302,7 @@ mod navigation_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(storage::Store::open(&path).unwrap(), cx)
+            ApiView::with_store(storage::Store::open(&path).unwrap(), cx)
         });
         assert!(host.read_with(window, |host, _| host.workspace.is_empty()));
         let button = window.debug_bounds("open-plugin-manager").unwrap();
@@ -357,7 +357,7 @@ mod enable_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("enabled.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name.update(cx, |e, cx| e.set_value("API", cx));
             host.save_group(cx);
@@ -417,7 +417,7 @@ mod enable_tests {
             assert!(host.plugin_host.read(cx).disabled().contains("com.wps.kso1"));
         });
         let reopened =
-            window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+            window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, cx| {
             assert!(host.plugin_host.read(cx).disabled().contains("com.wps.kso1"));
             assert_eq!(host.workspace.entries[0].request.draft.plugins.len(), 1);
@@ -442,7 +442,7 @@ mod enable_tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&dir.path().join("plugins.sqlite3")).unwrap(),
                 cx,
             )
@@ -477,7 +477,7 @@ mod enable_tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            Workbench::with_store(
+            ApiView::with_store(
                 storage::Store::open(&dir.path().join("families.sqlite3")).unwrap(),
                 cx,
             )
@@ -535,7 +535,7 @@ mod enable_tests {
         let path = dir.path().join("header-template.sqlite3");
         let key = plugins::header_setting_key("com.glint.response-headers", "open-url");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
             host.plugin_workspace.update(cx, |ws, cx| {
                 ws.set_selected_detail(Some("com.glint.response-headers".into()), cx);
@@ -590,7 +590,7 @@ mod enable_tests {
             );
         });
         let reopened =
-            window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+            window.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, cx| {
             assert_eq!(
                 host.plugin_host.read(cx).settings().get(&key).map(String::as_str),
@@ -605,7 +605,7 @@ mod enable_tests {
         let path = dir.path().join("header-template-ui.sqlite3");
         let key = plugins::header_setting_key("com.glint.response-headers", "open-url");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
             host.plugin_workspace.update(cx, |ws, cx| {
                 ws.set_selected_detail(Some("com.glint.response-headers".into()), cx);
@@ -666,7 +666,7 @@ mod enable_tests {
             plugins::header_names_setting_key("com.glint.response-headers", "open-url");
         let template_key = plugins::header_setting_key("com.glint.response-headers", "open-url");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
             host.plugin_workspace.update(cx, |ws, cx| {
                 ws.set_selected_detail(Some("com.glint.response-headers".into()), cx);

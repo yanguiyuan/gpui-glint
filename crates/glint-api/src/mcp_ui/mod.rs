@@ -50,7 +50,7 @@ fn name(value: &str) -> Result<String, String> {
 fn record_summary(record: &Record) -> Value {
     json!({"id":record.id,"tag":record.tag,"source":record.source,"label":record.label,"time":record.time,"detail":record.detail,"environment_name":record.environment_name,"elapsed_ms":record.elapsed_ms,"hash":request_fingerprint::Fingerprint::new(&record.draft).hash})
 }
-impl Workbench {
+impl ApiView {
     pub(super) fn start_mcp(&mut self, cx: &mut Context<Self>) {
         let hosted_workbench = self.host_shell.is_some();
         let result = mcp::discovery_path()

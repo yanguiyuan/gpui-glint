@@ -9,7 +9,7 @@ mod title_hit_tests {
     fn blank_header_space_does_not_edit_title(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
+            let mut host = ApiView::with_store(
                 storage::Store::open(&dir.path().join("title.sqlite3")).unwrap(),
                 cx,
             );
@@ -30,7 +30,7 @@ mod title_hit_tests {
     }
 }
 
-impl Workbench {
+impl ApiView {
     pub(super) fn edit_request_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.workspace.request(self.active) else {
             return;

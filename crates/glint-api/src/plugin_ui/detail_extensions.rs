@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) fn build_api_plugin_extensions(
-    api: &Entity<Workbench>,
+    api: &Entity<ApiView>,
     on_close: Option<std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App)>>,
 ) -> glint_plugin_host::PluginWorkspaceExtensions {
     let api_badges = api.downgrade();
@@ -198,13 +198,13 @@ pub(crate) fn build_api_plugin_extensions(
                             template_kind,
                             cx,
                         );
-                        let (headers_customized, headers_error) = Workbench::setting_state(
+                        let (headers_customized, headers_error) = ApiView::setting_state(
                             &headers_entry,
                             &config.default_headers,
                             HeaderSettingKind::Headers,
                             cx,
                         );
-                        let (template_customized, template_error) = Workbench::setting_state(
+                        let (template_customized, template_error) = ApiView::setting_state(
                             &template_entry,
                             &config.default_template,
                             template_kind,
@@ -393,7 +393,7 @@ pub(crate) fn build_api_plugin_extensions(
     }
 }
 
-impl Workbench {
+impl ApiView {
     /// Generic installation-level setting editor (used by presigned upload & `plugin.setting`).
     pub(super) fn custom_setting_entry(
         &self,

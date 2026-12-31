@@ -1,4 +1,4 @@
-//! Shared workbench state, construction, and workspace initialization.
+//! Root API entity, construction, and workspace initialization.
 
 use super::*;
 
@@ -26,7 +26,8 @@ pub(crate) struct PairInput {
     pub(crate) note: Entity<TextEntry>,
     pub(crate) expires_in: Entity<TextEntry>,
 }
-pub struct Workbench {
+/// API feature shared by the desktop host and standalone client.
+pub struct ApiView {
     pub(super) workspace: crate::workspace_service::ApiWorkspace,
     pub(super) page: crate::Page,
     pub(super) host_shell: Option<gpui_glint::components::ShellRenderer>,
@@ -108,7 +109,7 @@ pub struct Workbench {
     pub(super) error: Option<String>,
     pub(super) subscriptions: Vec<Subscription>,
 }
-impl Workbench {
+impl ApiView {
     pub(super) fn open_curl_import(&mut self, cx: &mut Context<Self>) {
         self.collection_tree
             .update(cx, |tree, cx| tree.clear_menus(cx));
@@ -467,7 +468,7 @@ impl Workbench {
         let ws = cx.new(|cx| websocket_ui::WebSocketView::new(&available_plugins, cx));
         subscriptions.push(cx.subscribe(
             &ws,
-            |this: &mut Workbench, _, event: &websocket_ui::WebSocketEvent, cx| {
+            |this: &mut ApiView, _, event: &websocket_ui::WebSocketEvent, cx| {
                 this.handle_ws_event(event, cx);
             },
         ));

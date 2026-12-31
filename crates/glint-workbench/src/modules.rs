@@ -82,7 +82,7 @@ impl Workbench {
                 self.navigate_forward(window, cx);
             }
             switcher::SwitcherCommand::OpenProjectsWithAgent => {
-                if self.secondary_route.is_some() {
+                if self.panes.secondary.is_some() {
                     self.close_split(window, cx);
                 }
                 self.dispatch(
@@ -95,7 +95,7 @@ impl Workbench {
                 });
             }
             switcher::SwitcherCommand::PopoutCurrent => {
-                self.popout_route(self.route, window, cx);
+                self.popout_route(self.panes.primary, window, cx);
             }
             switcher::SwitcherCommand::ToggleGitLog => {
                 self.dispatch(Action::ToggleGitLog, window, cx);
@@ -162,7 +162,7 @@ impl Workbench {
             return db.clone();
         }
         let shell = self.make_module_shell(ModuleKind::Db, cx);
-        let is_split = self.secondary_route.is_some();
+        let is_split = self.panes.secondary.is_some();
         let db = cx.new(|cx| {
             let mut db = glint_db::DbWorkspace::hosted(shell, cx);
             db.set_host_split_pane(is_split, cx);
@@ -338,7 +338,7 @@ impl Workbench {
                     glint_agent::Page::Chat
                 };
                 let _ = self.workbench.update(cx, |this, cx| {
-                    if this.route != Route::Agent(target_page) {
+                    if this.panes.primary != Route::Agent(target_page) {
                         this.dispatch(Action::Navigate(Route::Agent(target_page)), window, cx);
                     }
                 });
@@ -370,7 +370,7 @@ impl Workbench {
                     rel_path,
                     line,
                 } => {
-                    this.route = Route::Agent(glint_agent::Page::Projects);
+                    this.set_route_and_persist(Route::Agent(glint_agent::Page::Projects), true, cx);
                     this.agent.update(cx, |agent, cx| {
                         agent.open_project_file_at_line(
                             repo_root.clone(),
@@ -388,7 +388,7 @@ impl Workbench {
                     line,
                     staged,
                 } => {
-                    this.route = Route::Agent(glint_agent::Page::Projects);
+                    this.set_route_and_persist(Route::Agent(glint_agent::Page::Projects), true, cx);
                     this.agent.update(cx, |agent, cx| {
                         agent.open_project_diff_at_line(
                             repo_root.clone(),
@@ -434,7 +434,7 @@ impl Workbench {
                     });
                 }
                 glint_review::ReviewEvent::OpenToolManager { tool_name } => {
-                    this.route = Route::Apps;
+                    this.set_route_and_persist(Route::Apps, true, cx);
                     let apps = this.ensure_apps(cx);
                     apps.update(cx, |apps, cx| {
                         apps.focus_tool_query(tool_name, cx);
@@ -566,14 +566,6 @@ impl Workbench {
         section_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .secondary_route
-            .is_some_and(|sec| sec.module() == ModuleKind::Settings)
-        {
-            let old_primary = self.route;
-            self.secondary_route =
-                (old_primary.module() != ModuleKind::Settings).then_some(old_primary);
-        }
         let settings = self.ensure_settings(cx);
         if let Some(id) = section_id {
             settings.update(cx, |ws, cx| ws.select_section(id, None, cx));
@@ -853,10 +845,9 @@ impl Workbench {
 
         match spec.target {
             glint_api::EditorActionTarget::Web => {
-                self.route = Route::Web;
                 let web = self.ensure_web(cx);
+                self.set_route_and_persist(Route::Web, true, cx);
                 web.update(cx, |web, cx| {
-                    web.set_host_active(true, cx);
                     web.receive_prompt(spec.app_id.as_deref(), prompt, cx);
                 });
                 self.sync_navigation(cx);
@@ -867,7 +858,7 @@ impl Workbench {
             }
             glint_api::EditorActionTarget::Agent => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
-                self.route = Route::Agent(glint_agent::Page::Chat);
+                self.set_route_and_persist(Route::Agent(glint_agent::Page::Chat), true, cx);
                 self.sync_navigation(cx);
                 cx.notify();
             }
@@ -882,7 +873,7 @@ impl Workbench {
             return page.clone();
         }
         let shell = self.make_module_shell(ModuleKind::Plugins, cx);
-        let extensions = glint_api::Workbench::plugin_manager_extensions(&self.api);
+        let extensions = glint_api::ApiView::plugin_manager_extensions(&self.api);
         let host = self.plugin_host.clone();
         let page = cx.new(|cx| {
             let mut ws = glint_plugin_host::PluginWorkspace::new(host, extensions, cx);
@@ -1002,20 +993,11 @@ impl Workbench {
                     self.focus_popout(next.module(), cx);
                     return;
                 }
-                // If user clicks a module already shown in the right split pane, swap panes cleanly.
-                if self
-                    .secondary_route
-                    .is_some_and(|sec| sec.module() == next.module())
-                {
-                    let old_primary = self.route;
-                    self.secondary_route = (old_primary.module() != next.module()).then_some(old_primary);
-                    self.activate_route_entity(next, window, cx);
-                    self.set_route_and_persist(next, true, cx);
-                } else {
+                if !self.panes.secondary.is_some_and(|sec| sec.module() == next.module()) {
                     self.deactivate_leaving_route(next, window, cx);
-                    self.activate_route_entity(next, window, cx);
-                    self.set_route_and_persist(next, true, cx);
                 }
+                self.activate_route_entity(next, window, cx);
+                self.set_route_and_persist(next, true, cx);
             }
             Action::OpenInSplit(target) => {
                 self.open_in_split(target, window, cx);
@@ -1036,7 +1018,7 @@ impl Workbench {
             }
             Action::ToggleTerminal => {
                 if !matches!(
-                    self.route,
+                    self.panes.primary,
                     Route::Agent(glint_agent::Page::Chat | glint_agent::Page::Projects)
                 ) {
                     let next = Route::Agent(glint_agent::Page::Chat);
@@ -1072,10 +1054,10 @@ impl Workbench {
         self.vault.update(cx, |vault, cx| {
             vault.set_visible(
                 matches!(
-                    self.route,
+                    self.panes.primary,
                     Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
                 ) || matches!(
-                    self.secondary_route,
+                    self.panes.secondary,
                     Some(Route::Api(glint_api::Page::Vault))
                         | Some(Route::Agent(glint_agent::Page::Vault))
                 ),
@@ -1084,9 +1066,9 @@ impl Workbench {
         });
         self.route_indicator.update(cx, |indicator, cx| {
             indicator.set_state(
-                !self.route_back.is_empty(),
-                !self.route_forward.is_empty(),
-                self.secondary_route.is_some(),
+                !self.panes.history().is_empty(),
+                self.panes.can_forward(),
+                self.panes.secondary.is_some(),
                 cx,
             );
         });
@@ -1095,8 +1077,8 @@ impl Workbench {
         let terminal_open = self.agent.read(cx).project_terminal_open();
         let terminal_running = self.agent.read(cx).project_terminal_running(cx);
         self.navigation.update(cx, |navigation, cx| {
-            navigation.set_state(self.route, cx);
-            navigation.set_multi_context_state(self.secondary_route, &popped_modules, cx);
+            navigation.set_state(self.panes.primary, cx);
+            navigation.set_multi_context_state(self.panes.secondary, &popped_modules, cx);
             navigation.set_git_log_open(git_log_open, cx);
             navigation.set_terminal_state(terminal_open, terminal_running, cx);
             navigation.set_customizer_open(self.customizer_open, cx);

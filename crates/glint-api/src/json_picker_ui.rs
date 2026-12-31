@@ -96,7 +96,7 @@ impl Render for ExtractorCell {
     }
 }
 
-impl Workbench {
+impl ApiView {
     pub(super) fn extractor_secret_names(&self, cx: &App) -> Arc<HashSet<String>> {
         let selected_env = self.selected_environment(cx);
         let mut names = HashSet::new();
@@ -216,7 +216,7 @@ mod tests {
 
     #[gpui::test]
     fn native_response_pick_context_menu_preview_and_persistence(cx: &mut gpui::TestAppContext) {
-        struct Panel(Entity<Workbench>);
+        struct Panel(Entity<ApiView>);
         impl Render for Panel {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let host = self.0.clone();
@@ -232,7 +232,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let host = cx.new(|cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&path).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name
                 .update(cx, |entry, cx| entry.set_value("API", cx));

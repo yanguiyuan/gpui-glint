@@ -1,8 +1,8 @@
-//! Workbench shell, navigation, request tabs, layout, and root rendering.
+//! ApiView shell, navigation, request tabs, layout, and root rendering.
 
 use super::*;
 
-impl Workbench {
+impl ApiView {
     fn workspace_status(&self, cx: &App) -> gpui_glint::components::WorkspaceStatusBar {
         use crate::Page;
         use gpui_glint::components::WorkspaceStatusBar as Bar;
@@ -636,7 +636,7 @@ impl Workbench {
     }
 }
 
-impl Render for Workbench {
+impl Render for ApiView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(pending) = &self.duplicate_version {
             if !pending.focus.is_focused(window) {

@@ -4,7 +4,7 @@ use super::workspace_transfer::{Archive, Contents, Section};
 use super::*;
 use std::{path::PathBuf, sync::Arc};
 
-impl Workbench {
+impl ApiView {
     pub(super) fn workspace_label(&self, cx: &App) -> String {
         self.workspaces.read(cx).current_label()
     }

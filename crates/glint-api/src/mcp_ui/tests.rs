@@ -1,9 +1,9 @@
 use super::*;
 fn call(
-    host: &mut Workbench,
+    host: &mut ApiView,
     operation: &str,
     args: Value,
-    cx: &mut Context<Workbench>,
+    cx: &mut Context<ApiView>,
 ) -> Value {
     host.mcp_call(&format!("glint_{operation}"), args, cx)
         .unwrap_or_else(|e| panic!("{operation}: {e}"))
@@ -12,7 +12,7 @@ fn call(
 fn mcp_collection_environment_scopes_preview_and_lifecycle(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let host = cx.new(|cx| {
-        Workbench::with_store(
+        ApiView::with_store(
             storage::Store::open(&dir.path().join("scopes.sqlite3")).unwrap(),
             cx,
         )
@@ -47,7 +47,7 @@ fn mcp_collection_environment_scopes_preview_and_lifecycle(cx: &mut gpui::TestAp
 fn mcp_crud_uses_live_gui_and_stable_ids_across_save_and_reopen(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
-    let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     let (request_id,version_id)=host.update(cx,|host,cx|{
         call(host,"collection_create",json!({"name":"API"}),cx);
         call(host,"directory_create",json!({"collection":"API","name":"A"}),cx);
@@ -92,7 +92,7 @@ fn mcp_crud_uses_live_gui_and_stable_ids_across_save_and_reopen(cx: &mut gpui::T
         assert_eq!(host.snapshot(cx).body,"{\"hello\":true}");
         (id,version_id)
     });
-    let reopened = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(cx, |host, cx| {
         assert_eq!(host.workspace.entries[0].request.id, request_id);
         let record = call(
@@ -114,7 +114,7 @@ fn mcp_rejects_invalid_mutations_and_does_not_interrupt_running_work(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
-    let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     host.update(cx, |host, cx| {
         call(host, "collection_create", json!({"name":"API"}), cx);
         let id = call(
@@ -172,7 +172,7 @@ fn mcp_rejects_invalid_mutations_and_does_not_interrupt_running_work(
 fn mcp_ws_commands_cursors_plugin_grants_and_response_slices(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite3");
-    let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     host.update(cx,|host,cx|{
         call(host,"collection_create",json!({"name":"API"}),cx);
         let id=call(host,"request_create",json!({"collection":"API","name":"WS","draft":{"method":"WS","url":"ws://localhost/"}}),cx)["request_id"].as_str().unwrap().to_owned();
@@ -213,7 +213,7 @@ fn mcp_autosave_versions_persist_sources_and_reuse_existing_configs(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("autosave.sqlite3");
-    let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let host = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     host.update(cx, |h, cx| {
         call(h, "collection_create", json!({"name":"API"}), cx);
         h.add_request(cx);
@@ -292,7 +292,7 @@ fn mcp_autosave_versions_persist_sources_and_reuse_existing_configs(
             model::VersionSource::Manual
         );
     });
-    let reopened = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+    let reopened = cx.new(|cx| ApiView::with_store(storage::Store::open(&path).unwrap(), cx));
     reopened.update(cx, |h, cx| {
         assert_eq!(h.current_versions[0], 1);
         assert!(!h.version_modified(0, &h.snapshot(cx)));
@@ -305,7 +305,7 @@ fn mcp_saves_inactive_requests_and_explicit_saves_do_not_change_editors(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let host = cx.new(|cx| {
-        Workbench::with_store(
+        ApiView::with_store(
             storage::Store::open(&directory.path().join("inactive.sqlite3")).unwrap(),
             cx,
         )
@@ -349,7 +349,7 @@ fn mcp_saves_inactive_requests_and_explicit_saves_do_not_change_editors(
 fn mcp_generated_versions_show_a_separate_source_badge(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        let mut h = Workbench::with_store(
+        let mut h = ApiView::with_store(
             storage::Store::open(&directory.path().join("badge.sqlite3")).unwrap(),
             cx,
         );
@@ -393,7 +393,7 @@ fn mcp_generated_versions_show_a_separate_source_badge(cx: &mut gpui::TestAppCon
 fn mcp_triggers_id_alias_and_directory_reorder(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let (host, window) = cx.add_window_view(|_, cx| {
-        Workbench::with_store(
+        ApiView::with_store(
             storage::Store::open(&directory.path().join("reorder.sqlite3")).unwrap(),
             cx,
         )

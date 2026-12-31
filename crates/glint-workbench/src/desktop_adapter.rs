@@ -131,7 +131,7 @@ struct Status {
 }
 
 pub(super) struct Panel {
-    agent: Entity<glint_agent::AgentWorkspace>,
+    _agent_entity: Entity<glint_agent::AgentWorkspace>,
     commands: mpsc::Sender<Action>,
     status: Status,
     title: String,
@@ -198,7 +198,7 @@ impl Panel {
             }
         });
         Self {
-            agent,
+            _agent_entity: agent,
             title,
             version,
             details_open: false,

@@ -1,7 +1,7 @@
 //! Standalone L2 workspace import/export dialog (`WorkspaceTransferDialog`).
 //!
 //! Renders the section checklist, archive metadata, and import name input
-//! without referencing `Workbench` or `storage::Store`. All file picking,
+//! without referencing `ApiView` or `storage::Store`. All file picking,
 //! archive building, and workspace import/export orchestration is handled by
 //! `workspace_host.rs` in response to `WorkspaceTransferEvent`.
 
@@ -364,7 +364,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("workspace.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(storage::Store::open(&database).unwrap(), cx);
+            let mut host = ApiView::with_store(storage::Store::open(&database).unwrap(), cx);
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name
                 .update(cx, |e, cx| e.set_value("迁移项目", cx));
