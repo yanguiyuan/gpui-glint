@@ -1,5 +1,6 @@
 //! Shared contracts for built-in Glint features.
 pub mod command;
+pub mod diff_hunk;
 pub mod dock;
 pub mod item;
 pub mod panes;

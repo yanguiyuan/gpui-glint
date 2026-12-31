@@ -3339,7 +3339,6 @@ dependencies = [
  "futures-util",
  "glint-ide",
  "glint-platform",
- "glint-review",
  "glint-runtime",
  "glint-vault",
  "gpui-ce",
@@ -3632,7 +3631,6 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "chrono",
- "glint-ide",
  "glint-platform",
  "glint-runtime",
  "globset",
@@ -3645,6 +3643,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "toml 1.1.6+spec-1.1.0",
  "uuid",
 ]

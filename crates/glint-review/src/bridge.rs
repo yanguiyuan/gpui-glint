@@ -3,7 +3,7 @@
 //! `glint-workbench` implements [`ReviewAgentBridge`] in L1 and injects it into
 //! [`crate::ReviewWorkspace`], avoiding any direct crate dependency on `glint-agent`.
 
-use glint_ide::async_job::Job;
+use glint_runtime::async_job::Job;
 use gpui::{App, Window};
 use std::path::PathBuf;
 use std::rc::Rc;

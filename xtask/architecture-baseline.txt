@@ -1,5 +1,4 @@
 dependency glint-agent -> glint-ide
-dependency glint-agent -> glint-review
 dependency glint-agent -> glint-vault
 dependency glint-api -> glint-plugin-host
 dependency glint-api -> glint-plugin-registry
@@ -11,7 +10,6 @@ dependency glint-plugin-host -> glint-plugin-registry
 dependency glint-plugin-registry -> glint-plugin
 dependency glint-plugin-server -> glint-plugin-registry
 dependency glint-req -> glint-plugin
-dependency glint-review -> glint-ide
 dependency gpui-glint -> glint-plugin
 dependency gpui-glint -> glint-plugin-registry
 domain-ui glint-agent/src/database.rs gpui_glint

@@ -1969,7 +1969,7 @@ mod tests {
             &self,
             _req: ReviewLlmRequest,
             _cx: &App,
-        ) -> Result<glint_ide::async_job::Job<ReviewLlmResponse>, String> {
+        ) -> Result<glint_runtime::async_job::Job<ReviewLlmResponse>, String> {
             Err("unused in test".to_owned())
         }
 

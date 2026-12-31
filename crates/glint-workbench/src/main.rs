@@ -186,6 +186,23 @@ impl Workbench {
         let vault = cx.new(|cx| {
             glint_vault::VaultPage::new(glint_vault::default_path(), cx)
         });
+        glint_agent::set_workflow_review_handler(std::sync::Arc::new(|input| {
+            Box::pin(glint_review::workflow_runner::run_workflow_review(
+                glint_review::workflow_runner::WorkflowReviewRequest {
+                    repo_root: input.repo_root,
+                    target: input.target,
+                    include_ai: input.include_ai,
+                    fail_on_error: input.fail_on_error,
+                    extra_focus: input.extra_focus,
+                    timeout_seconds: input.timeout_seconds,
+                    stage_name: input.stage_name,
+                    ai_model_label: input.ai_model_label,
+                    ai_cache_identity: input.ai_cache_identity,
+                    ai_unavailable_reason: input.ai_unavailable_reason,
+                    ai_complete: input.ai_complete,
+                },
+            ))
+        }));
         let plugin_host =
             cx.new(|_| glint_plugin_host::PluginHost::from_preloaded(preloaded_plugins));
         let api_shell = make_shell(ModuleKind::Api);

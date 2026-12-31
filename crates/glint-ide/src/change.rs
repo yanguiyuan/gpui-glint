@@ -100,22 +100,5 @@ impl Change {
 }
 
 pub fn language(path: &Path) -> &'static str {
-    if gpui_glint::syntax::is_ignore_file(&path.to_string_lossy()) {
-        return "ignore";
-    }
-    match path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-    {
-        "rs" => "rust",
-        "js" | "jsx" => "javascript",
-        "ts" | "tsx" => "typescript",
-        "html" => "html",
-        "css" => "css",
-        "json" => "json",
-        "py" => "python",
-        "go" => "go",
-        _ => "text",
-    }
+    glint_platform::diff_hunk::language_for_path(path)
 }

@@ -16,6 +16,7 @@ pub mod rule_wizard;
 pub mod sarif;
 pub mod storage;
 pub mod validity;
+pub mod workflow_runner;
 
 pub use bridge::{
     NoopReviewBridge, ReviewAgentBridge, ReviewAgentBridgeHandle, ReviewLlmRequest,

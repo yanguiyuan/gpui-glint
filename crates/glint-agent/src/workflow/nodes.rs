@@ -8,10 +8,11 @@ use super::registry::{
 use super::render_template;
 use crate::{external_agent, provider, tools::ToolCall};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
-use uuid::Uuid;
 
 pub fn register_builtin_nodes(registry: &mut NodeRegistry) {
     registry.register(Arc::new(AgentNode));
@@ -367,124 +368,26 @@ impl WorkflowNode for CodeReviewNode {
         config: &'a Map<String, Value>,
     ) -> BoxFuture<'a, Result<StageOutcome, String>> {
         Box::pin(async move {
-            let target_raw = cfg_str(config, "target");
+            let handler = workflow_review_handler()
+                .ok_or_else(|| "代码审查执行器尚未由宿主工作台注册".to_owned())?;
+
+            let target = cfg_str(config, "target").to_owned();
             let include_ai = cfg_bool(config, "include_ai", true);
             let fail_on_error = cfg_bool(config, "fail_on_error", false);
             let extra_focus = render_template(cfg_str(config, "extra_focus"), ctx.run);
             let timeout_seconds = cfg_u64(config, "timeout_seconds", 180);
 
-            let repo_root = ctx.run.project.clone();
-            if !repo_root.is_dir() {
-                return Err(format!("项目目录不存在：{}", repo_root.display()));
-            }
-            let review_target = parse_review_target(target_raw);
-            let target_label = review_target.label();
-            let store = glint_review::rule_store::RuleStore::new(
-                glint_review::rule_store::default_review_root(),
-            );
-            let fp = glint_review::fingerprint::resolve_repo_fingerprint(&repo_root);
-            let binding = store.load_binding(&fp).unwrap_or_default();
-            let rules = store.resolve_rules(&fp, &binding, &[]);
-            let filter_mode = binding.rules.diff_filter_mode;
-            let extra_ignores = binding.ignore.paths.clone();
-            let read_agent_docs = binding.rules.read_repo_agent_docs;
-            let db_path = store.db_path();
-            let repo_key = fp.key.clone();
-
-            let files = tokio::task::spawn_blocking({
-                let root = repo_root.clone();
-                let target = review_target.clone();
-                move || glint_review::diff_collector::collect_diffs(&root, &target, &extra_ignores)
-            })
-            .await
-            .map_err(|e| format!("代码审查 diff 采集线程异常：{e}"))??;
-
-            let scanned_files = files.len();
-            let suppressed: HashSet<String> = glint_review::storage::ReviewStorage::open(&db_path)
-                .map(|db| db.suppressed_fingerprints(&repo_key))
-                .unwrap_or_default();
-
-            let mut applied_pattern = 0usize;
-            let mut applied_ast = 0usize;
-            let mut applied_ai = 0usize;
-            let mut findings = Vec::new();
-            let mut all_ast_rules = Vec::new();
-            let mut seen_ast_ids = HashSet::new();
-            let mut ai_jobs: Vec<(
-                glint_review::diff_collector::FileDiffContext,
-                Vec<glint_review::ReviewRule>,
-            )> = Vec::new();
-
-            let compiled_rules = glint_review::engine::CompiledRuleSet::new(&rules);
-            for file in &files {
-                let dispatched = compiled_rules.dispatch_for_file(file);
-                applied_pattern = applied_pattern.max(dispatched.pattern_rules.len());
-                if !dispatched.pattern_rules.is_empty() {
-                    findings.extend(compiled_rules.run_pattern_rules(
-                        file,
-                        &dispatched.pattern_rules,
-                        filter_mode,
-                    ));
-                }
-                for r in dispatched.ast_rules {
-                    if seen_ast_ids.insert(r.id.clone()) {
-                        all_ast_rules.push(r.clone());
-                    }
-                }
-                if !dispatched.ai_rules.is_empty() {
-                    applied_ai = applied_ai.max(dispatched.ai_rules.len());
-                    ai_jobs.push((
-                        file.clone(),
-                        dispatched.ai_rules.into_iter().cloned().collect(),
-                    ));
-                }
-            }
-
-            let ast_notice = if !all_ast_rules.is_empty() {
-                applied_ast = all_ast_rules.len();
-                let ast_root = repo_root.clone();
-                let ast_files = files.clone();
-                let ast_rules_owned = all_ast_rules;
-                let (ast_findings, notice) = tokio::task::spawn_blocking(move || {
-                    let refs: Vec<&glint_review::ReviewRule> = ast_rules_owned.iter().collect();
-                    glint_review::ast_engine::run_ast_grep_rules(
-                        &ast_root,
-                        &ast_files,
-                        &refs,
-                        filter_mode,
+            let (ai_model_label, ai_cache_identity, ai_unavailable_reason, ai_complete) =
+                if !include_ai {
+                    (None, None, None, None)
+                } else if !ctx.env.provider.enabled {
+                    (
+                        None,
+                        None,
+                        Some("未连接内置模型供应商，已跳过 AI 语义规则".to_owned()),
+                        None,
                     )
-                })
-                .await
-                .map_err(|e| format!("AST 规则扫描异常：{e}"))?;
-                findings.extend(ast_findings);
-                notice
-            } else {
-                None
-            };
-
-            let mut ai_model_used = None;
-            let mut ai_error = None;
-            if include_ai && !ai_jobs.is_empty() {
-                if !ctx.env.provider.enabled {
-                    ai_error = Some("未连接内置模型供应商，已跳过 AI 语义规则".to_owned());
                 } else {
-                    let mut extra_guidelines = if read_agent_docs {
-                        std::fs::read_to_string(repo_root.join("AGENTS.md"))
-                            .or_else(|_| std::fs::read_to_string(repo_root.join("CLAUDE.md")))
-                            .ok()
-                    } else {
-                        None
-                    };
-                    if !extra_focus.trim().is_empty() {
-                        let mut merged = extra_guidelines.unwrap_or_default();
-                        if !merged.is_empty() {
-                            merged.push_str("\n\n");
-                        }
-                        merged.push_str("工作流额外关注点：\n");
-                        merged.push_str(extra_focus.trim());
-                        extra_guidelines = Some(merged);
-                    }
-
                     let mut cfg = ctx.env.provider.clone();
                     if let Some(m) = cfg_opt_str(config, "model") {
                         cfg.model = m;
@@ -499,11 +402,9 @@ impl WorkflowNode for CodeReviewNode {
                         cfg.key()
                     };
                     match key_res {
-                        Err(err) => ai_error = Some(err),
+                        Err(err) => (None, None, Some(err), None),
                         Ok(key) => {
-                            ai_model_used = Some(cfg.model.clone());
-                            let per_file_timeout =
-                                Duration::from_secs((timeout_seconds / 2).clamp(30, 120));
+                            let model_label = cfg.model.clone();
                             let model_cache_key = format!("{}::{}", cfg.id, cfg.model);
                             let thinking_cache_key = match thinking_mode {
                                 provider::Thinking::Off => "off",
@@ -512,205 +413,109 @@ impl WorkflowNode for CodeReviewNode {
                                 provider::Thinking::High => "high",
                                 provider::Thinking::Max => "max",
                                 provider::Thinking::Default => "default",
-                            };
-                            let storage = glint_review::storage::ReviewStorage::open(&db_path).ok();
-
-                            let mut uncached = Vec::new();
-                            for (file, file_rules) in ai_jobs {
-                                let rule_refs: Vec<&glint_review::ReviewRule> =
-                                    file_rules.iter().collect();
-                                let (sys_prompt, user_prompt) =
-                                    glint_review::engine::build_ai_review_prompt(
-                                        &file,
-                                        &rule_refs,
-                                        extra_guidelines.as_deref(),
-                                    );
-                                let cache_key = glint_review::engine::ai_hunk_cache_key(
-                                    &repo_key,
-                                    &file,
-                                    filter_mode,
-                                    &sys_prompt,
-                                    &user_prompt,
-                                    Some(&model_cache_key),
-                                    Some(thinking_cache_key),
-                                );
-                                if let Some((cached_model, cached_items)) = storage
-                                    .as_ref()
-                                    .and_then(|db| db.get_ai_hunk_cache(&cache_key))
-                                {
-                                    ai_model_used = Some(cached_model);
-                                    findings.extend(cached_items);
-                                } else {
-                                    uncached.push((
-                                        file,
-                                        file_rules,
-                                        sys_prompt,
-                                        user_prompt,
-                                        cache_key,
-                                    ));
-                                }
                             }
-                            drop(storage);
-
-                            if !uncached.is_empty() {
-                                let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-                                let mut set = tokio::task::JoinSet::new();
-                                for (file, file_rules, sys_prompt, user_prompt, cache_key) in
-                                    uncached
-                                {
-                                    let sem = sem.clone();
+                            .to_owned();
+                            let complete: WorkflowLlmFn =
+                                Arc::new(move |sys_prompt: String, user_prompt: String| {
                                     let cfg = cfg.clone();
                                     let key = key.clone();
-                                    let stage_name = ctx.stage.name.clone();
-                                    set.spawn(async move {
-                                        let _permit = sem
-                                            .acquire_owned()
-                                            .await
-                                            .map_err(|_| "并行调度信号量已关闭".to_owned())?;
+                                    Box::pin(async move {
                                         let messages = vec![
                                             json!({"role": "system", "content": sys_prompt}),
                                             json!({"role": "user", "content": user_prompt}),
                                         ];
                                         let req = provider::Request::start_with_tools(
-                                            cfg.clone(),
+                                            cfg,
                                             key,
                                             messages,
                                             thinking_mode,
                                             None,
                                             crate::model::ToolBudgetSettings::default(),
                                         )?;
-                                        let comp =
-                                            tokio::time::timeout(per_file_timeout, req.response())
-                                                .await
-                                                .map_err(|_| {
-                                                    format!(
-                                                        "AI 审查阶段 `{stage_name}` 文件 `{}` 超时",
-                                                        file.rel_path
-                                                    )
-                                                })??;
-                                        let rule_refs: Vec<&glint_review::ReviewRule> =
-                                            file_rules.iter().collect();
-                                        let verified =
-                                            glint_review::engine::parse_and_verify_ai_findings(
-                                                &comp.text,
-                                                &file,
-                                                &rule_refs,
-                                                filter_mode,
-                                            );
-                                        Ok::<_, String>((
-                                            file.rel_path,
-                                            cache_key,
-                                            cfg.model,
-                                            verified,
-                                        ))
-                                    });
-                                }
-
-                                let cache_db = glint_review::storage::ReviewStorage::open(&db_path).ok();
-                                while let Some(joined) = set.join_next().await {
-                                    match joined {
-                                        Ok(Ok((rel_path, cache_key, model_used, verified))) => {
-                                            if let Some(db) = cache_db.as_ref() {
-                                                let _ = db.put_ai_hunk_cache(
-                                                    &cache_key,
-                                                    &repo_key,
-                                                    &rel_path,
-                                                    &model_used,
-                                                    &verified,
-                                                );
-                                            }
-                                            findings.extend(verified);
-                                        }
-                                        Ok(Err(err)) => {
-                                            ai_error = Some(err);
-                                            set.abort_all();
-                                            break;
-                                        }
-                                        Err(err) => {
-                                            ai_error = Some(format!("AI 并行审查任务异常：{err}"));
-                                            set.abort_all();
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
+                                        let comp = req.response().await?;
+                                        Ok(comp.text)
+                                    })
+                                });
+                            (
+                                Some(model_label),
+                                Some((model_cache_key, thinking_cache_key)),
+                                None,
+                                Some(complete),
+                            )
                         }
                     }
-                }
-            }
+                };
 
-            findings.retain(|f| !suppressed.contains(&f.fingerprint));
-            findings.sort_by(|a, b| {
-                a.severity
-                    .cmp(&b.severity)
-                    .then_with(|| a.file_path.cmp(&b.file_path))
-                    .then_with(|| a.line.cmp(&b.line))
-            });
-
-            let report = glint_review::ReviewReport {
-                run_id: Uuid::new_v4().to_string(),
-                repo_key,
-                target_label: format!("{target_label} · Workflow"),
-                scanned_files,
-                applied_pattern_rules: applied_pattern,
-                applied_ast_rules: applied_ast,
-                applied_ai_rules: if include_ai { applied_ai } else { 0 },
-                findings,
-                ai_model_used,
-                ai_error: ai_error.clone(),
-                ast_notice,
-                created_at: chrono::Utc::now().to_rfc3339(),
-            };
-
-            if let Ok(db) = glint_review::storage::ReviewStorage::open(&db_path) {
-                let _ = db.record_report(&report);
-            }
-
-            let finding_refs: Vec<&glint_review::ReviewFinding> = report.findings.iter().collect();
-            let mut output = glint_review::model::format_findings_markdown(
-                Some(&fp.display_name),
-                &report.target_label,
-                &finding_refs,
-            );
-            if let Some(err) = &ai_error {
-                output.push_str(&format!("\n> 注意：AI 语义审查提示：{err}\n"));
-            }
-
-            let err_count = report.count_by_severity(glint_review::Severity::Error);
-            if fail_on_error && err_count > 0 {
-                return Err(format!(
-                    "代码审查发现 {err_count} 处 Error 级问题，已触发质量门禁阻断：\n\n{output}"
-                ));
-            }
+            let output = handler(WorkflowReviewInput {
+                repo_root: ctx.run.project.clone(),
+                target,
+                include_ai,
+                fail_on_error,
+                extra_focus,
+                timeout_seconds,
+                stage_name: ctx.stage.name.clone(),
+                ai_model_label,
+                ai_cache_identity,
+                ai_unavailable_reason,
+                ai_complete,
+            })
+            .await?;
 
             Ok(StageOutcome::Completed(output))
         })
     }
 }
 
-fn parse_review_target(raw: &str) -> glint_review::ReviewTarget {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("staged") {
-        glint_review::ReviewTarget::Staged
-    } else if let Some(base) = trimmed
-        .strip_prefix("branch:")
-        .or_else(|| trimmed.strip_prefix("diff:"))
-    {
-        let base = base.trim();
-        glint_review::ReviewTarget::BranchDiff {
-            base: if base.is_empty() {
-                "main".to_owned()
-            } else {
-                base.to_owned()
-            },
-        }
-    } else if trimmed.eq_ignore_ascii_case("main") || trimmed.eq_ignore_ascii_case("master") {
-        glint_review::ReviewTarget::BranchDiff {
-            base: trimmed.to_owned(),
-        }
-    } else {
-        glint_review::ReviewTarget::WorkingTree
+/// Callback used by the host-injected code review runner to complete a single
+/// `(system_prompt, user_prompt)` AI review request via `glint-agent`'s active
+/// model provider.
+pub type WorkflowLlmFn = Arc<
+    dyn Fn(String, String) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Input payload passed from [`CodeReviewNode`] to the host-registered code
+/// review runner.
+pub struct WorkflowReviewInput {
+    pub repo_root: PathBuf,
+    pub target: String,
+    pub include_ai: bool,
+    pub fail_on_error: bool,
+    pub extra_focus: String,
+    pub timeout_seconds: u64,
+    pub stage_name: String,
+    pub ai_model_label: Option<String>,
+    pub ai_cache_identity: Option<(String, String)>,
+    pub ai_unavailable_reason: Option<String>,
+    pub ai_complete: Option<WorkflowLlmFn>,
+}
+
+/// Host-registered async runner for the `code_review` workflow node.
+pub type WorkflowReviewHandler = Arc<
+    dyn Fn(WorkflowReviewInput) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+static WORKFLOW_REVIEW_HANDLER: OnceLock<RwLock<Option<WorkflowReviewHandler>>> = OnceLock::new();
+
+/// Registers the host implementation for the `code_review` workflow node.
+///
+/// Called by the composition root (e.g. `glint-workbench`) so `glint-agent`
+/// stays decoupled from `glint-review` at compile time.
+pub fn set_workflow_review_handler(handler: WorkflowReviewHandler) {
+    let slot = WORKFLOW_REVIEW_HANDLER.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = slot.write() {
+        *guard = Some(handler);
     }
+}
+
+fn workflow_review_handler() -> Option<WorkflowReviewHandler> {
+    WORKFLOW_REVIEW_HANDLER
+        .get()
+        .and_then(|slot| slot.read().ok())
+        .and_then(|guard| guard.clone())
 }
 
 // ---------------------------------------------------------------------------

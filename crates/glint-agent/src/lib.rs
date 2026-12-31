@@ -9,6 +9,9 @@ mod shortcuts;
 pub use hosting::{Page, PreloadedAgent, WpsCredentialSource, peek_active_theme, preload_workspace};
 pub use language_tools::PluginLanguageTool;
 pub use provider_ui::{AgentSettingsContributor, settings_ids};
+pub use workflow::{
+    WorkflowLlmFn, WorkflowReviewHandler, WorkflowReviewInput, set_workflow_review_handler,
+};
 
 mod agentspace;
 mod app_icon;

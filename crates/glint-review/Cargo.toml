@@ -11,7 +11,6 @@ publish = false
 glint-platform.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
-glint-ide.workspace = true
 glint-runtime.workspace = true
 globset = "0.4"
 gpui.workspace = true
@@ -21,6 +20,7 @@ rusqlite.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync"] }
 toml.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 

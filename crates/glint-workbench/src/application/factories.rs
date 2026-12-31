@@ -91,14 +91,14 @@ impl glint_review::ReviewAgentBridge for WorkbenchReviewBridge {
         &self,
         req: glint_review::ReviewLlmRequest,
         cx: &App,
-    ) -> Result<glint_ide::async_job::Job<glint_review::ReviewLlmResponse>, String> {
+    ) -> Result<glint_runtime::async_job::Job<glint_review::ReviewLlmResponse>, String> {
         let inner = self.agent.read(cx).complete_oneshot_with_options(
             req.system_prompt,
             req.user_prompt,
             req.model_override,
             req.thinking,
         )?;
-        glint_ide::async_job::Job::start(async move {
+        glint_runtime::async_job::Job::start(async move {
             let (content, model_used) = inner.result().await?;
             Ok(glint_review::ReviewLlmResponse {
                 content,

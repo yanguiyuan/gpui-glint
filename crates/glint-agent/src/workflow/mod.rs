@@ -4,6 +4,9 @@
 pub mod nodes;
 pub mod registry;
 
+pub use nodes::{
+    WorkflowLlmFn, WorkflowReviewHandler, WorkflowReviewInput, set_workflow_review_handler,
+};
 #[allow(unused_imports)]
 pub use registry::{
     BoxFuture, FieldWidget, NodeColorTone, NodeDescriptor, NodeFieldSpec, NodeIconKind,

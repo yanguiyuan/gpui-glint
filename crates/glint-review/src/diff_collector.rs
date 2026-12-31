@@ -1,7 +1,7 @@
-//! Git diff collector & line mapper reusing `glint_ide::diff_hunk`.
+//! Git diff collector & line mapper reusing `glint_platform::diff_hunk`.
 
 use crate::model::ReviewTarget;
-use glint_ide::diff_hunk::{self, DiffHunk};
+use glint_platform::diff_hunk::{self, DiffHunk};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use gpui_glint::components::{DiffLine, DiffLineKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +48,7 @@ impl FileDiffContext {
             .filter(|l| l.kind == DiffLineKind::Added)
             .filter_map(|l| l.new_number)
             .collect();
-        let raw_lang = glint_ide::change::language(Path::new(&rel_path));
+        let raw_lang = diff_hunk::language_for_path(Path::new(&rel_path));
         let language = (!raw_lang.is_empty()).then(|| raw_lang.to_owned());
         Self {
             rel_path,

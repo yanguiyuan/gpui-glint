@@ -557,7 +557,7 @@ fn format_ai_diff_context(file: &FileDiffContext) -> String {
 
     for (idx, hunk) in file.hunks.iter().enumerate() {
         let mut block = String::new();
-        let hunk_lines = glint_ide::diff_hunk::unified_diff_lines(&hunk.patch);
+        let hunk_lines = glint_platform::diff_hunk::unified_diff_lines(&hunk.patch);
         let first_new_line = hunk_lines
             .iter()
             .filter_map(|l| l.new_number)

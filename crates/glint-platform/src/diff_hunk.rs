@@ -1,4 +1,7 @@
-//! Unified diff hunk parser & single-hunk patch builder for Stage Hunk / Revert Hunk.
+//! Unified diff hunk parser, single-hunk patch builder, and file language helper
+//! shared across IDE and Code Review features without cross-feature crate coupling.
+
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffHunk {
@@ -96,8 +99,8 @@ pub fn parse_unified_hunks(raw_diff: &str) -> Vec<DiffHunk> {
     hunks
 }
 
-/// Convert unified `git diff -U3` output directly into [`DiffLine`] entries
-/// with original line numbers, avoiding reading full blobs for large text files.
+/// Convert unified `git diff -U3` output directly into [`gpui_glint::components::DiffLine`]
+/// entries with original line numbers, avoiding reading full blobs for large text files.
 pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLine> {
     use gpui_glint::components::{DiffLine, DiffLineKind};
 
@@ -152,6 +155,28 @@ pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLin
         }
     }
     lines
+}
+
+/// Maps a file path to its canonical short language identifier.
+pub fn language_for_path(path: &Path) -> &'static str {
+    if gpui_glint::syntax::is_ignore_file(&path.to_string_lossy()) {
+        return "ignore";
+    }
+    match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+    {
+        "rs" => "rust",
+        "js" | "jsx" => "javascript",
+        "ts" | "tsx" => "typescript",
+        "html" => "html",
+        "css" => "css",
+        "json" => "json",
+        "py" => "python",
+        "go" => "go",
+        _ => "text",
+    }
 }
 
 #[cfg(test)]

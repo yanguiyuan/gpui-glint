@@ -9,7 +9,7 @@
 //! - [`git_blame`]: inline `git blame --line-porcelain` parser and formatter.
 //! - [`diff_hunk`]: unified diff hunk splitter and standalone patch builder for Stage/Revert Hunk.
 
-pub mod async_job;
+pub use glint_runtime::async_job;
 pub mod atomic_file;
 pub mod bridge;
 pub mod change;
@@ -19,7 +19,7 @@ pub mod commit_diff;
 pub mod commit_tab_ui;
 pub mod conflict_ui;
 pub use conflict_ui as conflict_view;
-pub mod diff_hunk;
+pub use glint_platform::diff_hunk;
 pub mod file_loader;
 pub mod git_blame;
 pub mod git_changes_ui;
