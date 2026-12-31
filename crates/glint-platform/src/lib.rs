@@ -4,7 +4,6 @@ pub mod dock;
 pub mod item;
 pub mod panes;
 pub mod resource;
-pub mod service;
 pub mod snapshot;
 pub mod workspace;
 

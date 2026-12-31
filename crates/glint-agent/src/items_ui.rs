@@ -4,8 +4,8 @@
 //!   process stays alive when the dock is hidden and terminates only on explicit close.
 
 use glint_platform::dock::ToolWindowHandle;
-use glint_platform::item::ItemHandle;
-use glint_platform::resource::ResourceId;
+use glint_platform::item::{ItemHandle, ItemRegistry};
+use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId, split_exact};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
@@ -15,6 +15,47 @@ use gpui::{
 
 pub const AGENT_SESSION_ITEM_TYPE: &str = "agent.session";
 pub const TOOL_AGENT_TERMINAL: &str = "agent.terminal";
+
+/// Registers Agent session item factories and `glint://agent/...` resource openers with the platform.
+pub fn register_platform(items: &mut ItemRegistry, openers: &mut OpenerRegistry<OpenTarget>) {
+    let _ = items.register(
+        AGENT_SESSION_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, session_id) = resource
+                .and_then(|r| r.as_str().strip_prefix("glint://agent/workspaces/"))
+                .and_then(|rest| split_exact::<3>(rest, '/'))
+                .filter(|[_, kind, sid]| *kind == "sessions" && !sid.is_empty())
+                .and_then(|[ws, _, sid]| {
+                    Some((ws.parse::<WorkspaceId>().ok()?, sid.to_owned()))
+                })
+                .unwrap_or_else(|| (WorkspaceId::default(), format!("session-{}", id.0)));
+            let model = cx.new(|_| AgentSessionModel::new(workspace, session_id.clone(), session_id));
+            Ok(Box::new(AgentSessionItem::new(id, model, cx)))
+        }),
+    );
+    let _ = openers.register(
+        "workbench.agent",
+        "glint://agent/workspaces/",
+        false,
+        |resource, _| {
+            let uri = resource.as_str();
+            let rest = uri
+                .strip_prefix("glint://agent/workspaces/")
+                .ok_or_else(|| format!("malformed Agent resource URI: {uri}"))?;
+            let Some([ws, "sessions", session_id]) = split_exact::<3>(rest, '/') else {
+                return Err(format!("malformed Agent resource URI: {uri}"));
+            };
+            if session_id.is_empty() {
+                return Err(format!("malformed Agent resource URI: {uri}"));
+            }
+            let _ = ws.parse::<WorkspaceId>()?;
+            Ok(OpenTarget::Item {
+                item_type: AGENT_SESSION_ITEM_TYPE,
+                fallback_route_id: Some("agent:chat"),
+            })
+        },
+    );
+}
 
 /// Shared state for an Agent conversation session tab.
 pub struct AgentSessionModel {

@@ -97,8 +97,15 @@ fn bind_workbench_keys(cx: &mut App) {
 }
 
 
+/// Compile-time typed shared host services owned by the composition root.
+pub(crate) struct HostServices {
+    pub vault: Entity<glint_vault::VaultPage>,
+    pub plugin_host: Entity<glint_plugin_host::PluginHost>,
+}
+
 pub(crate) struct Workbench {
     _api_tools_task: gpui::Task<()>,
+    services: HostServices,
     views: glint_workbench_core::WindowViews<ModuleKind>,
     platform: items::PlatformHostState,
     api: Entity<glint_api::ApiView>,
@@ -296,16 +303,13 @@ impl Workbench {
                 },
             ),
             cx.observe(&plugin_host, |this, _, cx| {
-                let Some(plugin_host) = this.plugin_host() else {
-                    return;
-                };
-                let fp = plugin_host.read(cx).plugin_sync_fingerprint();
+                let fp = this.services.plugin_host.read(cx).plugin_sync_fingerprint();
                 if fp != this.last_plugin_fingerprint {
                     this.last_plugin_fingerprint = fp;
                     this.sync_disabled_plugins(cx);
                     this.sync_language_plugins(cx);
                     if let Some(req) = this.views.get::<glint_req::ReqWorkspace>(ModuleKind::Requirements) {
-                        let host_ref = plugin_host.read(cx);
+                        let host_ref = this.services.plugin_host.read(cx);
                         let providers = host_ref.requirements_provider_plugins();
                         let enrichers = host_ref.requirements_enricher_plugins();
                         req.update(cx, |req, cx| {
@@ -317,7 +321,7 @@ impl Workbench {
                     this.sync_web_sidebars(cx);
                     this.sync_editor_actions(cx);
                     if let Some(apps) = this.views.get::<glint_app::Applications>(ModuleKind::Apps) {
-                        let tools = plugin_host.read(cx).managed_app_plugins();
+                        let tools = this.services.plugin_host.read(cx).managed_app_plugins();
                         apps.update(cx, |page, cx| page.sync_plugins(tools, cx));
                     }
                 }
@@ -433,10 +437,6 @@ impl Workbench {
         })).expect("unique module registrations");
         let mut platform =
             items::PlatformHostState::new(glint_platform::workspace::WindowId(1));
-        let _ = platform.shared_services.register("vault", vault.clone());
-        let _ = platform
-            .shared_services
-            .register("plugin_host", plugin_host.clone());
         tool_windows_ui::register_builtin_tool_windows(
             &mut platform.docks,
             cx.entity().downgrade(),
@@ -447,6 +447,7 @@ impl Workbench {
         let mut workbench = Self {
             views,
             platform,
+            services: HostServices { vault, plugin_host },
             _api_tools_task: api_tools_task,
             api,
             agent,

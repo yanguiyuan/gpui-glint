@@ -123,14 +123,6 @@ impl Workbench {
         }
     }
 
-    pub(super) fn vault(&self) -> Option<Entity<glint_vault::VaultPage>> {
-        self.platform.shared_services.get("vault")
-    }
-
-    pub(super) fn plugin_host(&self) -> Option<Entity<glint_plugin_host::PluginHost>> {
-        self.platform.shared_services.get("plugin_host")
-    }
-
     fn try_dispatch_route_via_command_bus(
         &mut self,
         route: Route,
@@ -173,11 +165,8 @@ impl Workbench {
     }
 
     pub(super) fn sync_disabled_plugins(&mut self, cx: &mut Context<Self>) {
-        let Some(plugin_host) = self.plugin_host() else {
-            return;
-        };
         let (disabled_ids, enabled_ids): (Vec<String>, Vec<String>) = {
-            let host_ref = plugin_host.read(cx);
+            let host_ref = self.services.plugin_host.read(cx);
             let disabled = host_ref.disabled().iter().cloned().collect();
             let enabled = host_ref
                 .enabled_catalog()
@@ -206,11 +195,8 @@ impl Workbench {
     }
 
     pub(super) fn sync_language_plugins(&mut self, cx: &mut Context<Self>) {
-        let Some(plugin_host) = self.plugin_host() else {
-            return;
-        };
         let (syntax_specs, language_servers, text_transforms) = {
-            let host_ref = plugin_host.read(cx);
+            let host_ref = self.services.plugin_host.read(cx);
             (
                 host_ref.syntax_language_plugins(),
                 host_ref.language_server_plugins(),
@@ -406,7 +392,7 @@ impl Workbench {
     fn register_settings(&mut self, settings: Entity<settings_ui::SettingsWorkspace>, cx: &mut Context<Self>) {
         let review_settings = self.ensure_review_settings(cx);
         let agent = self.agent.clone();
-        let vault = self.vault();
+        let vault = self.services.vault.clone();
         let weak_wb = cx.entity().downgrade();
         let on_before_open_review: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
             let weak_wb = weak_wb.clone();
@@ -430,13 +416,11 @@ impl Workbench {
                 )),
                 cx,
             );
-            if let Some(vault) = vault {
-                ws.register_for_owner(
-                    "glint.vault",
-                    Box::new(glint_vault::VaultSettingsContributor::new(vault)),
-                    cx,
-                );
-            }
+            ws.register_for_owner(
+                "glint.vault",
+                Box::new(glint_vault::VaultSettingsContributor::new(vault)),
+                cx,
+            );
         });
     }
 
@@ -455,11 +439,8 @@ impl Workbench {
     }
 
     pub(super) fn sync_web_tweaks(&self, cx: &mut Context<Self>) {
-        let Some(plugin_host) = self.plugin_host() else {
-            return;
-        };
         if let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) {
-            let tweaks = application::web_tweaks(plugin_host.read(cx));
+            let tweaks = application::web_tweaks(self.services.plugin_host.read(cx));
             web.update(cx, |web, cx| web.sync_managed_tweaks(tweaks, cx));
         }
     }
@@ -468,10 +449,7 @@ impl Workbench {
         let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) else {
             return;
         };
-        let Some(plugin_host) = self.plugin_host() else {
-            return;
-        };
-        let specs = plugin_host.read(cx).web_sidebar_plugins();
+        let specs = self.services.plugin_host.read(cx).web_sidebar_plugins();
         if specs == self.synced_web_sidebars && !self.web_history_sidebars.is_empty() {
             return;
         }
@@ -525,10 +503,9 @@ impl Workbench {
     }
 
     pub(super) fn sync_editor_actions(&self, cx: &mut Context<Self>) {
-        let Some(plugin_host) = self.plugin_host() else {
-            return;
-        };
-        let actions: Vec<gpui_glint::components::EditorContextAction> = plugin_host
+        let actions: Vec<gpui_glint::components::EditorContextAction> = self
+            .services
+            .plugin_host
             .read(cx)
             .editor_action_plugins()
             .into_iter()
@@ -649,10 +626,9 @@ impl Workbench {
         event: glint_agent::ProjectEditorAction,
         cx: &mut Context<Self>,
     ) {
-        let Some(plugin_host) = self.plugin_host() else {
-            return;
-        };
-        let Some(spec) = plugin_host
+        let Some(spec) = self
+            .services
+            .plugin_host
             .read(cx)
             .editor_action_plugins()
             .into_iter()
@@ -770,137 +746,37 @@ impl Workbench {
     ) -> Result<(), glint_platform::resource::OpenError> {
         let resolved = self.platform.openers.resolve(resource, options)?;
         match resolved.target {
-            resources::OpenRouteAction::Navigate(route) => {
-                self.dispatch(Action::Navigate(route), window, cx);
-            }
-            #[cfg(feature = "markdown")]
-            resources::OpenRouteAction::OpenMarkdownFile(path) => {
-                application::markdown::open(self, vec![path], window, cx);
-            }
-            resources::OpenRouteAction::OpenApiRequest { .. } => {
-                self.dispatch(
-                    Action::Navigate(Route::Api(glint_api::Page::Requests)),
-                    window,
-                    cx,
-                );
-            }
-            resources::OpenRouteAction::OpenApiEnvironment { .. } => {
-                self.dispatch(
-                    Action::Navigate(Route::Api(glint_api::Page::Environments)),
-                    window,
-                    cx,
-                );
-            }
-            resources::OpenRouteAction::OpenDbQuery { .. } => {
+            glint_platform::resource::OpenTarget::Item {
+                item_type,
+                fallback_route_id,
+            } => {
                 let id = self.platform.tabs.allocate_item_id();
-                if let Ok(item) = self.platform.item_registry.create(
-                    glint_db::items::DB_QUERY_ITEM_TYPE,
-                    id,
-                    Some(resource),
-                    cx,
-                ) {
+                if let Ok(item) = self
+                    .platform
+                    .item_registry
+                    .create(item_type, id, Some(resource), cx)
+                {
                     tab_bar_ui::open_tab_item(
                         self,
                         item,
                         glint_workbench_core::pane::OpenMode::ReuseExisting,
                         cx,
                     );
-                } else {
-                    self.dispatch(Action::Navigate(Route::Db), window, cx);
+                } else if let Some(route) = fallback_route_id.and_then(state::route_from_id) {
+                    self.dispatch(Action::Navigate(route), window, cx);
                 }
             }
-            resources::OpenRouteAction::OpenDbTable { .. } => {
-                let id = self.platform.tabs.allocate_item_id();
-                if let Ok(item) = self.platform.item_registry.create(
-                    glint_db::items::DB_TABLE_ITEM_TYPE,
-                    id,
-                    Some(resource),
-                    cx,
-                ) {
-                    tab_bar_ui::open_tab_item(
-                        self,
-                        item,
-                        glint_workbench_core::pane::OpenMode::ReuseExisting,
-                        cx,
-                    );
-                } else {
-                    self.dispatch(Action::Navigate(Route::Db), window, cx);
+            glint_platform::resource::OpenTarget::Route { route_id } => {
+                if let Some(route) = state::route_from_id(&route_id) {
+                    self.dispatch(Action::Navigate(route), window, cx);
                 }
             }
-            resources::OpenRouteAction::OpenWebBrowser { .. } => {
-                let id = self.platform.tabs.allocate_item_id();
-                if let Ok(item) = self.platform.item_registry.create(
-                    glint_web::browser_item::WEB_BROWSER_ITEM_TYPE,
-                    id,
-                    Some(resource),
-                    cx,
-                ) {
-                    tab_bar_ui::open_tab_item(
-                        self,
-                        item,
-                        glint_workbench_core::pane::OpenMode::ReuseExisting,
-                        cx,
-                    );
-                } else {
-                    self.dispatch(Action::Navigate(Route::Web), window, cx);
-                }
-            }
-            resources::OpenRouteAction::OpenIdeFile { .. } => {
-                let id = self.platform.tabs.allocate_item_id();
-                if let Ok(item) = self.platform.item_registry.create(
-                    glint_ide::items::IDE_EDITOR_ITEM_TYPE,
-                    id,
-                    Some(resource),
-                    cx,
-                ) {
-                    tab_bar_ui::open_tab_item(
-                        self,
-                        item,
-                        glint_workbench_core::pane::OpenMode::ReuseExisting,
-                        cx,
-                    );
-                } else {
-                    self.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Projects)),
-                        window,
-                        cx,
-                    );
-                }
-            }
-            resources::OpenRouteAction::OpenAgentSession { .. } => {
-                let id = self.platform.tabs.allocate_item_id();
-                if let Ok(item) = self.platform.item_registry.create(
-                    glint_agent::items::AGENT_SESSION_ITEM_TYPE,
-                    id,
-                    Some(resource),
-                    cx,
-                ) {
-                    tab_bar_ui::open_tab_item(
-                        self,
-                        item,
-                        glint_workbench_core::pane::OpenMode::ReuseExisting,
-                        cx,
-                    );
-                } else {
-                    self.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                        window,
-                        cx,
-                    );
-                }
-            }
-            resources::OpenRouteAction::OpenVault { .. } => {
-                self.dispatch(
-                    Action::Navigate(Route::Api(glint_api::Page::Vault)),
-                    window,
-                    cx,
-                );
-            }
-            resources::OpenRouteAction::OpenPlugins { .. } => {
-                self.dispatch(Action::Navigate(Route::Plugins), window, cx);
-            }
-            resources::OpenRouteAction::OpenSettings { section_id } => {
+            glint_platform::resource::OpenTarget::Settings { section_id } => {
                 self.open_settings_section(section_id, cx);
+            }
+            glint_platform::resource::OpenTarget::LocalFile(_path) => {
+                #[cfg(feature = "markdown")]
+                application::markdown::open(self, vec![_path], window, cx);
             }
         }
         Ok(())
@@ -994,21 +870,19 @@ impl Workbench {
     }
 
     pub(super) fn sync_navigation(&self, cx: &mut Context<Self>) {
-        if let Some(vault) = self.vault() {
-            vault.update(cx, |vault, cx| {
-                vault.set_visible(
-                    matches!(
-                        self.panes.primary,
-                        Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
-                    ) || matches!(
-                        self.panes.secondary,
-                        Some(Route::Api(glint_api::Page::Vault))
-                            | Some(Route::Agent(glint_agent::Page::Vault))
-                    ),
-                    cx,
-                );
-            });
-        }
+        self.services.vault.update(cx, |vault, cx| {
+            vault.set_visible(
+                matches!(
+                    self.panes.primary,
+                    Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
+                ) || matches!(
+                    self.panes.secondary,
+                    Some(Route::Api(glint_api::Page::Vault))
+                        | Some(Route::Agent(glint_agent::Page::Vault))
+                ),
+                cx,
+            );
+        });
         self.route_indicator.update(cx, |indicator, cx| {
             indicator.set_state(
                 !self.panes.history().is_empty(),

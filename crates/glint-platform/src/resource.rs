@@ -151,6 +151,38 @@ pub struct OpenOptions {
     pub external_caller: bool,
 }
 
+/// Module-agnostic target resolved by [`OpenerRegistry`].
+///
+/// Feature crates register their own URI prefixes returning `OpenTarget::Item`
+/// so the host workbench never needs a closed enum of business resource types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// Create or focus a heterogeneous [`crate::item::ItemHandle`] via `ItemRegistry`.
+    Item {
+        item_type: &'static str,
+        fallback_route_id: Option<&'static str>,
+    },
+    /// Navigate to a registered route by its saved ID or legacy alias.
+    Route { route_id: String },
+    /// Open a settings section in the host settings shell.
+    Settings { section_id: Option<String> },
+    /// Open a local filesystem path (e.g. from OS file association).
+    LocalFile(PathBuf),
+}
+
+/// Splits `input` by `sep` into exactly `N` segments without heap allocation.
+pub fn split_exact<const N: usize>(input: &str, sep: char) -> Option<[&str; N]> {
+    let mut parts = input.split(sep);
+    let mut out = [""; N];
+    for slot in &mut out {
+        *slot = parts.next()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(out)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedOpen<T> {
     pub opener_id: &'static str,

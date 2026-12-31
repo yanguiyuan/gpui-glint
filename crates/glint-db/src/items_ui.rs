@@ -5,8 +5,8 @@
 //! resource URI never auto-executes SQL; execution happens strictly on explicit
 //! user action (`trigger_primary_action` / `Ctrl+Enter`).
 
-use glint_platform::item::{ItemHandle, SaveError};
-use glint_platform::resource::ResourceId;
+use glint_platform::item::{ItemHandle, ItemRegistry, SaveError};
+use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId, split_exact};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
@@ -16,6 +16,100 @@ use gpui::{
 
 pub const DB_QUERY_ITEM_TYPE: &str = "db.query";
 pub const DB_TABLE_ITEM_TYPE: &str = "db.table";
+
+/// Registers DB query/table item factories and `glint://db/...` resource openers with the platform.
+pub fn register_platform(items: &mut ItemRegistry, openers: &mut OpenerRegistry<OpenTarget>) {
+    let _ = items.register(
+        DB_QUERY_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, conn_id, query_id) = resource
+                .and_then(|r| r.as_str().strip_prefix("glint://db/workspaces/"))
+                .and_then(|rest| split_exact::<5>(rest, '/'))
+                .filter(|[_, c_seg, conn, kind, q]| {
+                    *c_seg == "connections"
+                        && *kind == "queries"
+                        && !conn.is_empty()
+                        && !q.is_empty()
+                })
+                .and_then(|[ws, _, conn, _, q]| {
+                    Some((
+                        ws.parse::<WorkspaceId>().ok()?,
+                        conn.to_owned(),
+                        q.to_owned(),
+                    ))
+                })
+                .unwrap_or_else(|| {
+                    (
+                        WorkspaceId::default(),
+                        "default".to_owned(),
+                        format!("q-{}", id.0),
+                    )
+                });
+            let draft = cx
+                .new(|_| QueryDraftModel::new(workspace, conn_id, query_id.clone(), query_id, ""));
+            Ok(Box::new(QueryItem::new(id, draft, cx)))
+        }),
+    );
+    let _ = items.register(
+        DB_TABLE_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, conn_id, table_name) = resource
+                .and_then(|r| r.as_str().strip_prefix("glint://db/workspaces/"))
+                .and_then(|rest| split_exact::<5>(rest, '/'))
+                .filter(|[_, c_seg, conn, kind, t]| {
+                    *c_seg == "connections"
+                        && *kind == "tables"
+                        && !conn.is_empty()
+                        && !t.is_empty()
+                })
+                .and_then(|[ws, _, conn, _, t]| {
+                    Some((
+                        ws.parse::<WorkspaceId>().ok()?,
+                        conn.to_owned(),
+                        t.to_owned(),
+                    ))
+                })
+                .unwrap_or_else(|| {
+                    (
+                        WorkspaceId::default(),
+                        "default".to_owned(),
+                        format!("table-{}", id.0),
+                    )
+                });
+            let model = cx.new(|_| TableItemModel::new(workspace, conn_id, table_name));
+            Ok(Box::new(TableItem::new(id, model, cx)))
+        }),
+    );
+    let _ = openers.register(
+        "workbench.db",
+        "glint://db/workspaces/",
+        false,
+        |resource, _| {
+            let uri = resource.as_str();
+            let rest = uri
+                .strip_prefix("glint://db/workspaces/")
+                .ok_or_else(|| format!("malformed DB resource URI: {uri}"))?;
+            let Some([ws, "connections", conn, kind, target]) = split_exact::<5>(rest, '/') else {
+                return Err(format!("malformed DB resource URI: {uri}"));
+            };
+            if conn.is_empty() || target.is_empty() {
+                return Err(format!("malformed DB resource URI: {uri}"));
+            }
+            let _ = ws.parse::<WorkspaceId>()?;
+            match kind {
+                "queries" => Ok(OpenTarget::Item {
+                    item_type: DB_QUERY_ITEM_TYPE,
+                    fallback_route_id: Some("db"),
+                }),
+                "tables" => Ok(OpenTarget::Item {
+                    item_type: DB_TABLE_ITEM_TYPE,
+                    fallback_route_id: Some("db"),
+                }),
+                other => Err(format!("unsupported DB resource kind: {other:?}")),
+            }
+        },
+    );
+}
 
 /// Shared mutable SQL query draft owned by a workspace resource.
 pub struct QueryDraftModel {

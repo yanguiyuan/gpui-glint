@@ -6,8 +6,8 @@
 //! duplicating a view allocates a new [`ItemId`] while sharing the same draft.
 
 use glint_http::{CancelToken, ExecutionContext, ExecutionResult, HttpEngine, RequestSpec};
-use glint_platform::item::{ItemHandle, SaveError};
-use glint_platform::resource::ResourceId;
+use glint_platform::item::{ItemHandle, ItemRegistry, SaveError};
+use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId, split_exact};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
@@ -17,6 +17,60 @@ use gpui::{
 use std::sync::{Arc, Mutex};
 
 pub const API_REQUEST_ITEM_TYPE: &str = "api.request";
+
+/// Registers API request item factories and `glint://api/...` resource openers with the platform.
+pub fn register_platform(items: &mut ItemRegistry, openers: &mut OpenerRegistry<OpenTarget>) {
+    let _ = items.register(
+        API_REQUEST_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, request_id) = resource
+                .and_then(|r| r.as_str().strip_prefix("glint://api/workspaces/"))
+                .and_then(|rest| split_exact::<3>(rest, '/'))
+                .filter(|[_, kind, req_id]| *kind == "requests" && !req_id.is_empty())
+                .and_then(|[ws, _, req_id]| {
+                    Some((ws.parse::<WorkspaceId>().ok()?, req_id.to_owned()))
+                })
+                .unwrap_or_else(|| (WorkspaceId::default(), format!("req-{}", id.0)));
+            let draft = cx.new(|_| {
+                RequestDraftModel::new(workspace, request_id.clone(), request_id, "GET", "")
+            });
+            Ok(Box::new(ApiRequestItem::new(
+                id,
+                draft,
+                RequestExecutionSlot::new(),
+                cx,
+            )))
+        }),
+    );
+    let _ = openers.register(
+        "workbench.api",
+        "glint://api/workspaces/",
+        false,
+        |resource, _| {
+            let uri = resource.as_str();
+            let rest = uri
+                .strip_prefix("glint://api/workspaces/")
+                .ok_or_else(|| format!("malformed API resource URI: {uri}"))?;
+            let Some([ws, kind, id]) = split_exact::<3>(rest, '/') else {
+                return Err(format!("malformed API resource URI: {uri}"));
+            };
+            if id.is_empty() {
+                return Err(format!("malformed API resource URI: {uri}"));
+            }
+            let _ = ws.parse::<WorkspaceId>()?;
+            match kind {
+                "requests" => Ok(OpenTarget::Item {
+                    item_type: API_REQUEST_ITEM_TYPE,
+                    fallback_route_id: Some("api:requests"),
+                }),
+                "environments" => Ok(OpenTarget::Route {
+                    route_id: "api:environments".into(),
+                }),
+                other => Err(format!("unsupported API resource kind: {other:?}")),
+            }
+        },
+    );
+}
 
 /// Shared mutable request draft owned by a workspace resource.
 /// Multiple views can reference the same `Entity<RequestDraftModel>`.

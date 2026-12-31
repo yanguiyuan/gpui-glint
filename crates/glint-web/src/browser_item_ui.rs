@@ -4,8 +4,8 @@
 //! cross-window handoff (hide native -> establish target -> transfer -> release,
 //! or rollback restoring visibility without recreating the session).
 
-use glint_platform::item::ItemHandle;
-use glint_platform::resource::ResourceId;
+use glint_platform::item::{ItemHandle, ItemRegistry};
+use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId, split_exact};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
@@ -14,6 +14,55 @@ use gpui::{
 };
 
 pub const WEB_BROWSER_ITEM_TYPE: &str = "web.browser";
+
+/// Registers Web browser item factories and `glint://web/...` resource openers with the platform.
+pub fn register_platform(items: &mut ItemRegistry, openers: &mut OpenerRegistry<OpenTarget>) {
+    let _ = items.register(
+        WEB_BROWSER_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, session_id) = resource
+                .and_then(|r| r.as_str().strip_prefix("glint://web/workspaces/"))
+                .and_then(|rest| split_exact::<3>(rest, '/'))
+                .filter(|[_, kind, sid]| *kind == "sessions" && !sid.is_empty())
+                .and_then(|[ws, _, sid]| {
+                    Some((ws.parse::<WorkspaceId>().ok()?, sid.to_owned()))
+                })
+                .unwrap_or_else(|| (WorkspaceId::default(), format!("sess-{}", id.0)));
+            let session = cx.new(|_| {
+                BrowserSessionModel::new(
+                    workspace,
+                    session_id.clone(),
+                    session_id.clone(),
+                    session_id,
+                    "about:blank",
+                )
+            });
+            Ok(Box::new(BrowserItem::new(id, session, cx)))
+        }),
+    );
+    let _ = openers.register(
+        "workbench.web",
+        "glint://web/workspaces/",
+        false,
+        |resource, _| {
+            let uri = resource.as_str();
+            let rest = uri
+                .strip_prefix("glint://web/workspaces/")
+                .ok_or_else(|| format!("malformed Web resource URI: {uri}"))?;
+            let Some([ws, "sessions", session_id]) = split_exact::<3>(rest, '/') else {
+                return Err(format!("malformed Web resource URI: {uri}"));
+            };
+            if session_id.is_empty() {
+                return Err(format!("malformed Web resource URI: {uri}"));
+            }
+            let _ = ws.parse::<WorkspaceId>()?;
+            Ok(OpenTarget::Item {
+                item_type: WEB_BROWSER_ITEM_TYPE,
+                fallback_route_id: Some("web"),
+            })
+        },
+    );
+}
 
 /// Shared browser session state surviving pane moves and cross-window native handoff.
 pub struct BrowserSessionModel {

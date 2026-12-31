@@ -5,8 +5,8 @@
 //!   independently registered dockable tool windows.
 
 use glint_platform::dock::ToolWindowHandle;
-use glint_platform::item::{ItemHandle, SaveError};
-use glint_platform::resource::ResourceId;
+use glint_platform::item::{ItemHandle, ItemRegistry, SaveError};
+use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
@@ -18,6 +18,38 @@ use std::str::FromStr;
 pub const IDE_EDITOR_ITEM_TYPE: &str = "ide.editor";
 pub const TOOL_IDE_PROJECT_TREE: &str = "ide.project_tree";
 pub const TOOL_IDE_GIT: &str = "ide.git";
+
+/// Registers IDE editor item factories and `glint://ide/...` resource openers with the platform.
+pub fn register_platform(items: &mut ItemRegistry, openers: &mut OpenerRegistry<OpenTarget>) {
+    let _ = items.register(
+        IDE_EDITOR_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let loc = resource
+                .and_then(|r| IdeFileLocation::try_from(r).ok())
+                .unwrap_or_else(|| IdeFileLocation {
+                    workspace: WorkspaceId::default(),
+                    path: format!("untitled-{}.txt", id.0),
+                    line: None,
+                    column: None,
+                });
+            let model =
+                cx.new(|_| EditorFileModel::new(loc.workspace, loc.path, loc.line, loc.column));
+            Ok(Box::new(EditorItem::new(id, model, cx)))
+        }),
+    );
+    let _ = openers.register(
+        "workbench.ide",
+        "glint://ide/workspaces/",
+        false,
+        |resource, _| {
+            let _ = IdeFileLocation::try_from(resource)?;
+            Ok(OpenTarget::Item {
+                item_type: IDE_EDITOR_ITEM_TYPE,
+                fallback_route_id: Some("agent:projects"),
+            })
+        },
+    );
+}
 
 /// Parsed components of an IDE file resource URI:
 /// `glint://ide/workspaces/<ws>/files/<relative_or_encoded_path>[?line=N[&col=M]]`

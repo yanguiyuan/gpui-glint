@@ -3,21 +3,13 @@
 //! into `glint_workbench_core::pane::TabWorkspace`.
 
 use crate::Route;
-use crate::resources::{self, OpenRouteAction};
+use crate::resources;
 use crate::state;
-use glint_agent::items::{AGENT_SESSION_ITEM_TYPE, AgentSessionItem, AgentSessionModel};
-use glint_api::request_item::{
-    API_REQUEST_ITEM_TYPE, ApiRequestItem, RequestDraftModel, RequestExecutionSlot,
-};
-use glint_db::items::{
-    DB_QUERY_ITEM_TYPE, DB_TABLE_ITEM_TYPE, QueryDraftModel, QueryItem, TableItem, TableItemModel,
-};
-use glint_ide::items::{EditorFileModel, EditorItem, IDE_EDITOR_ITEM_TYPE, IdeFileLocation};
-use glint_web::browser_item::{BrowserItem, BrowserSessionModel, WEB_BROWSER_ITEM_TYPE};
+use glint_api::request_item::{ApiRequestItem, RequestDraftModel, RequestExecutionSlot};
+use glint_ide::items::IdeFileLocation;
 use glint_platform::command::{CommandRule, CommandScope, FeatureCommandBus};
 use glint_platform::item::{ItemHandle, ItemRegistry};
-use glint_platform::resource::{OpenerRegistry, ResourceId};
-use glint_platform::service::SharedServiceRegistry;
+use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId};
 use glint_platform::snapshot::{CURRENT_SNAPSHOT_VERSION, LayoutSnapshot, SnapshotItem, SplitAxis};
 use glint_platform::workspace::{
     ItemId, StoppedServicesSummary, SwitchOutcome, WindowId, WorkspaceCancelToken, WorkspaceEpoch,
@@ -73,7 +65,7 @@ pub(crate) struct PlatformHostState {
     pub window_id: WindowId,
     pub workspace_session: WorkspaceSession,
     pub workspace_services: WorkspaceServiceRegistry,
-    pub openers: OpenerRegistry<OpenRouteAction>,
+    pub openers: OpenerRegistry<OpenTarget>,
     pub tabs: TabWorkspace,
     pub split_tree: SplitTree,
     pub split_drag: Option<SplitDragState>,
@@ -81,7 +73,6 @@ pub(crate) struct PlatformHostState {
     pub docks: DockLayout,
     pub item_registry: ItemRegistry,
     pub command_bus: FeatureCommandBus,
-    pub shared_services: SharedServiceRegistry,
     pub pending_close: Option<PendingClosePrompt>,
     pub allow_window_close: bool,
 }
@@ -90,13 +81,13 @@ impl PlatformHostState {
     pub(crate) fn new(window_id: WindowId) -> Self {
         let workspace_session = WorkspaceSession::new(WorkspaceId::default(), window_id);
         let workspace_services = WorkspaceServiceRegistry::new();
-        let openers = resources::build_openers();
+        let mut openers = resources::build_host_openers();
         let tabs = TabWorkspace::new();
         let split_tree = SplitTree::single(tabs.active_pane_id());
         let docks = DockLayout::new();
-        let item_registry = build_item_registry();
+        let mut item_registry = ItemRegistry::new();
+        resources::register_builtin_features(&mut item_registry, &mut openers);
         let command_bus = build_feature_command_bus();
-        let shared_services = SharedServiceRegistry::new();
         Self {
             window_id,
             workspace_session,
@@ -111,7 +102,6 @@ impl PlatformHostState {
             docks,
             item_registry,
             command_bus,
-            shared_services,
             pending_close: None,
             allow_window_close: false,
         }
@@ -357,126 +347,6 @@ impl PlatformHostState {
             }
         }
     }
-}
-
-pub(crate) fn build_item_registry() -> ItemRegistry {
-    let mut registry = ItemRegistry::new();
-    let _ = registry.register(
-        API_REQUEST_ITEM_TYPE,
-        Box::new(|id, resource, cx| {
-            let (workspace, request_id) = match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
-                Some(OpenRouteAction::OpenApiRequest {
-                    workspace,
-                    request_id,
-                }) => (workspace, request_id),
-                _ => (WorkspaceId::default(), format!("req-{}", id.0)),
-            };
-            let draft = cx.new(|_| {
-                RequestDraftModel::new(workspace, request_id.clone(), request_id, "GET", "")
-            });
-            Ok(Box::new(ApiRequestItem::new(
-                id,
-                draft,
-                RequestExecutionSlot::new(),
-                cx,
-            )))
-        }),
-    );
-    let _ = registry.register(
-        DB_QUERY_ITEM_TYPE,
-        Box::new(|id, resource, cx| {
-            let (workspace, conn_id, query_id) =
-                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
-                    Some(OpenRouteAction::OpenDbQuery {
-                        workspace,
-                        connection_id,
-                        query_id,
-                    }) => (workspace, connection_id, query_id),
-                    _ => (
-                        WorkspaceId::default(),
-                        "default".to_owned(),
-                        format!("q-{}", id.0),
-                    ),
-                };
-            let draft =
-                cx.new(|_| QueryDraftModel::new(workspace, conn_id, query_id.clone(), query_id, ""));
-            Ok(Box::new(QueryItem::new(id, draft, cx)))
-        }),
-    );
-    let _ = registry.register(
-        DB_TABLE_ITEM_TYPE,
-        Box::new(|id, resource, cx| {
-            let (workspace, conn_id, table_name) =
-                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
-                    Some(OpenRouteAction::OpenDbTable {
-                        workspace,
-                        connection_id,
-                        table_name,
-                    }) => (workspace, connection_id, table_name),
-                    _ => (
-                        WorkspaceId::default(),
-                        "default".to_owned(),
-                        format!("table-{}", id.0),
-                    ),
-                };
-            let model = cx.new(|_| TableItemModel::new(workspace, conn_id, table_name));
-            Ok(Box::new(TableItem::new(id, model, cx)))
-        }),
-    );
-    let _ = registry.register(
-        WEB_BROWSER_ITEM_TYPE,
-        Box::new(|id, resource, cx| {
-            let (workspace, session_id) =
-                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
-                    Some(OpenRouteAction::OpenWebBrowser {
-                        workspace,
-                        session_id,
-                    }) => (workspace, session_id),
-                    _ => (WorkspaceId::default(), format!("sess-{}", id.0)),
-                };
-            let session = cx.new(|_| {
-                BrowserSessionModel::new(
-                    workspace,
-                    session_id.clone(),
-                    session_id.clone(),
-                    session_id,
-                    "about:blank",
-                )
-            });
-            Ok(Box::new(BrowserItem::new(id, session, cx)))
-        }),
-    );
-    let _ = registry.register(
-        IDE_EDITOR_ITEM_TYPE,
-        Box::new(|id, resource, cx| {
-            let loc = resource
-                .and_then(|r| IdeFileLocation::try_from(r).ok())
-                .unwrap_or_else(|| IdeFileLocation {
-                    workspace: WorkspaceId::default(),
-                    path: format!("untitled-{}.txt", id.0),
-                    line: None,
-                    column: None,
-                });
-            let model = cx.new(|_| EditorFileModel::new(loc.workspace, loc.path, loc.line, loc.column));
-            Ok(Box::new(EditorItem::new(id, model, cx)))
-        }),
-    );
-    let _ = registry.register(
-        AGENT_SESSION_ITEM_TYPE,
-        Box::new(|id, resource, cx| {
-            let (workspace, session_id) =
-                match resource.and_then(|r| OpenRouteAction::try_from(r).ok()) {
-                    Some(OpenRouteAction::OpenAgentSession {
-                        workspace,
-                        session_id,
-                    }) => (workspace, session_id),
-                    _ => (WorkspaceId::default(), format!("session-{}", id.0)),
-                };
-            let model = cx.new(|_| AgentSessionModel::new(workspace, session_id.clone(), session_id));
-            Ok(Box::new(AgentSessionItem::new(id, model, cx)))
-        }),
-    );
-    registry
 }
 
 pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
@@ -794,6 +664,11 @@ impl ItemHandle for MarkdownResourceItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glint_agent::items::AGENT_SESSION_ITEM_TYPE;
+    use glint_api::request_item::API_REQUEST_ITEM_TYPE;
+    use glint_db::items::{DB_QUERY_ITEM_TYPE, DB_TABLE_ITEM_TYPE};
+    use glint_ide::items::IDE_EDITOR_ITEM_TYPE;
+    use glint_web::browser_item::WEB_BROWSER_ITEM_TYPE;
     use glint_workbench_core::pane::{CloseOutcome, ClosePlan, OpenMode};
     use gpui::{Context, IntoElement, Render, Window, div};
 
@@ -1301,38 +1176,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn m5_batch_d_shared_services_keep_single_instance_and_aliases_recover(
+    fn m5_batch_d_feature_openers_and_command_isolation_work_without_host_enum(
         cx: &mut gpui::TestAppContext,
     ) {
         use glint_platform::command::{CommandBusError, CommandCaller, CommandContext};
         use glint_platform::resource::OpenOptions;
-        use glint_platform::service::ServiceError;
 
         cx.update(|cx| {
             let mut host = PlatformHostState::new(WindowId(1));
-
-            // Shared services retain a single unique GPUI entity instance across lookups.
-            let vault_a = host
-                .shared_services
-                .get_or_init("vault", || cx.new(|_| "vault-singleton"))
-                .expect("init vault singleton");
-            let vault_b = host
-                .shared_services
-                .get_or_init("vault", || cx.new(|_| "vault-duplicate"))
-                .expect("reuse vault singleton");
-            assert_eq!(vault_a.entity_id(), vault_b.entity_id());
-            assert_eq!(
-                host.shared_services
-                    .register("vault", cx.new(|_| "vault-conflict")),
-                Err(ServiceError::AlreadyRegistered("vault"))
-            );
-
-            // Legacy Vault, Plugins, and Settings aliases & URIs resolve cleanly.
             let ctx = CommandContext {
                 caller: CommandCaller::User,
                 active_scope: CommandScope::Application,
                 workspace: Some(WorkspaceId::default()),
             };
+
+            // Vault URI resolves to generic OpenTarget::Route without a closed host enum.
             let vault_res = host
                 .command_bus
                 .invoke(
@@ -1342,16 +1200,15 @@ mod tests {
                 )
                 .expect("vault.open command");
             let vault_uri = ResourceId::parse(vault_res["resource_uri"].as_str().unwrap()).unwrap();
-            assert!(matches!(
+            assert_eq!(
                 host.openers
                     .resolve(&vault_uri, &OpenOptions::default())
                     .unwrap()
                     .target,
-                OpenRouteAction::OpenVault {
-                    entry_id: Some(ref id),
-                    ..
-                } if id == "api-key"
-            ));
+                OpenTarget::Route {
+                    route_id: "api:vault".into()
+                }
+            );
 
             // Disabling plugins isolates plugins.* without breaking vault.* or settings.*.
             host.command_bus.set_feature_enabled("plugins", false);
@@ -1360,10 +1217,22 @@ mod tests {
                     .invoke("plugins.open", &ctx, &serde_json::json!({})),
                 Err(CommandBusError::ModuleDisabled { ref module, .. }) if module == "plugins"
             ));
-            assert!(host
+            let settings_res = host
                 .command_bus
                 .invoke("settings.open", &ctx, &serde_json::json!({"section_id": "vault"}))
-                .is_ok());
+                .expect("settings.open command");
+            let settings_uri =
+                ResourceId::parse(settings_res["resource_uri"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                host.openers
+                    .resolve(&settings_uri, &OpenOptions::default())
+                    .unwrap()
+                    .target,
+                OpenTarget::Settings {
+                    section_id: Some("vault".into())
+                }
+            );
+            let _ = cx;
         });
     }
 }
