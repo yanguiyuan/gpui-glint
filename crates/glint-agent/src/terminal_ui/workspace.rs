@@ -1,127 +1,185 @@
 use super::*;
+use gpui_glint::components::{
+    TerminalPanel, TerminalPanelConfig, TerminalPanelEvent, TerminalToolbarItem,
+};
 
 impl AgentWorkspace {
-    pub(crate) fn terminal_host_context(&self, root: &Path) -> TerminalHostContext {
-        TerminalHostContext {
-            quick_commands_enabled: true,
-            quick_commands: self.quick_commands_for_project(root),
-            ai_provider: Some(self.catalog.terminal_current()),
-        }
-    }
-
-    pub(crate) fn subscribe_terminal(
-        &self,
+    pub(crate) fn ensure_terminal_panel(
+        &mut self,
         root: PathBuf,
-        terminal: &Entity<TerminalView>,
         cx: &mut Context<Self>,
-    ) {
-        cx.subscribe(terminal, |_, _, _: &StatusChanged, cx| cx.notify())
-            .detach();
-        let project = root.clone();
-        cx.subscribe(terminal, move |this, _, _: &WorkspaceActivity, cx| {
-            this.workspace_terminal_activity(&project, cx)
-        })
-        .detach();
-        let project = root.clone();
-        cx.subscribe(terminal, move |this, _, event: &OpenFile, cx| {
-            this.open_terminal_output(&project, event, cx)
-        })
-        .detach();
-        let project = root;
-        cx.subscribe(terminal, move |this, _, event: &SendToChat, cx| {
-            this.send_context_to_chat_for(
-                Some(&project),
-                event.label.clone(),
-                event.content.clone(),
+    ) -> Entity<TerminalPanel> {
+        if let Some(panel) = self.terminal_ui.panels.get(&root) {
+            return panel.clone();
+        }
+        let host_weak = cx.entity().downgrade();
+        let host_for_custom = host_weak.clone();
+        let live_tabs_for_limit = self.terminal_ui.live_tab_ids.clone();
+        let live_tabs_for_events = self.terminal_ui.live_tab_ids.clone();
+        let custom_root = root.clone();
+
+        let cfg = TerminalPanelConfig {
+            working_directory: root.clone(),
+            max_tabs: 16,
+            default_tab_prefix: "终端".into(),
+            show_copy_button: true,
+            show_clear_button: false,
+            auto_create_first_tab: false,
+            launch_env: Vec::new(),
+            shell: None,
+            theme: None,
+            launch_resolver: Some(std::rc::Rc::new(|dir, command, token| {
+                session::resolve_launch_config(dir, command, token)
+            })),
+            view_customizer: Some(std::rc::Rc::new(move |view, cx| {
+                attach_agent_hooks(view, custom_root.clone(), host_for_custom.clone(), cx);
+            })),
+            can_add_tab: Some(std::rc::Rc::new(move |_| {
+                live_tabs_for_limit.borrow().len() < 16
+            })),
+        };
+
+        let panel = cx.new(|cx| {
+            let mut panel = TerminalPanel::with_config(cfg, cx);
+            // Register top-right business controls once using WeakEntity closures so
+            // TerminalPanel::render never mutates AgentWorkspace during AgentWorkspace::render.
+            let host_controls = host_weak.clone();
+            panel.register_toolbar_item(
+                TerminalToolbarItem::custom("agent-terminal-controls", move |theme, _, cx| {
+                    host_controls
+                        .update(cx, |this, cx| this.render_terminal_toolbar_controls(theme, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
+                })
+                .order(50),
                 cx,
             );
-        })
-        .detach();
-        cx.subscribe(terminal, |_, _, event: &EditQuickCommand, cx| {
-            let root = event.root.clone();
-            let prefill = event.prefill.clone();
-            let handle = event.window;
-            let weak = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = cx.update_window(handle, |_, window, cx| {
-                    let _ = weak.update(cx, |host, cx| {
-                        host.edit_project_action_with_command(root, prefill, window, cx);
+            panel
+        });
+
+        let project = root.clone();
+        cx.subscribe(&panel, move |this, _, event: &TerminalPanelEvent, cx| {
+            match event {
+                TerminalPanelEvent::StatusChanged | TerminalPanelEvent::ActiveTabChanged { .. } => {
+                    cx.notify();
+                }
+                TerminalPanelEvent::Activity => {
+                    this.workspace_terminal_activity(&project, cx);
+                }
+                TerminalPanelEvent::OpenFile { path, line } => {
+                    this.open_terminal_output(
+                        &project,
+                        &OpenFile {
+                            path: path.clone(),
+                            line: *line,
+                        },
+                        cx,
+                    );
+                }
+                TerminalPanelEvent::TabClosed { tab_id } => {
+                    live_tabs_for_events.borrow_mut().remove(tab_id);
+                    this.terminal_ui
+                        .ai_bars
+                        .retain(|id, _| id.as_u64() != *tab_id);
+                    if this
+                        .project_action_terminal(&project)
+                        .is_some_and(|(_, term)| term.entity_id().as_u64() == *tab_id)
+                    {
+                        this.close_project_action_terminal(&project);
+                    }
+                    cx.notify();
+                }
+                TerminalPanelEvent::AllTabsClosed => {
+                    this.terminal_ui.open = false;
+                    this.project_actions.panel = false;
+                    cx.notify();
+                }
+                TerminalPanelEvent::MaxTabsReached { .. } => {
+                    this.git_ui.toasts.update(cx, |toasts, cx| {
+                        toasts.push(
+                            gpui_glint::components::Toast::new(
+                                "终端已达到 16 个，请先关闭不再使用的终端。",
+                            ),
+                            cx,
+                        );
                     });
-                });
-            });
+                    cx.notify();
+                }
+                TerminalPanelEvent::TabAdded { tab_id } => {
+                    live_tabs_for_events.borrow_mut().insert(*tab_id);
+                    this.background_tasks(cx);
+                    cx.notify();
+                }
+            }
         })
         .detach();
+
+        self.terminal_ui.panels.insert(root, panel.clone());
+        panel
     }
 
     pub(crate) fn running_terminal_tasks(&self, cx: &App) -> Vec<(PathBuf, String)> {
-        let roots: std::collections::HashSet<_> = self
+        let mut tasks: Vec<_> = self
             .terminal_ui
-            .terminals
-            .keys()
-            .chain(self.terminal_ui.extra.keys())
-            .collect();
-        let mut tasks: Vec<_> = roots
-            .into_iter()
-            .filter_map(|root| {
-                self.terminal_tabs(root)
+            .panels
+            .iter()
+            .filter_map(|(root, panel)| {
+                let action_term = self.project_action_terminal(root).map(|(_, t)| t);
+                panel
+                    .read(cx)
+                    .tabs()
                     .into_iter()
-                    .filter(|(_, terminal)| {
-                        !self
-                            .project_action_terminal(root)
-                            .is_some_and(|(_, action)| action == *terminal)
-                    })
-                    .find(|(_, terminal)| terminal.read(cx).busy())
-                    .map(|(_, terminal)| (root.clone(), terminal.read(cx).status()))
+                    .filter(|(_, _, term)| action_term.as_ref() != Some(term))
+                    .find(|(_, _, term)| term.read(cx).is_running())
+                    .map(|(_, _, term)| (root.clone(), term.read(cx).status_label()))
             })
             .collect();
         tasks.sort_by(|a, b| a.0.cmp(&b.0));
         tasks
     }
+
     pub(crate) fn terminal_task_outcome(
         &self,
         root: &std::path::Path,
         cx: &App,
     ) -> gpui_glint::components::BackgroundTaskState {
-        use gpui_glint::components::BackgroundTaskState as State;
-        let states: Vec<_> = self
-            .terminal_ui
-            .terminals
-            .get(root)
-            .into_iter()
-            .chain(
-                self.terminal_ui
-                    .extra
-                    .get(root)
-                    .into_iter()
-                    .flatten()
-                    .map(|(_, terminal)| terminal),
-            )
-            .map(|terminal| terminal.read(cx).background_task_state())
-            .collect();
+        use gpui_glint::components::BackgroundTaskState as TaskState;
+        let mut states = Vec::new();
+        if let Some(panel) = self.terminal_ui.panels.get(root) {
+            for (_, _, term) in panel.read(cx).tabs() {
+                states.push(term.read(cx).background_task_state());
+            }
+        }
         for state in [
-            State::Running,
-            State::Failed,
-            State::Cancelled,
-            State::Completed,
+            TaskState::Running,
+            TaskState::Failed,
+            TaskState::Cancelled,
+            TaskState::Completed,
         ] {
             if states.contains(&state) {
                 return state;
             }
         }
         self.terminal_ui
-            .terminals
+            .finished
             .get(root)
-            .or_else(|| self.terminal_ui.finished.get(root))
-            .map(|terminal| terminal.read(cx).background_task_state())
-            .unwrap_or(gpui_glint::components::BackgroundTaskState::Finished)
+            .map(|term| term.read(cx).background_task_state())
+            .unwrap_or(TaskState::Finished)
     }
-    pub(crate) fn restore_completed_terminal(&mut self, root: &std::path::Path) {
-        if !self.terminal_ui.terminals.contains_key(root) {
-            if let Some(terminal) = self.terminal_ui.finished.remove(root) {
-                self.terminal_ui.terminals.insert(root.to_owned(), terminal);
-            }
+
+    #[cfg(test)]
+    pub(crate) fn restore_completed_terminal_in(
+        &mut self,
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(terminal) = self.terminal_ui.finished.remove(root) {
+            let panel = self.ensure_terminal_panel(root.to_path_buf(), cx);
+            panel.update(cx, |p, cx| {
+                p.attach_tab("终端 1", terminal, None, cx);
+            });
         }
     }
+
     pub(crate) fn expanded_project_panel(
         &self,
         panel: gpui::Div,
@@ -162,19 +220,13 @@ impl AgentWorkspace {
 
     pub fn project_terminal_running(&self, cx: &App) -> bool {
         self.terminal_ui
-            .terminals
+            .panels
             .values()
-            .chain(
-                self.terminal_ui
-                    .extra
-                    .values()
-                    .flatten()
-                    .map(|(_, terminal)| terminal),
-            )
-            .any(|terminal| terminal.read(cx).busy())
+            .any(|panel| panel.read(cx).is_running(cx))
     }
 
     pub(crate) fn sync_terminal_theme(&self, _cx: &mut Context<Self>) {}
+
     pub(crate) fn open_terminal_output(
         &mut self,
         root: &Path,
@@ -194,19 +246,16 @@ impl AgentWorkspace {
             cx.reveal_path(&event.path);
         }
     }
+
     pub(crate) fn open_project_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom_review_open = false;
         let Some(root) = self.panel_repository_root(crate::panel_repositories::Panel::Terminal)
         else {
             return;
         };
-        if !self.terminal_ui.terminals.contains_key(&root)
-            && self.terminal_ui.extra.get(&root).is_none_or(Vec::is_empty)
-        {
-            if self.terminal_ui.terminals.len()
-                + self.terminal_ui.extra.values().map(Vec::len).sum::<usize>()
-                >= 16
-            {
+        let panel = self.ensure_terminal_panel(root.clone(), cx);
+        if panel.read(cx).tab_count() == 0 {
+            if self.terminal_ui.total_tab_count(cx) >= 16 {
                 self.git_ui.toasts.update(cx, |toasts, cx| {
                     toasts.push(
                         gpui_glint::components::Toast::new("项目终端已达到 16 个")
@@ -218,14 +267,15 @@ impl AgentWorkspace {
                 cx.notify();
                 return;
             }
-            let host_context = self.terminal_host_context(&root);
-            let terminal = cx.new(|cx| {
-                let mut view = TerminalView::new(root.clone(), cx);
-                view.sync_host_context(host_context);
-                view
-            });
-            self.subscribe_terminal(root.clone(), &terminal, cx);
-            self.terminal_ui.terminals.insert(root.clone(), terminal);
+            if let Some(finished) = self.terminal_ui.finished.remove(&root) {
+                panel.update(cx, |p, cx| {
+                    p.attach_tab("终端 1", finished, Some(window), cx);
+                });
+            } else {
+                panel.update(cx, |p, cx| {
+                    p.new_tab(Some(window), cx);
+                });
+            }
             self.background_tasks(cx);
         }
         if self.page == crate::Page::Projects {
@@ -233,8 +283,6 @@ impl AgentWorkspace {
         } else {
             self.page = crate::Page::Chat;
         }
-        // Expanded project views keep their content above the terminal, even
-        // when the user's usual terminal position is the right sidebar.
         if (self.file_preview.open && self.file_preview.expanded)
             || (self.edits_ui.open && self.edits_ui.expanded)
         {
@@ -251,89 +299,67 @@ impl AgentWorkspace {
         self.terminal_ui.open = true;
         self.project_actions.panel = false;
         self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(500.);
-        let tabs = self.terminal_tabs(&root);
-        let terminal = self
-            .terminal_ui
-            .active
-            .get(&root)
-            .and_then(|id| {
-                tabs.iter()
-                    .find(|(_, terminal)| terminal.entity_id() == *id)
-            })
-            .map(|(_, terminal)| terminal)
-            .unwrap_or(
-                &tabs
-                    .first()
-                    .expect("an open terminal has at least one tab")
-                    .1,
-            );
-        window.focus(&terminal.read(cx).focus_handle(cx), cx);
+        if let Some(active) = panel.read(cx).active_terminal() {
+            window.focus(&active.read(cx).focus_handle(cx), cx);
+        }
         cx.notify();
     }
-    pub(crate) fn select_terminal_tab(&mut self, root: PathBuf, id: gpui::EntityId) {
-        self.terminal_ui.active.insert(root, id);
+
+    pub(crate) fn select_terminal_tab_in(
+        &mut self,
+        root: &Path,
+        id: gpui::EntityId,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.terminal_ui.panels.get(root).cloned() {
+            panel.update(cx, |p, cx| p.select_tab(id.as_u64(), window, cx));
+        }
     }
 
-    pub(super) fn terminal_tabs(&self, root: &Path) -> Vec<(String, Entity<TerminalView>)> {
-        let mut tabs = Vec::new();
-        if let Some(terminal) = self.terminal_ui.terminals.get(root) {
-            tabs.push(("终端 1".into(), terminal.clone()));
-        }
-        if let Some(extra) = self.terminal_ui.extra.get(root) {
-            tabs.extend(
-                extra
-                    .iter()
-                    .map(|(number, terminal)| (format!("终端 {number}"), terminal.clone())),
-            );
-        }
-        tabs.extend(self.project_action_terminal(root));
-        tabs
+    #[cfg(test)]
+    pub(super) fn terminal_tabs(
+        &self,
+        root: &Path,
+        cx: &App,
+    ) -> Vec<(String, Entity<TerminalView>)> {
+        self.terminal_ui
+            .panels
+            .get(root)
+            .map(|p| {
+                p.read(cx)
+                    .tabs()
+                    .into_iter()
+                    .map(|(_, label, view)| (label.to_string(), view))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(super) fn primary_terminal(&self, root: &Path, cx: &App) -> Option<Entity<TerminalView>> {
+        self.terminal_ui
+            .panels
+            .get(root)
+            .and_then(|p| p.read(cx).first_tab_view())
+    }
+
+    #[cfg(test)]
     pub(crate) fn new_terminal_tab(
         &mut self,
         root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.terminal_ui.terminals.len()
-            + self.terminal_ui.extra.values().map(Vec::len).sum::<usize>();
-        if count >= 16 {
-            self.git_ui.toasts.update(cx, |toasts, cx| {
-                toasts.push(
-                    gpui_glint::components::Toast::new(
-                        "终端已达到 16 个，请先关闭不再使用的终端。",
-                    ),
-                    cx,
-                );
-            });
-            return;
-        }
-        let host_context = self.terminal_host_context(&root);
-        let terminal = cx.new(|cx| {
-            let mut view = TerminalView::new(root.clone(), cx);
-            view.sync_host_context(host_context);
-            view
+        let panel = self.ensure_terminal_panel(root, cx);
+        panel.update(cx, |p, cx| {
+            p.new_tab(Some(window), cx);
         });
-        self.subscribe_terminal(root.clone(), &terminal, cx);
-        if self.terminal_ui.terminals.contains_key(&root) {
-            self.terminal_ui.next_number = self.terminal_ui.next_number.max(1) + 1;
-            self.terminal_ui
-                .extra
-                .entry(root.clone())
-                .or_default()
-                .push((self.terminal_ui.next_number, terminal.clone()));
-        } else {
-            self.terminal_ui
-                .terminals
-                .insert(root.clone(), terminal.clone());
-        }
-        self.select_terminal_tab(root, terminal.entity_id());
-        window.focus(&terminal.read(cx).focus_handle(cx), cx);
         self.background_tasks(cx);
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(super) fn close_terminal_tab(
         &mut self,
         root: &Path,
@@ -341,40 +367,115 @@ impl AgentWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tabs = self.terminal_tabs(root);
-        let Some(index) = tabs.iter().position(|(_, view)| view.entity_id() == id) else {
-            return;
+        if let Some(panel) = self.terminal_ui.panels.get(root).cloned() {
+            panel.update(cx, |p, cx| p.close_tab(id.as_u64(), Some(window), cx));
+        }
+    }
+
+    fn render_terminal_toolbar_controls(
+        &self,
+        theme: ThemePreset,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let host_git = cx.entity().downgrade();
+        let host_dock = cx.entity().downgrade();
+        let host_hide = cx.entity().downgrade();
+        let action_panel = self.project_actions.panel;
+        let is_bottom = self.terminal_ui.bottom;
+        let is_projects = self.page == crate::Page::Projects;
+
+        let repo_select = if !action_panel {
+            self.repository_select(crate::panel_repositories::Panel::Terminal, cx)
+        } else {
+            None
         };
-        tabs[index].1.update(cx, |terminal, cx| terminal.stop(cx));
-        if self
-            .terminal_ui
-            .terminals
-            .get(root)
-            .is_some_and(|terminal| terminal.entity_id() == id)
-        {
-            if let Some(terminal) = self.terminal_ui.terminals.remove(root) {
-                self.terminal_ui.finished.insert(root.to_owned(), terminal);
-            }
-        } else if self
-            .project_action_terminal(root)
-            .is_some_and(|(_, terminal)| terminal.entity_id() == id)
-        {
-            self.close_project_action_terminal(root);
-        } else if let Some(extra) = self.terminal_ui.extra.get_mut(root) {
-            extra.retain(|(_, terminal)| terminal.entity_id() != id);
-        }
-        let remaining = self.terminal_tabs(root);
-        if remaining.is_empty() {
-            self.terminal_ui.active.remove(root);
-            self.terminal_ui.open = false;
-            self.project_actions.panel = false;
-            window.focus(&self.focus, cx);
-        } else if self.terminal_ui.active.get(root) == Some(&id) {
-            let next = &remaining[index.min(remaining.len() - 1)].1;
-            self.select_terminal_tab(root.to_owned(), next.entity_id());
-            window.focus(&next.read(cx).focus_handle(cx), cx);
-        }
-        cx.notify();
+        let action_trigger = if !action_panel {
+            Some(self.project_action_trigger(cx).into_any_element())
+        } else {
+            None
+        };
+        let git_log_btn = if !action_panel && is_bottom && is_projects {
+            Some(
+                gpui_glint::components::Tooltip::new(
+                    IconButton::new(Icon::Workflow, "切换到 Git 日志")
+                        .plain()
+                        .theme(theme)
+                        .render()
+                        .debug_selector(|| "project-terminal-switch-git-log".into())
+                        .on_click(move |_, _, cx| {
+                            let _ = host_git.update(cx, |this, cx| {
+                                this.terminal_ui.open = false;
+                                this.terminal_ui.bottom_closing_until = None;
+                                this.terminal_ui.bottom_closing_task = None;
+                                this.project_files.update(cx, |files, cx| {
+                                    if !files.is_git_log_bottom_open() {
+                                        files.toggle_git_log_bottom(cx);
+                                    }
+                                });
+                                cx.notify();
+                            });
+                        }),
+                    "切换到 Git 日志",
+                )
+                .theme(theme)
+                .render(cx),
+            )
+        } else {
+            None
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when_some(repo_select, |el, s| el.child(s))
+            .when_some(action_trigger, |el, trigger| el.child(trigger))
+            .when_some(git_log_btn, |el, btn| el.child(btn))
+            .when(!action_panel, |el| {
+                el.child(
+                    IconButton::new(
+                        if is_bottom {
+                            Icon::Sidebar
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        "切换终端位置",
+                    )
+                    .plain()
+                    .theme(theme)
+                    .render()
+                    .debug_selector(|| "project-terminal-dock".into())
+                    .on_click(move |_, _, cx| {
+                        let _ = host_dock.update(cx, |this, cx| {
+                            this.set_terminal_position(if this.terminal_ui.bottom {
+                                Position::Right
+                            } else {
+                                Position::Bottom
+                            });
+                            cx.notify();
+                        });
+                    }),
+                )
+            })
+            .child(
+                IconButton::new(Icon::Close, "隐藏终端（继续运行）")
+                    .plain()
+                    .theme(theme)
+                    .render()
+                    .debug_selector(|| "project-terminal-hide".into())
+                    .on_click(move |_, window, cx| {
+                        let _ = host_hide.update(cx, |this, cx| {
+                            if this.project_actions.panel {
+                                this.project_actions.panel = false;
+                            } else {
+                                this.terminal_ui.open = false;
+                            }
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn tabbed_terminal_panel(
@@ -383,182 +484,43 @@ impl AgentWorkspace {
         action_panel: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let tabs = root
-            .as_deref()
-            .map(|root| self.terminal_tabs(root))
-            .unwrap_or_default();
-        let selected = root
+        let theme = self.theme(cx);
+        let body: gpui::AnyElement = root
             .as_ref()
-            .and_then(|root| self.terminal_ui.active.get(root))
-            .and_then(|id| {
-                tabs.iter()
-                    .find(|(_, terminal)| terminal.entity_id() == *id)
-            })
-            .or_else(|| {
-                if action_panel {
-                    tabs.last()
-                } else {
-                    tabs.first()
-                }
+            .and_then(|r| self.terminal_ui.panels.get(r))
+            .cloned()
+            .map(|panel| panel.into_any_element())
+            .unwrap_or_else(|| {
+                let p = theme.palette();
+                let controls = self.render_terminal_toolbar_controls(theme, cx);
+                let add_owner = cx.entity().downgrade();
+                let has_root = root.is_some();
+                gpui_glint::components::ClosableTabs::new(Vec::new())
+                    .pills(true)
+                    .theme(theme)
+                    .fill_height()
+                    .content_padding(0.)
+                    .trailing(controls)
+                    .on_add(move |window, app| {
+                        if has_root {
+                            let _ = add_owner.update(app, |this, cx| {
+                                this.open_project_terminal(window, cx);
+                            });
+                        }
+                    })
+                    .empty_content(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text_muted))
+                            .child("暂无打开的终端会话"),
+                    )
+                    .into_any_element()
             });
-        let terminal = selected.map(|(_, terminal)| terminal.clone());
-        let owner = cx.entity().downgrade();
-        let close_owner = owner.clone();
-        let add_owner = owner.clone();
-        let select_root = root.clone();
-        let close_root = root.clone();
-        let add_root = root.clone();
-        let mut tab_bar =
-            gpui_glint::components::ClosableTabs::new(tabs.iter().map(|(label, view)| {
-                let view_state = view.read(cx);
-                let running = view_state.busy() && !view_state.stop_requested;
-                let tab_label = if running {
-                    label.clone()
-                } else if terminal.as_ref() == Some(view) {
-                    format!("{label} · {}", view_state.status())
-                } else {
-                    label.clone()
-                };
-                let tab =
-                    gpui_glint::components::ClosableTab::new(view.entity_id().as_u64(), tab_label);
-                if running {
-                    tab.status_dot(0x22c55e)
-                } else if view_state.completed_successfully() {
-                    tab.icon(Icon::CheckCircle)
-                } else {
-                    tab.icon(Icon::Shell)
-                }
-            }))
-            .selected(terminal.as_ref().map(|view| view.entity_id().as_u64()))
-            .pills(true)
-            .theme(self.theme(cx))
-            .fill_height()
-            .content_padding(0.)
-            .on_select(move |id, window, app| {
-                let _ = owner.update(app, |this, cx| {
-                    if let Some(root) = &select_root {
-                        if let Some((_, view)) = this
-                            .terminal_tabs(root)
-                            .into_iter()
-                            .find(|(_, view)| view.entity_id().as_u64() == id)
-                        {
-                            this.select_terminal_tab(root.clone(), view.entity_id());
-                            window.focus(&view.read(cx).focus_handle(cx), cx);
-                            cx.notify();
-                        }
-                    }
-                });
-            })
-            .on_close(move |id, window, app| {
-                let _ = close_owner.update(app, |this, cx| {
-                    if let Some(root) = &close_root {
-                        this.close_terminal_tab(root, id.into(), window, cx);
-                    }
-                });
-            })
-            .on_add(move |window, app| {
-                let _ = add_owner.update(app, |this, cx| {
-                    if let Some(root) = &add_root {
-                        this.new_terminal_tab(root.clone(), window, cx);
-                    }
-                });
-            });
-        if let Some(view) = &terminal {
-            let host_context = self.terminal_host_context(&view.read(cx).root);
-            view.update(cx, |terminal, _| terminal.sync_host_context(host_context));
-            tab_bar = tab_bar.content(view.entity_id().as_u64(), view.clone());
-        }
-        let copy_terminal = terminal.clone();
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(!action_panel, |controls| {
-                controls
-                    .children(
-                        self.repository_select(crate::panel_repositories::Panel::Terminal, cx),
-                    )
-                    .child(self.project_action_trigger(cx))
-            })
-            .child(
-                IconButton::new(Icon::Copy, "复制输出")
-                    .plain()
-                    .theme(self.theme(cx))
-                    .render()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(terminal) = &copy_terminal {
-                            terminal.update(cx, |terminal, cx| terminal.copy_output(cx));
-                        }
-                    })),
-            )
-            .when(
-                !action_panel && self.terminal_ui.bottom && self.page == crate::Page::Projects,
-                |controls| {
-                    controls.child(
-                        gpui_glint::components::Tooltip::new(
-                            IconButton::new(Icon::Workflow, "切换到 Git 日志")
-                                .plain()
-                                .theme(self.theme(cx))
-                                .render()
-                                .debug_selector(|| "project-terminal-switch-git-log".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.terminal_ui.open = false;
-                                    this.terminal_ui.bottom_closing_until = None;
-                                    this.terminal_ui.bottom_closing_task = None;
-                                    this.project_files.update(cx, |files, cx| {
-                                        if !files.is_git_log_bottom_open() {
-                                            files.toggle_git_log_bottom(cx);
-                                        }
-                                    });
-                                    cx.notify();
-                                })),
-                            "切换到 Git 日志",
-                        )
-                        .theme(self.theme(cx))
-                        .render(cx),
-                    )
-                },
-            )
-            .when(!action_panel, |controls| {
-                controls.child(
-                    IconButton::new(
-                        if self.terminal_ui.bottom {
-                            Icon::Sidebar
-                        } else {
-                            Icon::ChevronDown
-                        },
-                        "切换终端位置",
-                    )
-                    .plain()
-                    .theme(self.theme(cx))
-                    .render()
-                    .debug_selector(|| "project-terminal-dock".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_terminal_position(if this.terminal_ui.bottom {
-                            Position::Right
-                        } else {
-                            Position::Bottom
-                        });
-                        cx.notify();
-                    })),
-                )
-            })
-            .child(
-                IconButton::new(Icon::Close, "隐藏终端（继续运行）")
-                    .plain()
-                    .theme(self.theme(cx))
-                    .render()
-                    .debug_selector(|| "project-terminal-hide".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if action_panel {
-                            this.project_actions.panel = false;
-                        } else {
-                            this.terminal_ui.open = false;
-                        }
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    })),
-            );
+
         let bottom = action_panel || self.terminal_ui.bottom;
         let height = self.terminal_ui.bottom_height();
         let dragging = self.terminal_ui.bottom_resize.is_some();
@@ -570,7 +532,11 @@ impl AgentWorkspace {
                 .debug_selector(|| "project-terminal-resize".into())
                 .group("project-terminal-resize-group")
                 .w_full()
-                .h(px(if islands { 6. } else { TERMINAL_DIVIDER_HEIGHT }))
+                .h(px(if islands {
+                    6.
+                } else {
+                    TERMINAL_DIVIDER_HEIGHT
+                }))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -597,7 +563,7 @@ impl AgentWorkspace {
                 )
         });
         terminal_panel(
-            tab_bar.trailing(controls),
+            body,
             self.theme(cx),
             bottom,
             self.layout.right_sidebar_width,
@@ -715,8 +681,18 @@ pub(crate) fn terminal_panel(
                 .when(!islands, |view| view.border_l_1().border_color(rgb(p.border)))
         })
         .children(inner_resize)
-        .child(tabs)
-        .when(islands, |el| el.child(gpui_glint::components::island_corners(theme)));
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(tabs),
+        )
+        .when(islands, |el| {
+            el.child(gpui_glint::components::island_corners(theme))
+        });
     let panel = if islands && bottom {
         div()
             .w_full()
@@ -728,8 +704,6 @@ pub(crate) fn terminal_panel(
     } else {
         panel_card
     };
-    // Element state starts when the panel first appears or starts closing, so
-    // opening slides it in once and closing slides it back down before unmount.
     let reveal = div()
         .overflow_hidden()
         .flex_shrink_0()

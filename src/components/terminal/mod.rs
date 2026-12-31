@@ -11,13 +11,15 @@ mod view;
 mod tests;
 
 pub use panel::{
-    TerminalPanel, TerminalPanelConfig, TerminalPanelEvent, TerminalToolbarContent,
-    TerminalToolbarItem,
+    TerminalLaunchResolver, TerminalPanel, TerminalPanelConfig, TerminalPanelEvent,
+    TerminalTabLimitChecker, TerminalToolbarContent, TerminalToolbarItem, TerminalViewCustomizer,
 };
 pub use session::{
-    TerminalColors, TerminalLaunchConfig, TerminalShellConfig, terminal_output_color,
+    TerminalColors, TerminalLaunchConfig, TerminalLineContext, TerminalOutputLink,
+    TerminalShellConfig, task_completion_script, terminal_output_color,
 };
 pub use view::{
-    TERMINAL_KEY_CONTEXT, TerminalClear, TerminalCopy, TerminalCopyOrInterrupt, TerminalPaste,
-    TerminalStatus, TerminalView, TerminalViewEvent, bind_terminal_keys,
+    TERMINAL_KEY_CONTEXT, TerminalClear, TerminalContextMenuBuilder, TerminalContextMenuInfo,
+    TerminalCopy, TerminalCopyOrInterrupt, TerminalKeyInterceptor, TerminalOverlayRenderer,
+    TerminalPaste, TerminalStatus, TerminalView, TerminalViewEvent, bind_terminal_keys,
 };

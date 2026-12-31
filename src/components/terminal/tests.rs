@@ -1,5 +1,5 @@
 use super::session::{
-    OutputLink, TerminalColors, key_bytes, resolve_output_target, resolve_output_url,
+    TerminalColors, TerminalOutputLink, key_bytes, resolve_output_target, resolve_output_url,
 };
 use super::{
     TerminalPanel, TerminalPanelConfig, TerminalPanelEvent, TerminalToolbarItem,
@@ -37,10 +37,10 @@ fn output_url_and_file_link_resolution() {
     std::fs::write(&file, "fn main() {}\n").unwrap();
     let output = "error at sample.rs:12:4";
     let file_offset = output.find("sample.rs").unwrap();
-    let (target, _) = resolve_output_target(output, file_offset, dir.path()).unwrap();
+    let (target, _) = resolve_output_target(output, file_offset, dir.path(), true).unwrap();
     assert_eq!(
         target,
-        OutputLink::File {
+        TerminalOutputLink::File {
             path: file,
             line: Some(12),
         }
@@ -54,10 +54,10 @@ fn output_url_and_file_link_resolution() {
             .replace('\\', "/")
     );
     let url_output = format!("open {file_url}:3");
-    let (target, _) = resolve_output_target(&url_output, 6, dir.path()).unwrap();
+    let (target, _) = resolve_output_target(&url_output, 6, dir.path(), true).unwrap();
     assert_eq!(
         target,
-        OutputLink::File {
+        TerminalOutputLink::File {
             path: dir.path().join("sample.rs"),
             line: Some(3),
         }

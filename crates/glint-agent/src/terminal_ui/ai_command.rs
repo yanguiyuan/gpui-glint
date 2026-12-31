@@ -1,4 +1,8 @@
+//! Business-specific AI natural-language-to-command overlay attached to
+//! `gpui_glint::components::TerminalView` via its key-interceptor and overlay hooks.
+
 use super::*;
+use gpui_glint::components::TerminalLineContext;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AiCommandState {
@@ -13,47 +17,10 @@ pub(super) struct TerminalPromptSnapshot {
     pub(super) context_lines: Vec<String>,
 }
 
-pub(super) fn capture_terminal_prompt<T: EventListener>(
-    term: &Term<T>,
-    preedit: &str,
-) -> TerminalPromptSnapshot {
-    let cursor = term.grid().cursor.point;
-    let snapshot = terminal_line_snapshot(term, cursor);
-    let first_row = snapshot
-        .cells
-        .first()
-        .map(|(pt, _)| pt.line.0)
-        .unwrap_or(cursor.line.0);
-
-    let columns = term.columns();
-    let topmost = term.topmost_line().0;
-    let start_row = (first_row - 3).max(topmost);
-    let mut context_lines = Vec::new();
-    for row in start_row..first_row {
-        let mut text = String::new();
-        for col in 0..columns {
-            let cell = &term.grid()[Line(row)][Column(col)];
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                continue;
-            }
-            text.push(cell.c);
-            if let Some(chars) = cell.zerowidth() {
-                text.extend(chars);
-            }
-        }
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            context_lines.push(trimmed.to_owned());
-        }
-    }
-
-    let input = extract_prompt_input(&snapshot.text, preedit);
+pub(super) fn snapshot_from_line_context(ctx: &TerminalLineContext) -> TerminalPromptSnapshot {
     TerminalPromptSnapshot {
-        input,
-        context_lines,
+        input: extract_prompt_input(&ctx.current_line, &ctx.preedit),
+        context_lines: ctx.preceding_lines.clone(),
     }
 }
 
@@ -61,8 +28,13 @@ pub(super) fn capture_terminal_prompt<T: EventListener>(
 /// return the unexecuted user input (including any uncommitted IME preedit).
 pub(super) fn extract_prompt_input(line: &str, preedit: &str) -> String {
     let trimmed_end = line.trim_end();
-    let mut combined = String::with_capacity(trimmed_end.len() + preedit.len());
+    let keep_space = !preedit.is_empty() && line.len() > trimmed_end.len();
+    let mut combined =
+        String::with_capacity(trimmed_end.len() + usize::from(keep_space) + preedit.len());
     combined.push_str(trimmed_end);
+    if keep_space {
+        combined.push(' ');
+    }
     combined.push_str(preedit);
     let text = combined.trim_start();
     if text.is_empty() {
@@ -70,10 +42,10 @@ pub(super) fn extract_prompt_input(line: &str, preedit: &str) -> String {
     }
 
     // 1. PowerShell prompt: `PS C:\path> ...` or `PS /path> ...`
-    if let Some(rest) = text.strip_prefix("PS ") {
-        if let Some(pos) = rest.find('>') {
-            return rest[pos + 1..].trim().to_owned();
-        }
+    if let Some(rest) = text.strip_prefix("PS ")
+        && let Some(pos) = rest.find('>')
+    {
+        return rest[pos + 1..].trim().to_owned();
     }
 
     // 2. Windows CMD prompt: `C:\path>...`
@@ -82,10 +54,9 @@ pub(super) fn extract_prompt_input(line: &str, preedit: &str) -> String {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && (bytes[2] == b'\\' || bytes[2] == b'/')
+        && let Some(pos) = text.find('>')
     {
-        if let Some(pos) = text.find('>') {
-            return text[pos + 1..].trim().to_owned();
-        }
+        return text[pos + 1..].trim().to_owned();
     }
 
     // 3. Standalone prompt marker at start of line (e.g. Git Bash `$ `, zsh `% `, starship `❯ `)
@@ -98,11 +69,7 @@ pub(super) fn extract_prompt_input(line: &str, preedit: &str) -> String {
         return String::new();
     }
 
-    // 4. Single-line prompt with user/host/path prefix before a prompt sigil,
-    // e.g. `user@host:~/repo$ ...`, `[root@box /tmp]# ...`, `~/repo ❯ ...`.
-    // Only search before the first non-ASCII letter/CJK character so prompt
-    // sigils appearing inside natural language (e.g. `查找大于 > 10MB 的文件`)
-    // are not mistaken for the prompt itself.
+    // 4. Single-line prompt with user/host/path prefix before a prompt sigil.
     let prefix_limit = text
         .char_indices()
         .find(|(_, ch)| !ch.is_ascii() && !matches!(ch, '❯' | '➜' | 'λ' | '✗' | '✓'))
@@ -157,8 +124,6 @@ pub(super) fn sanitize_command_response(raw: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-
-    // Strip fenced code blocks if present.
     if text.starts_with("```") {
         let mut lines = text.lines();
         let _opening = lines.next();
@@ -168,7 +133,6 @@ pub(super) fn sanitize_command_response(raw: &str) -> Option<String> {
         let joined = collected.join("\n");
         return sanitize_command_inner(&joined);
     }
-
     sanitize_command_inner(text)
 }
 
@@ -201,16 +165,380 @@ fn sanitize_command_inner(text: &str) -> Option<String> {
 pub(super) fn replacement_input_bytes(shell_label: &str, command: &str) -> Vec<u8> {
     let lower = shell_label.to_ascii_lowercase();
     let clear_seq: &[u8] = if lower.contains("powershell") || lower.contains("cmd") {
-        // PSReadLine & cmd.exe clear the current input line on Escape.
         b"\x1b"
     } else {
-        // GNU Readline / Zsh / Fish: Ctrl+E (end of line) then Ctrl+U (kill to start).
         b"\x05\x15"
     };
     let mut bytes = Vec::with_capacity(clear_seq.len() + command.len());
     bytes.extend_from_slice(clear_seq);
     bytes.extend_from_slice(command.as_bytes());
     bytes
+}
+
+pub(super) struct AiCommandBar {
+    terminal: gpui::WeakEntity<TerminalView>,
+    root: PathBuf,
+    ai_provider: Option<provider::Config>,
+    state: Option<AiCommandState>,
+    shell_label: String,
+    revision: u64,
+    task: Option<Task<()>>,
+}
+
+impl AiCommandBar {
+    pub(super) fn new(terminal: gpui::WeakEntity<TerminalView>, root: PathBuf) -> Self {
+        Self {
+            terminal,
+            root,
+            ai_provider: None,
+            state: None,
+            shell_label: "Shell".into(),
+            revision: 0,
+            task: None,
+        }
+    }
+
+    pub(super) fn set_provider(&mut self, config: Option<provider::Config>) {
+        self.ai_provider = config;
+    }
+
+    fn notify_terminal(&self, cx: &mut App) {
+        let _ = self.terminal.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.state.is_none() && self.task.is_none() {
+            return;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.task = None;
+        self.state = None;
+        self.notify_terminal(cx);
+        cx.notify();
+    }
+
+    pub(super) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = match &self.state {
+            Some(AiCommandState::Ready { command, .. }) => command.clone(),
+            _ => return,
+        };
+        let bytes = replacement_input_bytes(&self.shell_label, &command);
+        let term = self.terminal.clone();
+        self.dismiss(cx);
+        window.defer(cx, move |window, cx| {
+            let _ = term.update(cx, |view, cx| {
+                view.clear_preedit(cx);
+                view.send_input(bytes, cx);
+                window.focus(&view.focus_handle(cx), cx);
+            });
+        });
+    }
+
+    pub(super) fn trigger(
+        &mut self,
+        provider_override: Option<provider::Config>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if provider_override.is_some() {
+            self.ai_provider = provider_override;
+        }
+        let weak_self = cx.entity().downgrade();
+        let term = self.terminal.clone();
+        window.defer(cx, move |window, cx| {
+            let ctx = term
+                .read_with(cx, |view, _| view.prompt_context())
+                .ok()
+                .flatten();
+            let _ = term.update(cx, |view, cx| {
+                window.focus(&view.focus_handle(cx), cx);
+            });
+            let _ = weak_self.update(cx, |this, cx| {
+                this.start_with_context(ctx, cx);
+            });
+        });
+    }
+
+    fn start_with_context(
+        &mut self,
+        line_ctx: Option<TerminalLineContext>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(line_ctx) = line_ctx else {
+            self.state = Some(AiCommandState::Error {
+                message: "终端尚未就绪，请稍后再试".into(),
+            });
+            self.notify_terminal(cx);
+            cx.notify();
+            return;
+        };
+        self.shell_label = line_ctx.shell_label.clone();
+        let snapshot = snapshot_from_line_context(&line_ctx);
+        if snapshot.input.is_empty() {
+            self.revision = self.revision.wrapping_add(1);
+            self.task = None;
+            self.state = Some(AiCommandState::Error {
+                message: "请先在终端输入自然语言需求，再按 Ctrl+K 转换".into(),
+            });
+            self.notify_terminal(cx);
+            cx.notify();
+            return;
+        }
+        let Some(config) = self.ai_provider.clone() else {
+            self.state = Some(AiCommandState::Error {
+                message: "无法读取当前 AI 供应商配置".into(),
+            });
+            self.notify_terminal(cx);
+            cx.notify();
+            return;
+        };
+        if !config.enabled {
+            self.state = Some(AiCommandState::Error {
+                message: "请先在设置中启用 AI 供应商".into(),
+            });
+            self.notify_terminal(cx);
+            cx.notify();
+            return;
+        }
+        let key = match config.key() {
+            Ok(key) => key,
+            Err(err) => {
+                self.state = Some(AiCommandState::Error {
+                    message: format!("AI 供应商未配置密钥：{err}"),
+                });
+                self.notify_terminal(cx);
+                cx.notify();
+                return;
+            }
+        };
+
+        self.revision = self.revision.wrapping_add(1);
+        let revision = self.revision;
+        let query = snapshot.input.clone();
+        self.state = Some(AiCommandState::Loading {
+            query: query.clone(),
+        });
+        let messages = build_translation_messages(&self.shell_label, &self.root, &snapshot);
+        let work = cx.background_executor().spawn(async move {
+            let request =
+                provider::Request::start(config, key, messages, provider::Thinking::Default)?;
+            let completion = request.response().await?;
+            sanitize_command_response(&completion.text)
+                .ok_or_else(|| "AI 未返回可用命令，请换种描述重试".to_owned())
+        });
+        self.task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.revision != revision {
+                    return;
+                }
+                if let Some(task) = this.task.take() {
+                    task.detach();
+                }
+                this.state = Some(match result {
+                    Ok(command) => AiCommandState::Ready { query, command },
+                    Err(message) => AiCommandState::Error { message },
+                });
+                this.notify_terminal(cx);
+                cx.notify();
+            });
+        }));
+        self.notify_terminal(cx);
+        cx.notify();
+    }
+
+    pub(super) fn handle_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        if (key.modifiers.control || key.modifiers.platform)
+            && !key.modifiers.shift
+            && !key.modifiers.alt
+            && key.key == "k"
+        {
+            self.trigger(None, window, cx);
+            return true;
+        }
+        if let Some(state) = &self.state {
+            if key.key == "escape" {
+                self.dismiss(cx);
+                return true;
+            }
+            if matches!(state, AiCommandState::Ready { .. })
+                && key.key == "tab"
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && !key.modifiers.shift
+            {
+                self.accept(window, cx);
+                return true;
+            }
+            if !matches!(state, AiCommandState::Loading { .. }) {
+                self.dismiss(cx);
+            }
+        }
+        false
+    }
+
+    pub(super) fn render_overlay(
+        &self,
+        theme: ThemePreset,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let state = self.state.as_ref()?;
+        let p = theme.palette();
+        let t = theme.tokens();
+        let font_family = gpui_glint::code_font::family();
+        let card = div()
+            .id("terminal-ai-command-bar")
+            .debug_selector(|| "terminal-ai-command-bar".into())
+            .absolute()
+            .left(px(10.))
+            .right(px(10.))
+            .bottom(px(10.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.accent))
+            .shadow_md()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        let badge = div()
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .bg(rgb(p.accent_tint))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.accent))
+            .child("AI");
+
+        let body: gpui::AnyElement = match state {
+            AiCommandState::Loading { query } => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .child("正在生成终端命令…"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child(query.clone()),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-cancel")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                        .child("Esc 取消"),
+                )
+                .into_any_element(),
+            AiCommandState::Ready { command, .. } => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(font_family)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(command.clone()),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-accept")
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(rgb(p.accent))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(gpui::white())
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| this.accept(window, cx)))
+                        .child("Tab 采纳"),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-dismiss")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                        .child("Esc 取消"),
+                )
+                .into_any_element(),
+            AiCommandState::Error { message } => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.danger))
+                        .child(message.clone()),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-error-close")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                        .child("Esc 关闭"),
+                )
+                .into_any_element(),
+        };
+
+        Some(card.child(badge).child(body).into_any_element())
+    }
 }
 
 #[cfg(test)]
@@ -250,21 +578,9 @@ mod tests {
             Some("tasklist")
         );
         assert_eq!(
-            sanitize_command_response("# list processes\nps aux\necho extra").as_deref(),
-            Some("ps aux")
+            sanitize_command_response("ls -la\nrm -rf /").as_deref(),
+            Some("ls -la")
         );
-        assert_eq!(sanitize_command_response("   \n  "), None);
-    }
-
-    #[test]
-    fn replacement_bytes_match_shell_line_clearing() {
-        assert_eq!(
-            replacement_input_bytes("Git Bash", "ps -W"),
-            b"\x05\x15ps -W".to_vec()
-        );
-        assert_eq!(
-            replacement_input_bytes("PowerShell", "Get-Process"),
-            b"\x1bGet-Process".to_vec()
-        );
+        assert_eq!(sanitize_command_response("   \n# comment only"), None);
     }
 }

@@ -84,7 +84,7 @@ impl AgentWorkspace {
             .project_actions
             .runs
             .iter()
-            .filter(|(_, run)| run.terminal.read(cx).busy())
+            .filter(|(_, run)| run.terminal.read(cx).is_running())
             .map(|(root, run)| (root.clone(), run.action.name.clone()))
             .collect();
         tasks.sort_by(|a, b| a.0.cmp(&b.0));
@@ -158,20 +158,21 @@ impl AgentWorkspace {
             .project_actions
             .runs
             .get(&root)
-            .is_some_and(|r| r.terminal.read(cx).busy())
+            .is_some_and(|r| r.terminal.read(cx).is_running())
         {
             return;
         }
         let command = action_command(&action);
-        let host_context = self.terminal_host_context(&root);
-        let terminal = cx.new(|cx| {
-            let mut view = terminal_ui::TerminalView::new_action(root.clone(), command, cx);
-            view.sync_host_context(host_context);
-            view
+        let host_weak = cx.entity().downgrade();
+        let terminal =
+            terminal_ui::create_agent_terminal(root.clone(), Some(command), host_weak, cx);
+        let panel = self.ensure_terminal_panel(root.clone(), cx);
+        let label = action.name.clone();
+        let term_for_tab = terminal.clone();
+        panel.update(cx, |p, cx| {
+            p.attach_tab(label, term_for_tab, Some(window), cx);
         });
-        self.subscribe_terminal(root.clone(), &terminal, cx);
         window.focus(&terminal.read(cx).focus_handle(cx), cx);
-        self.select_terminal_tab(root.clone(), terminal.entity_id());
         self.project_actions
             .selected
             .insert(root.clone(), action.name.clone());
@@ -384,7 +385,7 @@ impl AgentWorkspace {
         let busy = root
             .as_ref()
             .and_then(|r| self.project_actions.runs.get(r))
-            .is_some_and(|r| r.terminal.read(cx).busy());
+            .is_some_and(|r| r.terminal.read(cx).is_running());
         let selected_action = root.as_ref().and_then(|r| self.selected_project_action(r));
         let selector_label = selected_action
             .as_ref()
@@ -745,7 +746,7 @@ impl AgentWorkspace {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(root) = this.active_project_action_root() {
                                 if let Some((_, terminal)) = this.project_action_terminal(&root) {
-                                    this.select_terminal_tab(root, terminal.entity_id());
+                                    this.select_terminal_tab_in(&root, terminal.entity_id(), None, cx);
                                 }
                             }
                             this.project_actions.panel = false;
@@ -1036,7 +1037,7 @@ mod tests {
                 let action = host.project_actions.runs[&root].terminal.clone();
                 host.new_terminal_tab(root.clone(), window, cx);
                 assert_eq!(host.project_actions.runs[&root].terminal, action);
-                assert!(action.read(cx).busy());
+                assert!(action.read(cx).is_running());
             })
         });
         window.run_until_parked();
@@ -1078,6 +1079,7 @@ mod tests {
     fn topbar_opens_actions_and_custom_commands_persist_per_project(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         cx.update(crate::initialize);
+        cx.update(|cx| cx.set_reduce_motion(true));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.json");
         std::fs::write(

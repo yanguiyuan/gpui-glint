@@ -1,160 +1,18 @@
-//! Project-scoped native PTY terminals. Hiding a panel keeps its shell alive.
+//! Thin business wrapper over `gpui_glint::components::{TerminalPanel, TerminalView}`.
+//!
+//! Adds `glint-agent`-specific shell launch resolution (SSH, Git Bash, PowerShell,
+//! Vault env vars), AI natural-language command translation overlay, quick-command
+//! context menu items, and repository/action toolbar controls.
+
 use super::*;
-use alacritty_terminal::{
-    event::{Event, EventListener, WindowSize},
-    event_loop::{EventLoop, EventLoopSender, Msg},
-    grid::{Dimensions, Scroll},
-    index::{Column, Line, Point as TermPoint, Side},
-    selection::{Selection, SelectionType},
-    sync::FairMutex,
-    term::{Term, TermMode, cell::Flags},
-    tty,
-    vte::ansi::{Color, Rgb},
+use gpui_glint::components::{
+    PopupMenuAction, PopupMenuEntry, TerminalContextMenuInfo, TerminalPanel,
 };
-use gpui::{
-    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, TextRun, UTF16Selection,
-};
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    ops::Range,
-    path::Path,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{collections::HashMap, path::Path};
 
-const CELL_W: f32 = 8.;
-const CELL_H: f32 = 19.;
-const FONT_SIZE: f32 = 13.;
+pub(crate) type TerminalView = gpui_glint::components::TerminalView;
+pub(crate) use gpui_glint::components::terminal_output_color as output_color;
 
-fn fixed_pitch(widths: &[f32]) -> bool {
-    widths.first().is_some_and(|width| {
-        width.is_finite()
-            && *width > 0.
-            && widths
-                .iter()
-                .all(|other| other.is_finite() && (*other - *width).abs() < 0.02)
-    })
-}
-
-fn terminal_font(text: &gpui::TextSystem, configured: &str) -> (gpui::Font, f32) {
-    // Generic CSS family names can resolve to a proportional UI fallback in
-    // native font backends. Pick an installed, verified fixed-pitch family.
-    let fallback: &[&str] = if cfg!(target_os = "macos") {
-        &["Menlo", "SF Mono", "Monaco", "Courier New"]
-    } else if cfg!(windows) {
-        &["Consolas", "Cascadia Mono", "Lucida Console", "Courier New"]
-    } else {
-        &[
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-            "Noto Sans Mono",
-            "Monospace",
-        ]
-    };
-    let installed = text.all_font_names();
-    for family in std::iter::once(configured).chain(fallback.iter().copied()) {
-        if !installed
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(family))
-        {
-            continue;
-        }
-        let font = gpui::font(family.to_owned());
-        let id = text.resolve_font(&font);
-        let widths: Option<Vec<f32>> = ['0', 'i', 'W', 'm', '.', ' ']
-            .into_iter()
-            .map(|ch| {
-                text.advance(id, px(FONT_SIZE), ch)
-                    .ok()
-                    .map(|advance| f32::from(advance.width))
-            })
-            .collect();
-        if let Some(widths) = widths.filter(|widths| fixed_pitch(widths)) {
-            return (font, widths[0]);
-        }
-    }
-    let font = gpui::font(fallback[0]);
-    let width = text
-        .advance(text.resolve_font(&font), px(FONT_SIZE), '0')
-        .map(|advance| f32::from(advance.width))
-        .unwrap_or(CELL_W)
-        .max(1.);
-    (font, width)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TerminalColors {
-    background: u32,
-    foreground: u32,
-    selection: u32,
-    cursor: u32,
-    muted: u32,
-    ansi: [u32; 16],
-}
-impl TerminalColors {
-    fn for_theme(theme: ThemePreset) -> Self {
-        let p = theme.palette();
-        let ansi = if theme == ThemePreset::DarkMidnight {
-            let t = theme.tokens();
-            let code = theme.code_colors();
-            [
-                t.surface, t.danger, t.success, t.warning_bright, t.accent, 0xffbdc8,
-                code.type_name, t.text_secondary, 0x828995, t.danger_hover, code.string,
-                0xffe8a6, code.key, 0xe0c5ff, 0x9af3ef, t.text,
-            ]
-        } else if theme == ThemePreset::JetBrainsDark {
-            let t = theme.tokens();
-            let code = theme.code_colors();
-            [
-                t.surface, t.danger, code.string, t.warning_bright, 0x56a8f5, 0xc77dbb,
-                code.number, t.text_secondary, 0x6f737a, t.danger_hover, 0x7ec687,
-                0xf7d674, t.accent_hover, 0xda9bd0, 0x4cc9d4, t.text,
-            ]
-        } else if theme == ThemePreset::LiquidGlassDark {
-            [
-                0x262628, 0xff5e57, 0x32d74b, 0xffd60a, 0x0a84ff, 0xbf5af2,
-                0x64d2ff, 0xd8d8dc, 0x6e6e73, 0xff7d77, 0x5be36f, 0xffe24d,
-                0x409cff, 0xd580ff, 0x8be0ff, 0xf5f5f7,
-            ]
-        } else if theme == ThemePreset::LiquidGlassLight {
-            [
-                0x1f242c, 0xc92a22, 0x1a7439, 0x8a5400, 0x0066cc, 0x7e3aa1,
-                0x006f87, 0x5a6475, 0x6b778a, 0xd93025, 0x1d7f40, 0x945b00,
-                0x0060df, 0x8e3ab8, 0x007a94, 0x16191f,
-            ]
-        } else if theme.is_dark() {
-            [
-                0x1d2028, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d6df,
-                0x747d8c, 0xf08088, 0xb0df8e, 0xf5d88b, 0x80c5ff, 0xd898ee, 0x75d5df, 0xffffff,
-            ]
-        } else {
-            [
-                0x24292f, 0xb42318, 0x257235, 0x8a5d00, 0x0969da, 0x8250df, 0x087e8b, 0x6e7781,
-                0x57606a, 0xc72c41, 0x287c3c, 0x916900, 0x125bca, 0x9a3da5, 0x007e8a, 0x1f2328,
-            ]
-        };
-        Self {
-            background: p.workspace,
-            foreground: p.text,
-            selection: p.accent_tint,
-            cursor: p.accent,
-            muted: p.text_muted,
-            ansi,
-        }
-    }
-}
-
-gpui::actions!(
-    project_terminal,
-    [Paste, Copy, CopyOrInterrupt, AiTranslate]
-);
-pub(crate) struct StatusChanged;
-impl gpui::EventEmitter<StatusChanged> for TerminalView {}
-pub(crate) struct WorkspaceActivity;
-impl gpui::EventEmitter<WorkspaceActivity> for TerminalView {}
 /// A resolved terminal output path the host should reveal in its own surfaces.
 pub(crate) struct OpenFile {
     pub path: PathBuf,
@@ -162,7 +20,7 @@ pub(crate) struct OpenFile {
 }
 
 impl OpenFile {
-    fn preview_target(&self, root: &Path) -> Option<crate::file_preview::Target> {
+    pub(crate) fn preview_target(&self, root: &Path) -> Option<crate::file_preview::Target> {
         if self.path.extension().is_some_and(|ext| {
             ["exe", "dmg", "pkg", "app"]
                 .iter()
@@ -179,37 +37,8 @@ impl OpenFile {
     }
 }
 
-impl gpui::EventEmitter<OpenFile> for TerminalView {}
-pub(crate) struct SendToChat {
-    pub label: String,
-    pub content: String,
-}
-impl gpui::EventEmitter<SendToChat> for TerminalView {}
-
-#[derive(Clone, Default)]
-pub(crate) struct TerminalHostContext {
-    pub(crate) quick_commands_enabled: bool,
-    pub(crate) quick_commands: Vec<(String, String)>,
-    pub(crate) ai_provider: Option<provider::Config>,
-}
-
-pub(crate) struct EditQuickCommand {
-    pub root: PathBuf,
-    pub prefill: String,
-    pub window: gpui::AnyWindowHandle,
-}
-impl gpui::EventEmitter<EditQuickCommand> for TerminalView {}
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        gpui::KeyBinding::new("ctrl-c", CopyOrInterrupt, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("ctrl-v", Paste, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("ctrl-shift-v", Paste, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("cmd-v", Paste, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("ctrl-shift-c", Copy, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("cmd-c", Copy, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("ctrl-k", AiTranslate, Some("ProjectTerminal")),
-        gpui::KeyBinding::new("cmd-k", AiTranslate, Some("ProjectTerminal")),
-    ]);
+    gpui_glint::components::bind_terminal_keys(cx);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -229,11 +58,10 @@ const TERMINAL_DIVIDER_HEIGHT: f32 = 5.;
 pub struct State {
     pub open: bool,
     pub bottom: bool,
-    terminals: HashMap<PathBuf, Entity<TerminalView>>,
-    finished: HashMap<PathBuf, Entity<TerminalView>>,
-    extra: HashMap<PathBuf, Vec<(usize, Entity<TerminalView>)>>,
-    active: HashMap<PathBuf, gpui::EntityId>,
-    next_number: usize,
+    pub(super) panels: HashMap<PathBuf, Entity<TerminalPanel>>,
+    pub(super) finished: HashMap<PathBuf, Entity<TerminalView>>,
+    ai_bars: HashMap<gpui::EntityId, Entity<ai_command::AiCommandBar>>,
+    live_tab_ids: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
     was_bottom_open: bool,
     bottom_closing_until: Option<std::time::Instant>,
     bottom_closing_task: Option<gpui::Task<()>>,
@@ -258,18 +86,176 @@ impl State {
             TERMINAL_DEFAULT_HEIGHT
         }
     }
+
+    pub(super) fn total_tab_count(&self, cx: &App) -> usize {
+        self.panels.values().map(|p| p.read(cx).tab_count()).sum()
+    }
+}
+
+pub(super) fn attach_agent_hooks(
+    terminal: &Entity<TerminalView>,
+    root: PathBuf,
+    host_weak: gpui::WeakEntity<AgentWorkspace>,
+    cx: &mut App,
+) {
+    let ai_bar = cx.new(|_| ai_command::AiCommandBar::new(terminal.downgrade(), root.clone()));
+    let ai_for_init = ai_bar.clone();
+    let term_id = terminal.entity_id();
+    let host_for_init = host_weak.clone();
+    cx.defer(move |cx| {
+        let _ = host_for_init.update(cx, |host, cx| {
+            let provider = host.catalog.terminal_current();
+            ai_for_init.update(cx, |bar, _| bar.set_provider(Some(provider)));
+            host.terminal_ui.ai_bars.insert(term_id, ai_for_init);
+        });
+    });
+
+    let ai_for_key = ai_bar.clone();
+    let host_for_key = host_weak.clone();
+    let ai_for_overlay = ai_bar.clone();
+    let host_for_menu = host_weak.clone();
+    let menu_root = root;
+
+    terminal.update(cx, |view, _| {
+        view.set_debug_selector("project-terminal-input");
+        view.set_key_interceptor(Some(std::rc::Rc::new(move |event, window, cx| {
+            let key = &event.keystroke;
+            if (key.modifiers.control || key.modifiers.platform)
+                && !key.modifiers.shift
+                && !key.modifiers.alt
+                && key.key == "k"
+            {
+                let provider = host_for_key
+                    .read_with(cx, |host, _| host.catalog.terminal_current())
+                    .ok();
+                ai_for_key.update(cx, |bar, cx| bar.trigger(provider, window, cx));
+                return true;
+            }
+            ai_for_key.update(cx, |bar, cx| bar.handle_key(event, window, cx))
+        })));
+        view.set_overlay_renderer(Some(std::rc::Rc::new(move |theme, _, cx| {
+            ai_for_overlay.update(cx, |bar, cx| bar.render_overlay(theme, cx))
+        })));
+        view.set_context_menu_builder(Some(std::rc::Rc::new(
+            move |info: &TerminalContextMenuInfo, term_entity: Entity<TerminalView>, cx: &App| {
+                let mut entries: Vec<PopupMenuEntry> = Vec::new();
+                if let Some(text) = &info.selected_text {
+                    let send_text = text.clone();
+                    let host = host_for_menu.clone();
+                    let project = menu_root.clone();
+                    entries.push(
+                        PopupMenuAction::new("terminal-ctx-send-to-chat", "发送到对话", move |_, cx| {
+                            let _ = host.update(cx, |this, cx| {
+                                this.send_context_to_chat_for(
+                                    Some(&project),
+                                    "终端输出.txt".into(),
+                                    send_text.clone(),
+                                    cx,
+                                );
+                            });
+                        })
+                        .into(),
+                    );
+                }
+
+                let ai_label = if cfg!(target_os = "macos") {
+                    "AI 转换为命令"
+                } else {
+                    "AI 转换为命令 (Ctrl+K)"
+                };
+                let ai_bar_entity = ai_bar.clone();
+                let host_ai = host_for_menu.clone();
+                let mut ai_action =
+                    PopupMenuAction::new("terminal-ctx-ai-translate", ai_label, move |window, cx| {
+                        let provider = host_ai
+                            .read_with(cx, |host, _| host.catalog.terminal_current())
+                            .ok();
+                        ai_bar_entity.update(cx, |bar, cx| bar.trigger(provider, window, cx));
+                    });
+                if cfg!(target_os = "macos") {
+                    ai_action = ai_action.command_key('k');
+                }
+                entries.push(ai_action.into());
+
+                let saved = host_for_menu
+                    .read_with(cx, |host, _| host.quick_commands_for_project(&menu_root))
+                    .unwrap_or_default();
+                entries.push(PopupMenuEntry::Separator);
+                entries.push(PopupMenuEntry::Heading("快捷指令".into()));
+                for (idx, (name, command)) in saved.into_iter().take(12).enumerate() {
+                    let target = term_entity.clone();
+                    let run_cmd = command.clone();
+                    entries.push(
+                        PopupMenuAction::new(
+                            format!("terminal-ctx-quick-run-{idx}"),
+                            name,
+                            move |_, cx| {
+                                target.update(cx, |view, cx| view.run_command(&run_cmd, cx));
+                            },
+                        )
+                        .detail(command)
+                        .into(),
+                    );
+                }
+                let single_line = info
+                    .selected_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.contains(['\0', '\n', '\r']))
+                    .map(str::to_owned);
+                let save_label = if single_line.is_some() {
+                    "保存为快捷指令…"
+                } else {
+                    "新建快捷指令…"
+                };
+                let prefill = single_line.unwrap_or_default();
+                let action_root = menu_root.clone();
+                let host_edit = host_for_menu.clone();
+                entries.push(
+                    PopupMenuAction::new("terminal-ctx-quick-save", save_label, move |window, cx| {
+                        let handle = window.window_handle();
+                        let root = action_root.clone();
+                        let prefill = prefill.clone();
+                        let host = host_edit.clone();
+                        cx.defer(move |cx| {
+                            let _ = cx.update_window(handle, |_, window, cx| {
+                                let _ = host.update(cx, |this, cx| {
+                                    this.edit_project_action_with_command(
+                                        root, prefill, window, cx,
+                                    );
+                                });
+                            });
+                        });
+                    })
+                    .into(),
+                );
+                entries
+            },
+        )));
+    });
+}
+
+pub(crate) fn create_agent_terminal(
+    root: PathBuf,
+    command: Option<String>,
+    host_weak: gpui::WeakEntity<AgentWorkspace>,
+    cx: &mut App,
+) -> Entity<TerminalView> {
+    let token = command
+        .as_ref()
+        .map(|_| format!("glint-action-{}", uuid::Uuid::new_v4()));
+    let launch = session::resolve_launch_config(&root, command.as_deref(), token.as_deref());
+    let terminal = cx.new(|cx| match launch {
+        Ok(cfg) => TerminalView::with_config(cfg, cx),
+        Err(err) => TerminalView::with_startup_error(root.clone(), err, cx),
+    });
+    attach_agent_hooks(&terminal, root, host_weak, cx);
+    terminal
 }
 
 mod ai_command;
-mod render;
 mod session;
-mod view;
 mod workspace;
 
 #[cfg(test)]
 mod tests;
-
-use ai_command::*;
-pub(crate) use session::output_color;
-use session::*;
-pub(crate) use view::TerminalView;

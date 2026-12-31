@@ -356,8 +356,11 @@ pub use settings_ui::{
 mod terminal;
 #[cfg(feature = "terminal")]
 pub use terminal::{
-    TERMINAL_KEY_CONTEXT, TerminalClear, TerminalColors, TerminalCopy, TerminalCopyOrInterrupt,
-    TerminalLaunchConfig, TerminalPanel, TerminalPanelConfig, TerminalPanelEvent, TerminalPaste,
-    TerminalShellConfig, TerminalStatus, TerminalToolbarContent, TerminalToolbarItem,
-    TerminalView, TerminalViewEvent, bind_terminal_keys, terminal_output_color,
+    TERMINAL_KEY_CONTEXT, TerminalClear, TerminalColors, TerminalContextMenuBuilder,
+    TerminalContextMenuInfo, TerminalCopy, TerminalCopyOrInterrupt, TerminalKeyInterceptor,
+    TerminalLaunchConfig, TerminalLaunchResolver, TerminalLineContext, TerminalOutputLink,
+    TerminalOverlayRenderer, TerminalPanel, TerminalPanelConfig, TerminalPanelEvent, TerminalPaste,
+    TerminalShellConfig, TerminalStatus, TerminalTabLimitChecker, TerminalToolbarContent,
+    TerminalToolbarItem, TerminalView, TerminalViewCustomizer, TerminalViewEvent,
+    bind_terminal_keys, task_completion_script, terminal_output_color,
 };

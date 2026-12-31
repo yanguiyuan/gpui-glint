@@ -1,7 +1,7 @@
 //! Multi-tab terminal container (`TerminalPanel`) with built-in PTY lifecycle and
 //! extensible top-right toolbar registration for custom icons and elements.
 
-use super::session::{TerminalLaunchConfig, TerminalShellConfig};
+use super::session::{TerminalLaunchConfig, TerminalShellConfig, next_completion_token};
 use super::view::{TerminalView, TerminalViewEvent};
 use crate::components::{ClosableTab, ClosableTabs, Icon, IconButton, Tooltip};
 use crate::theme::ThemePreset;
@@ -9,8 +9,20 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, Render, SharedString, Subscription, Window, div, prelude::*, px, rgb,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+/// Customizes how a [`TerminalPanel`] builds [`TerminalLaunchConfig`] for new tabs.
+///
+/// Arguments: `(working_directory, optional_command, optional_completion_token)`.
+pub type TerminalLaunchResolver =
+    Rc<dyn Fn(&Path, Option<&str>, Option<&str>) -> Result<TerminalLaunchConfig, String>>;
+
+/// Hook invoked whenever a [`TerminalPanel`] creates a new [`TerminalView`] entity.
+pub type TerminalViewCustomizer = Rc<dyn Fn(&Entity<TerminalView>, &mut App)>;
+
+/// Optional external limit check consulted before creating or attaching a new tab.
+pub type TerminalTabLimitChecker = Rc<dyn Fn(&App) -> bool>;
 
 /// Renderable content placed in [`TerminalPanel`]'s top-right toolbar area.
 #[derive(Clone)]
@@ -98,7 +110,7 @@ impl TerminalToolbarItem {
 }
 
 /// Configuration for [`TerminalPanel`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TerminalPanelConfig {
     pub working_directory: PathBuf,
     pub max_tabs: usize,
@@ -109,6 +121,9 @@ pub struct TerminalPanelConfig {
     pub launch_env: Vec<(String, String)>,
     pub shell: Option<TerminalShellConfig>,
     pub theme: Option<ThemePreset>,
+    pub launch_resolver: Option<TerminalLaunchResolver>,
+    pub view_customizer: Option<TerminalViewCustomizer>,
+    pub can_add_tab: Option<TerminalTabLimitChecker>,
 }
 
 impl Default for TerminalPanelConfig {
@@ -127,6 +142,9 @@ impl Default for TerminalPanelConfig {
             launch_env: Vec::new(),
             shell: None,
             theme: None,
+            launch_resolver: None,
+            view_customizer: None,
+            can_add_tab: None,
         }
     }
 }
@@ -223,38 +241,35 @@ impl TerminalPanel {
         }
     }
 
-    fn build_launch_config(&self, command: Option<String>) -> TerminalLaunchConfig {
+    fn build_launch_config(&self, command: Option<&str>) -> Result<TerminalLaunchConfig, String> {
+        if let Some(resolver) = &self.config.launch_resolver {
+            let token = command.map(|_| next_completion_token());
+            let mut cfg = resolver(
+                &self.config.working_directory,
+                command,
+                token.as_deref(),
+            )?;
+            if cfg.completion_token.is_none() {
+                cfg.completion_token = token;
+            }
+            for (k, v) in &self.config.launch_env {
+                cfg.env.push((k.clone(), v.clone()));
+            }
+            return Ok(cfg);
+        }
         let mut cfg = TerminalLaunchConfig::new(self.config.working_directory.clone());
-        cfg.command = command;
+        cfg.command = command.map(str::to_owned);
         cfg.env = self.config.launch_env.clone();
         cfg.shell = self.config.shell.clone();
-        cfg
+        Ok(cfg)
     }
 
-    fn spawn_tab(
-        &mut self,
-        label: SharedString,
-        command: Option<String>,
-        window: Option<&mut Window>,
+    fn subscribe_tab_view(
+        &self,
+        view: &Entity<TerminalView>,
         cx: &mut Context<Self>,
-    ) -> Option<u64> {
-        if self.tabs.len() >= self.config.max_tabs.max(1) {
-            cx.emit(TerminalPanelEvent::MaxTabsReached {
-                limit: self.config.max_tabs.max(1),
-            });
-            return None;
-        }
-        let launch = self.build_launch_config(command);
-        let theme_override = self.config.theme;
-        let view = cx.new(|cx| {
-            let mut terminal = TerminalView::with_config(launch, cx);
-            if theme_override.is_some() {
-                terminal.set_theme(theme_override, cx);
-            }
-            terminal
-        });
-        let tab_id = view.entity_id().as_u64();
-        let sub = cx.subscribe(&view, |_, _, event: &TerminalViewEvent, cx| match event {
+    ) -> Subscription {
+        cx.subscribe(view, |_, _, event: &TerminalViewEvent, cx| match event {
             TerminalViewEvent::StatusChanged => {
                 cx.emit(TerminalPanelEvent::StatusChanged);
                 cx.notify();
@@ -268,7 +283,59 @@ impl TerminalPanel {
                     line: *line,
                 });
             }
+        })
+    }
+
+    fn can_open_another_tab(&self, cx: &App) -> bool {
+        self.tabs.len() < self.config.max_tabs.max(1)
+            && self
+                .config
+                .can_add_tab
+                .as_ref()
+                .is_none_or(|check| check(cx))
+    }
+
+    fn spawn_tab(
+        &mut self,
+        label: SharedString,
+        command: Option<String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if !self.can_open_another_tab(cx) {
+            cx.emit(TerminalPanelEvent::MaxTabsReached {
+                limit: self.config.max_tabs.max(1),
+            });
+            return None;
+        }
+        let launch_result = self.build_launch_config(command.as_deref());
+        let theme_override = self.config.theme;
+        let working_dir = self.config.working_directory.clone();
+        let view = cx.new(|cx| {
+            let mut terminal = match launch_result {
+                Ok(launch) => TerminalView::with_config(launch, cx),
+                Err(error) => TerminalView::with_startup_error(working_dir, error, cx),
+            };
+            if theme_override.is_some() {
+                terminal.set_theme(theme_override, cx);
+            }
+            terminal
         });
+        if let Some(customizer) = self.config.view_customizer.clone() {
+            customizer(&view, cx);
+        }
+        self.push_tab_entry(label, view, window, cx)
+    }
+
+    fn push_tab_entry(
+        &mut self,
+        label: SharedString,
+        view: Entity<TerminalView>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let tab_id = view.entity_id().as_u64();
+        let sub = self.subscribe_tab_view(&view, cx);
         self.tabs.push(TerminalTabEntry {
             id: tab_id,
             label,
@@ -285,6 +352,61 @@ impl TerminalPanel {
         });
         cx.notify();
         Some(tab_id)
+    }
+
+    /// Attaches an externally created [`TerminalView`] (e.g. a completed or action session)
+    /// into this panel as a tab.
+    pub fn attach_tab(
+        &mut self,
+        label: impl Into<SharedString>,
+        view: Entity<TerminalView>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let id = view.entity_id().as_u64();
+        if self.tabs.iter().any(|t| t.id == id) {
+            self.select_tab(id, window, cx);
+            return Some(id);
+        }
+        self.push_tab_entry(label.into(), view, window, cx)
+    }
+
+    /// Removes a tab by ID and returns its [`TerminalView`] entity, optionally stopping its PTY.
+    pub fn detach_tab(
+        &mut self,
+        tab_id: u64,
+        stop: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalView>> {
+        let index = self.tabs.iter().position(|t| t.id == tab_id)?;
+        let removed = self.tabs.remove(index);
+        if stop {
+            removed.view.update(cx, |v, cx| v.stop(cx));
+        }
+        cx.emit(TerminalPanelEvent::TabClosed { tab_id });
+
+        if self.tabs.is_empty() {
+            self.active_tab_id = None;
+            if let Some(window) = window {
+                window.focus(&self.focus, cx);
+            }
+            cx.emit(TerminalPanelEvent::ActiveTabChanged { tab_id: None });
+            cx.emit(TerminalPanelEvent::AllTabsClosed);
+        } else if self.active_tab_id == Some(tab_id) {
+            let next_idx = index.min(self.tabs.len() - 1);
+            let next_id = self.tabs[next_idx].id;
+            let next_view = self.tabs[next_idx].view.clone();
+            self.active_tab_id = Some(next_id);
+            if let Some(window) = window {
+                window.focus(&next_view.read(cx).focus_handle(cx), cx);
+            }
+            cx.emit(TerminalPanelEvent::ActiveTabChanged {
+                tab_id: Some(next_id),
+            });
+        }
+        cx.notify();
+        Some(removed.view)
     }
 
     pub fn new_tab(
@@ -336,33 +458,7 @@ impl TerminalPanel {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.tabs.iter().position(|t| t.id == tab_id) else {
-            return;
-        };
-        let removed = self.tabs.remove(index);
-        removed.view.update(cx, |v, cx| v.stop(cx));
-        cx.emit(TerminalPanelEvent::TabClosed { tab_id });
-
-        if self.tabs.is_empty() {
-            self.active_tab_id = None;
-            if let Some(window) = window {
-                window.focus(&self.focus, cx);
-            }
-            cx.emit(TerminalPanelEvent::ActiveTabChanged { tab_id: None });
-            cx.emit(TerminalPanelEvent::AllTabsClosed);
-        } else if self.active_tab_id == Some(tab_id) {
-            let next_idx = index.min(self.tabs.len() - 1);
-            let next_id = self.tabs[next_idx].id;
-            let next_view = self.tabs[next_idx].view.clone();
-            self.active_tab_id = Some(next_id);
-            if let Some(window) = window {
-                window.focus(&next_view.read(cx).focus_handle(cx), cx);
-            }
-            cx.emit(TerminalPanelEvent::ActiveTabChanged {
-                tab_id: Some(next_id),
-            });
-        }
-        cx.notify();
+        let _ = self.detach_tab(tab_id, true, window, cx);
     }
 
     pub fn close_active_tab(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -444,6 +540,39 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.register_toolbar_item(TerminalToolbarItem::custom(id, render_fn), cx);
+    }
+
+    pub fn set_toolbar_items(
+        &mut self,
+        items: Vec<TerminalToolbarItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toolbar_items.clear();
+        for item in items {
+            let seq = self.next_toolbar_seq;
+            self.next_toolbar_seq = self.next_toolbar_seq.saturating_add(1);
+            self.toolbar_items.push(RegisteredToolbarEntry { item, seq });
+        }
+        self.toolbar_items.sort_by_key(|e| (e.item.order, e.seq));
+        cx.notify();
+    }
+
+    pub fn clear_toolbar_items(&mut self, cx: &mut Context<Self>) {
+        if !self.toolbar_items.is_empty() {
+            self.toolbar_items.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn tabs(&self) -> Vec<(u64, SharedString, Entity<TerminalView>)> {
+        self.tabs
+            .iter()
+            .map(|t| (t.id, t.label.clone(), t.view.clone()))
+            .collect()
+    }
+
+    pub fn first_tab_view(&self) -> Option<Entity<TerminalView>> {
+        self.tabs.first().map(|t| t.view.clone())
     }
 
     pub fn unregister_toolbar_item(&mut self, id: &str, cx: &mut Context<Self>) -> bool {

@@ -57,6 +57,8 @@ pub struct TerminalLaunchConfig {
     pub command: Option<String>,
     pub env: Vec<(String, String)>,
     pub shell: Option<TerminalShellConfig>,
+    pub completion_token: Option<String>,
+    pub disable_local_path_links: bool,
 }
 
 impl TerminalLaunchConfig {
@@ -81,6 +83,25 @@ impl TerminalLaunchConfig {
         self.shell = Some(shell);
         self
     }
+
+    pub fn completion_token(mut self, token: impl Into<String>) -> Self {
+        self.completion_token = Some(token.into());
+        self
+    }
+
+    pub fn disable_local_path_links(mut self, disabled: bool) -> Self {
+        self.disable_local_path_links = disabled;
+        self
+    }
+}
+
+/// Snapshot of the current logical terminal line and preceding context lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalLineContext {
+    pub current_line: String,
+    pub preedit: String,
+    pub preceding_lines: Vec<String>,
+    pub shell_label: String,
 }
 
 /// Resolved terminal palette matching a [`ThemePreset`].
@@ -297,7 +318,9 @@ fn enriched_unix_path() -> String {
     parts.join(":")
 }
 
-fn task_script(command: &str, token: &str, powershell: bool) -> String {
+/// Wraps `command` so the PTY emits a title completion marker carrying the exit code
+/// and waits for acknowledgement before exiting (preventing truncated tail output on ConPTY).
+pub fn task_completion_script(command: &str, token: &str, powershell: bool) -> String {
     if powershell {
         format!(
             "& {{ {command} }}; $glintExit = if ($?) {{ if ($null -ne $LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 0 }} }} else {{ if ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }} }}; [Console]::Write([char]27 + ']2;{token}:' + $glintExit + [char]7); $null = [Console]::ReadLine(); exit $glintExit"
@@ -307,6 +330,11 @@ fn task_script(command: &str, token: &str, powershell: bool) -> String {
             "(\n{command}\n); glint_exit=$?; printf '\\033]2;{token}:%s\\007' \"$glint_exit\"; IFS= read -r glint_ack; exit \"$glint_exit\""
         )
     }
+}
+
+pub(super) fn next_completion_token() -> String {
+    let seq = COMPLETION_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("glint-term-{}-{seq}", std::process::id())
 }
 
 fn build_shell_options(
@@ -349,7 +377,7 @@ fn build_shell_options(
         if let Some(bash) = candidates.into_iter().find(|path| path.is_file()) {
             let mut args = vec!["-i".into()];
             if let Some((command, token)) = command_pair {
-                args.extend(["-c".into(), task_script(command, token, false)]);
+                args.extend(["-c".into(), task_completion_script(command, token, false)]);
             }
             options.shell = Some(tty::Shell::new(bash.to_string_lossy().into_owned(), args));
             options.env.insert("CHERE_INVOKING".into(), "1".into());
@@ -358,7 +386,7 @@ fn build_shell_options(
         } else {
             let mut args = vec!["-NoLogo".into()];
             if let Some((command, token)) = command_pair {
-                args.extend(["-Command".into(), task_script(command, token, true)]);
+                args.extend(["-Command".into(), task_completion_script(command, token, true)]);
             }
             options.shell = Some(tty::Shell::new("powershell.exe".into(), args));
             "PowerShell".to_owned()
@@ -372,7 +400,7 @@ fn build_shell_options(
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
             options.shell = Some(tty::Shell::new(
                 shell,
-                vec!["-lic".into(), task_script(command, token, false)],
+                vec!["-lic".into(), task_completion_script(command, token, false)],
             ));
         }
         "Shell".to_owned()
@@ -485,10 +513,10 @@ impl TerminalSession {
             cell_width: CELL_W as u16,
             cell_height: CELL_H as u16,
         };
-        let completion = config.command.as_ref().map(|_| {
-            let seq = COMPLETION_SEQ.fetch_add(1, Ordering::Relaxed);
-            format!("glint-term-{}-{seq}", std::process::id())
-        });
+        let completion = config
+            .completion_token
+            .clone()
+            .or_else(|| config.command.as_ref().map(|_| next_completion_token()));
         let listener = SessionListener {
             wake,
             sender: Arc::new(OnceLock::new()),
@@ -568,6 +596,47 @@ impl TerminalSession {
     pub(super) fn exit_code(&self) -> Option<i32> {
         *self.listener.exit_code.lock().unwrap()
     }
+
+    pub(super) fn capture_line_context(&self, preedit: &str) -> TerminalLineContext {
+        let term = self.term.lock();
+        let cursor = term.grid().cursor.point;
+        let snapshot = terminal_line_snapshot(&term, cursor);
+        let first_row = snapshot
+            .cells
+            .first()
+            .map(|(pt, _)| pt.line.0)
+            .unwrap_or(cursor.line.0);
+        let columns = term.columns();
+        let topmost = term.topmost_line().0;
+        let start_row = (first_row - 3).max(topmost);
+        let mut preceding_lines = Vec::new();
+        for row in start_row..first_row {
+            let mut text = String::new();
+            for col in 0..columns {
+                let cell = &term.grid()[Line(row)][Column(col)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                text.push(cell.c);
+                if let Some(chars) = cell.zerowidth() {
+                    text.extend(chars);
+                }
+            }
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                preceding_lines.push(trimmed.to_owned());
+            }
+        }
+        TerminalLineContext {
+            current_line: snapshot.text,
+            preedit: preedit.to_owned(),
+            preceding_lines,
+            shell_label: self.label.clone(),
+        }
+    }
 }
 
 pub(super) struct TerminalLine {
@@ -642,8 +711,9 @@ pub(super) fn terminal_line_snapshot<T: EventListener>(
     }
 }
 
+/// Resolved clickable output link inside terminal text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum OutputLink {
+pub enum TerminalOutputLink {
     File { path: PathBuf, line: Option<usize> },
     Url(String),
 }
@@ -858,12 +928,16 @@ pub(super) fn resolve_output_target(
     text: &str,
     offset: usize,
     root: &Path,
-) -> Option<(OutputLink, Range<usize>)> {
+    allow_local_paths: bool,
+) -> Option<(TerminalOutputLink, Range<usize>)> {
     if let Some((url, range)) = resolve_output_url(text, offset) {
-        return Some((OutputLink::Url(url), range));
+        return Some((TerminalOutputLink::Url(url), range));
+    }
+    if !allow_local_paths {
+        return None;
     }
     resolve_output_link(text, offset, root)
-        .map(|(path, range, line)| (OutputLink::File { path, line }, range))
+        .map(|(path, range, line)| (TerminalOutputLink::File { path, line }, range))
 }
 
 /// Encodes a GPUI key name and modifier state into terminal VT/ANSI input bytes.

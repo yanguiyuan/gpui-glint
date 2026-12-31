@@ -1,11 +1,13 @@
 //! Standalone native PTY terminal view component (`TerminalView`).
 
 use super::session::{
-    CELL_H, FONT_SIZE, OutputLink, TerminalColors, TerminalLaunchConfig, TerminalSession,
-    key_bytes, resolve_color, resolve_output_target, terminal_font, terminal_line_snapshot,
-    terminal_logical_line,
+    CELL_H, FONT_SIZE, TerminalColors, TerminalLaunchConfig, TerminalLineContext,
+    TerminalOutputLink, TerminalSession, key_bytes, resolve_color, resolve_output_target,
+    terminal_font, terminal_line_snapshot, terminal_logical_line,
 };
-use crate::components::{ContextMenu, PopupMenuAction, PopupMenuEntry, open_context_popup};
+use crate::components::{
+    BackgroundTaskState, ContextMenu, PopupMenuAction, PopupMenuEntry, open_context_popup,
+};
 use crate::theme::ThemePreset;
 use alacritty_terminal::{
     event_loop::Msg,
@@ -15,15 +17,17 @@ use alacritty_terminal::{
     term::{TermMode, cell::Flags},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, FontWeight, IntoElement, KeyBinding,
-    MouseButton, Pixels, Point, Render, SharedString, Subscription, Task, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb, rgb_to_hsla, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, IntoElement,
+    KeyBinding, MouseButton, Pixels, Point, Render, SharedString, Subscription, Task, TextAlign,
+    TextRun, UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb, rgb_to_hsla,
+    size,
 };
 use std::{
     collections::HashSet,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 gpui::actions!(
@@ -91,10 +95,29 @@ pub enum TerminalViewEvent {
     OpenFile { path: PathBuf, line: Option<usize> },
 }
 
+/// Context passed to a custom [`TerminalContextMenuBuilder`] when opening the terminal menu.
+#[derive(Clone, Debug)]
+pub struct TerminalContextMenuInfo {
+    pub working_directory: PathBuf,
+    pub selected_text: Option<String>,
+    pub resolved_link: Option<TerminalOutputLink>,
+}
+
+/// Extends the terminal's built-in right-click menu with host-specific entries.
+pub type TerminalContextMenuBuilder =
+    Rc<dyn Fn(&TerminalContextMenuInfo, Entity<TerminalView>, &App) -> Vec<PopupMenuEntry>>;
+
+/// Intercepts terminal key events before built-in VT handling. Return `true` to consume.
+pub type TerminalKeyInterceptor = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App) -> bool>;
+
+/// Renders an optional overlay element above the terminal canvas.
+pub type TerminalOverlayRenderer =
+    Rc<dyn Fn(ThemePreset, &mut Window, &mut App) -> Option<AnyElement>>;
+
 struct TerminalContextMenuState {
     window_id: gpui::WindowId,
     position: Point<Pixels>,
-    resolved: Option<OutputLink>,
+    resolved: Option<TerminalOutputLink>,
     selected: Option<String>,
 }
 
@@ -103,6 +126,7 @@ pub struct TerminalView {
     config: TerminalLaunchConfig,
     working_dir: PathBuf,
     theme_override: Option<ThemePreset>,
+    debug_selector: SharedString,
     font: Font,
     configured_font: SharedString,
     cell_width: f32,
@@ -122,6 +146,9 @@ pub struct TerminalView {
     hover_revision: u64,
     hover_task: Option<Task<()>>,
     context_menu: Option<TerminalContextMenuState>,
+    context_menu_builder: Option<TerminalContextMenuBuilder>,
+    key_interceptor: Option<TerminalKeyInterceptor>,
+    overlay_renderer: Option<TerminalOverlayRenderer>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -144,6 +171,26 @@ impl TerminalView {
             .or_else(|| std::env::current_dir().ok())
             .or_else(crate::paths::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
+        Self::create_inner(config, working_dir, None, cx)
+    }
+
+    /// Creates a terminal view displaying `error` immediately when launch config resolution failed.
+    pub fn with_startup_error(
+        working_directory: impl Into<PathBuf>,
+        error: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let working_dir = working_directory.into();
+        let config = TerminalLaunchConfig::new(working_dir.clone());
+        Self::create_inner(config, working_dir, Some(error.into()), cx)
+    }
+
+    fn create_inner(
+        config: TerminalLaunchConfig,
+        working_dir: PathBuf,
+        initial_error: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let configured_font = crate::code_font::family();
         let (font, cell_width) = terminal_font(cx.text_system(), &configured_font);
         let command_output = config.command.is_some();
@@ -160,6 +207,7 @@ impl TerminalView {
             config,
             working_dir,
             theme_override: None,
+            debug_selector: "glint-terminal-view".into(),
             font,
             configured_font,
             cell_width,
@@ -167,7 +215,7 @@ impl TerminalView {
             _theme_sub,
             focus: cx.focus_handle(),
             _session_task: None,
-            error: None,
+            error: initial_error,
             preedit: String::new(),
             bounds: Bounds::default(),
             dragging: false,
@@ -179,8 +227,13 @@ impl TerminalView {
             hover_revision: 0,
             hover_task: None,
             context_menu: None,
+            context_menu_builder: None,
+            key_interceptor: None,
+            overlay_renderer: None,
         };
-        view.spawn_session(cx);
+        if view.error.is_none() {
+            view.spawn_session(cx);
+        }
         view
     }
 
@@ -259,6 +312,97 @@ impl TerminalView {
 
     pub fn shell_label(&self) -> Option<&str> {
         self.session.as_ref().map(|s| s.label.as_str())
+    }
+
+    pub fn set_debug_selector(&mut self, selector: impl Into<SharedString>) {
+        self.debug_selector = selector.into();
+    }
+
+    pub fn set_context_menu_builder(&mut self, builder: Option<TerminalContextMenuBuilder>) {
+        self.context_menu_builder = builder;
+    }
+
+    pub fn set_key_interceptor(&mut self, interceptor: Option<TerminalKeyInterceptor>) {
+        self.key_interceptor = interceptor;
+    }
+
+    pub fn set_overlay_renderer(&mut self, renderer: Option<TerminalOverlayRenderer>) {
+        self.overlay_renderer = renderer;
+    }
+
+    pub fn clear_preedit(&mut self, cx: &mut Context<Self>) {
+        if !self.preedit.is_empty() {
+            self.preedit.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn prompt_context(&self) -> Option<TerminalLineContext> {
+        self.session
+            .as_ref()
+            .map(|s| s.capture_line_context(&self.preedit))
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.stop_requested
+    }
+
+    pub fn is_session_ready(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn cell_width(&self) -> f32 {
+        self.cell_width
+    }
+
+    pub fn font(&self) -> &Font {
+        &self.font
+    }
+
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    pub fn theme(&self, cx: &App) -> ThemePreset {
+        self.resolved_theme(cx)
+    }
+
+    pub fn screen_text(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| {
+                s.term
+                    .lock()
+                    .grid()
+                    .display_iter()
+                    .map(|cell| cell.c)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn columns(&self) -> usize {
+        self.session
+            .as_ref()
+            .map(|s| s.term.lock().columns())
+            .unwrap_or(0)
+    }
+
+    pub fn background_task_state(&self) -> BackgroundTaskState {
+        if self.is_running() {
+            BackgroundTaskState::Running
+        } else if self.stop_requested {
+            BackgroundTaskState::Cancelled
+        } else if self.completed_successfully() {
+            BackgroundTaskState::Completed
+        } else if matches!(
+            self.status(),
+            TerminalStatus::Failed(_) | TerminalStatus::StartError(_)
+        ) {
+            BackgroundTaskState::Failed
+        } else {
+            BackgroundTaskState::Finished
+        }
     }
 
     pub fn set_theme(&mut self, theme: Option<ThemePreset>, cx: &mut Context<Self>) {
@@ -439,6 +583,12 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        if let Some(interceptor) = self.key_interceptor.clone()
+            && interceptor(event, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if !self.preedit.is_empty() {
             cx.propagate();
             return;
@@ -512,16 +662,17 @@ impl TerminalView {
         let pt = self.grid_point(position);
         let (text, offset) = terminal_logical_line(&session.term.lock(), pt);
         let root = self.working_dir.clone();
+        let allow_local = !self.config.disable_local_path_links;
         let work = cx
             .background_executor()
-            .spawn(async move { resolve_output_target(&text, offset, &root) });
+            .spawn(async move { resolve_output_target(&text, offset, &root, allow_local) });
         cx.spawn(async move |weak, cx| {
             if let Some((link, _)) = work.await {
                 match link {
-                    OutputLink::Url(url) => {
+                    TerminalOutputLink::Url(url) => {
                         let _ = cx.update(|cx| cx.open_url(&url));
                     }
-                    OutputLink::File { path, line } => {
+                    TerminalOutputLink::File { path, line } => {
                         let _ = weak.update(cx, |_, cx| {
                             cx.emit(TerminalViewEvent::OpenFile { path, line });
                         });
@@ -534,8 +685,11 @@ impl TerminalView {
 
     fn build_context_menu_entries(
         weak: gpui::WeakEntity<Self>,
-        resolved: Option<OutputLink>,
+        working_directory: &Path,
+        resolved: Option<TerminalOutputLink>,
         selected: Option<String>,
+        extra_builder: Option<&TerminalContextMenuBuilder>,
+        cx: &App,
     ) -> Vec<PopupMenuEntry> {
         let mut items: Vec<PopupMenuEntry> = Vec::new();
         let close = |entity: &gpui::WeakEntity<Self>, cx: &mut App| {
@@ -544,7 +698,7 @@ impl TerminalView {
                 cx.notify();
             });
         };
-        if let Some(OutputLink::Url(url)) = resolved {
+        if let Some(TerminalOutputLink::Url(url)) = &resolved {
             let open_url = url.clone();
             let entity = weak.clone();
             items.push(
@@ -554,7 +708,7 @@ impl TerminalView {
                 })
                 .into(),
             );
-            let copy_url = url;
+            let copy_url = url.clone();
             let entity = weak.clone();
             items.push(
                 PopupMenuAction::new("glint-term-copy-url", "复制链接", move |_, cx| {
@@ -563,7 +717,7 @@ impl TerminalView {
                 })
                 .into(),
             );
-        } else if let Some(OutputLink::File { path, line }) = resolved {
+        } else if let Some(TerminalOutputLink::File { path, line }) = &resolved {
             let reveal_path = path.clone();
             let entity = weak.clone();
             items.push(
@@ -578,6 +732,7 @@ impl TerminalView {
                 .into(),
             );
             let emit_path = path.clone();
+            let line = *line;
             let entity = weak.clone();
             items.push(
                 PopupMenuAction::new("glint-term-open-file", "在编辑器中打开", move |_, cx| {
@@ -592,7 +747,7 @@ impl TerminalView {
                 })
                 .into(),
             );
-            let copy_path = crate::paths::display_path(&path);
+            let copy_path = crate::paths::display_path(path);
             let entity = weak.clone();
             items.push(
                 PopupMenuAction::new("glint-term-copy-path", "复制路径", move |_, cx| {
@@ -602,15 +757,16 @@ impl TerminalView {
                 .into(),
             );
         }
-        if let Some(text) = selected {
+        if let Some(text) = &selected {
             if !items.is_empty() {
                 items.push(PopupMenuEntry::Separator);
             }
+            let copy_text = text.clone();
             let entity = weak.clone();
             items.push(
                 PopupMenuAction::new("glint-term-copy", "复制", move |_, cx| {
                     close(&entity, cx);
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
                 })
                 .into(),
             );
@@ -640,6 +796,18 @@ impl TerminalView {
             })
             .into(),
         );
+        if let (Some(builder), Some(view)) = (extra_builder, weak.upgrade()) {
+            let info = TerminalContextMenuInfo {
+                working_directory: working_directory.to_path_buf(),
+                selected_text: selected,
+                resolved_link: resolved,
+            };
+            let extra_items = builder(&info, view, cx);
+            if !extra_items.is_empty() {
+                items.push(PopupMenuEntry::Separator);
+                items.extend(extra_items);
+            }
+        }
         items.push(PopupMenuEntry::Separator);
         let entity = weak.clone();
         items.push(
@@ -685,17 +853,24 @@ impl TerminalView {
             (line_snapshot, selected)
         };
         let root = self.working_dir.clone();
+        let allow_local = !self.config.disable_local_path_links;
+        let extra_builder = self.context_menu_builder.clone();
         let handle = window.window_handle();
+        let resolve_root = root.clone();
         let work = cx.background_executor().spawn(async move {
-            line_snapshot.and_then(|(text, offset)| resolve_output_target(&text, offset, &root))
+            line_snapshot
+                .and_then(|(text, offset)| resolve_output_target(&text, offset, &resolve_root, allow_local))
         });
         cx.spawn(async move |weak, cx| {
             let resolved = work.await.map(|(link, _)| link);
             let _ = cx.update_window(handle, |_, window, cx| {
                 let items = Self::build_context_menu_entries(
                     weak.clone(),
+                    &root,
                     resolved.clone(),
                     selected.clone(),
+                    extra_builder.as_ref(),
+                    cx,
                 );
                 if !open_context_popup(items, position, window, cx) {
                     let window_id = window.window_handle().window_id();
@@ -721,8 +896,11 @@ impl TerminalView {
         }
         let items = Self::build_context_menu_entries(
             cx.weak_entity(),
+            &self.working_dir,
             state.resolved.clone(),
             state.selected.clone(),
+            self.context_menu_builder.as_ref(),
+            cx,
         );
         let theme = self.resolved_theme(cx);
         let weak_dismiss = cx.entity().downgrade();
@@ -768,6 +946,7 @@ impl TerminalView {
         };
         let snapshot = terminal_line_snapshot(&session.term.lock(), pt);
         let root = self.working_dir.clone();
+        let allow_local = !self.config.disable_local_path_links;
         let revision = self.hover_revision;
         self.hover_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
@@ -776,9 +955,12 @@ impl TerminalView {
             let cells = cx
                 .background_executor()
                 .spawn(async move {
-                    let Some((_, range)) =
-                        resolve_output_target(&snapshot.text, snapshot.offset, &root)
-                    else {
+                    let Some((_, range)) = resolve_output_target(
+                        &snapshot.text,
+                        snapshot.offset,
+                        &root,
+                        allow_local,
+                    ) else {
                         return HashSet::new();
                     };
                     snapshot
@@ -939,15 +1121,21 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = TerminalColors::for_theme(self.resolved_theme(cx));
+        let theme = self.resolved_theme(cx);
+        let colors = TerminalColors::for_theme(theme);
         let context_menu = self.context_menu_view(window, cx);
+        let overlay = self
+            .overlay_renderer
+            .clone()
+            .and_then(|render_fn| render_fn(theme, window, cx));
+        let selector = self.debug_selector.clone();
         let input = cx.entity();
         let paint = input.clone();
         let focus = self.focus.clone();
 
         div()
-            .id("glint-terminal-view")
-            .debug_selector(|| "glint-terminal-view".into())
+            .id(selector.clone())
+            .debug_selector(move || selector.to_string())
             .relative()
             .size_full()
             .min_h_0()
@@ -1067,6 +1255,7 @@ impl Render for TerminalView {
                 .flex_1()
                 .min_h_0(),
             )
+            .children(overlay)
             .children(context_menu)
     }
 }

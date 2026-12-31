@@ -314,7 +314,12 @@ impl AgentWorkspace {
         } else if let Some(root) = id.strip_prefix("action:") {
             self.focus_background_project(std::path::Path::new(root), cx);
             if let Some((_, terminal)) = self.project_action_terminal(std::path::Path::new(root)) {
-                self.select_terminal_tab(root.into(), terminal.entity_id());
+                self.select_terminal_tab_in(
+                    std::path::Path::new(root),
+                    terminal.entity_id(),
+                    Some(window),
+                    cx,
+                );
             }
             opened = true;
             self.page = crate::Page::Chat;
@@ -335,7 +340,12 @@ impl AgentWorkspace {
             {
                 self.focus_background_project(root, cx);
             }
-            self.restore_completed_terminal(root);
+            if let Some(finished) = self.terminal_ui.finished.remove(root) {
+                let panel = self.ensure_terminal_panel(root.to_path_buf(), cx);
+                panel.update(cx, |p, cx| {
+                    p.attach_tab("终端 1", finished, Some(window), cx);
+                });
+            }
             self.open_project_terminal(window, cx);
             opened = true;
         } else if let Some(id) = id.strip_prefix("command:") {
