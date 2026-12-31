@@ -32,7 +32,7 @@ flowchart TD
 | M2 | 进行中（契约、命令鉴权与资源打开已接线） | 通过资源标识定位文件和请求，切换工作区不串写结果 |
 | M3 | 进行中（核心 Tab 模型、关闭协商与 API RequestItem 已落地） | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
 | H | 进行中（无 UI 引擎已接管非流式执行） | 同一请求经 GUI 与无界面入口得到等价结果 |
-| M4 | 待开发 | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
+| M4 | 进行中（递归分屏树、Dock/ToolWindow 与跨窗移交协议已落地） | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
 | M5 | 首版后 | 数据库、Web、Agent、Git 等通过统一贡献接入 |
 | M6 | 后续评估 | 外部扩展可独立启停和失败隔离，发行版可裁剪 |
 
@@ -105,9 +105,10 @@ flowchart TD
 
 ## 7. M4 分屏树与工具窗口
 
-- [ ] 先把现有双栏映射为单叶或双叶 PaneNode，再开放递归上下和左右分屏。拖动尺寸限制在可见区域，空叶自动合并。
-- [ ] 实现 Dock、ToolWindow 和停靠持久化，先迁集合、历史、终端与 Git 日志。工具窗口切换时保留状态，关闭进程需单独确认。
-- [ ] 跨窗口移动采用先建立目标、再移交实体、最后释放原位置的顺序。WebView 移交前隐藏原生子窗口，失败时恢复原归属。
+- [x] 在 [glint-workbench-core/src/split_tree.rs](../crates/glint-workbench-core/src/split_tree.rs) 实现递归 `PaneNode` / `SplitTree`（支持现有双栏映射、左右/上下递归嵌套分屏、可视区域比例钳制、空叶自动合并且根至少保留 1 个 Pane、叶子交换与 `SnapshotNode` 导出），并已接入 `PlatformHostState` 与 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 递归渲染。
+- [x] 在 [glint-platform/src/dock.rs](../crates/glint-platform/src/dock.rs) 与 [glint-workbench-core/src/dock.rs](../crates/glint-workbench-core/src/dock.rs) 落地 `ToolWindowHandle`/`ToolWindowRegistry`、`DockState` 与 `DockLayout`（左/右/底停靠、尺寸钳制、隐藏保留会话、跨侧移动不重建视图、运行中进程关闭确认、`DockSnapshot` 持久化与恢复），并在 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 渲染停靠面板。
+- [x] 在 [glint-workbench-core/src/handoff.rs](../crates/glint-workbench-core/src/handoff.rs) 实现 `CrossWindowHandoff` 协议（先隐藏原生子窗口、再建立目标、移交实体、最后释放原位置，失败自动回滚并恢复原生可见性）。
+- [ ] 将具体业务工具窗口（集合、历史、终端、Git 日志）迁入 `DockLayout`，并补齐分屏树拖拽调节交互与多 DPI 实机回归。
 
 **验收**　在不同 DPI 的窗口间拖拽、移动焦点和工具窗口。测试失败回滚、重启恢复、单栏交换、隐藏工具、原生浮层和重复挂载。空工作区与已恢复工作区都能打开首个 Item。
 

@@ -4,8 +4,10 @@
 use crate::Workbench;
 use crate::items::PendingClosePrompt;
 use glint_platform::item::{CloseAction, ItemHandle};
+use glint_platform::snapshot::{DockSide, SplitAxis};
 use glint_platform::workspace::ItemId;
 use glint_workbench_core::pane::{CloseOutcome, ClosePlan, ConfirmClosePlan, OpenMode, PaneId};
+use glint_workbench_core::split_tree::PaneNode;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px, rgb,
@@ -109,18 +111,37 @@ fn apply_close_outcome(this: &mut Workbench, outcome: CloseOutcome, cx: &mut Con
     cx.notify();
 }
 
-/// Render the active `TabWorkspace` pane (TabBar + active item view) when at least one
+/// Render the recursive `SplitTree` + visible Left/Right/Bottom `DockLayout` when at least one
 /// heterogeneous item is open; returns `None` so legacy route rendering remains untouched.
 pub(super) fn render_active_tab_workspace(
     this: &Workbench,
     theme: ThemePreset,
     cx: &mut Context<Workbench>,
 ) -> Option<AnyElement> {
-    let pane_id = this.platform.tabs.active_pane_id();
-    let pane = this.platform.tabs.pane(pane_id)?;
-    let active_item = pane.active_item()?;
-    let active_view = active_item.view();
-    let tab_bar = render_tab_bar(pane_id, pane, theme, cx);
+    let has_open_items = this
+        .platform
+        .tabs
+        .panes()
+        .iter()
+        .any(|pane| !pane.is_empty());
+    if !has_open_items {
+        return None;
+    }
+
+    let center = render_split_node(this, this.platform.split_tree.root(), theme, cx);
+    let left_dock = render_dock_panel(this, DockSide::Left, theme, cx);
+    let right_dock = render_dock_panel(this, DockSide::Right, theme, cx);
+    let bottom_dock = render_dock_panel(this, DockSide::Bottom, theme, cx);
+
+    let middle_row = div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .children(left_dock)
+        .child(div().flex_1().min_w_0().min_h_0().child(center))
+        .children(right_dock);
 
     Some(
         div()
@@ -128,8 +149,186 @@ pub(super) fn render_active_tab_workspace(
             .flex()
             .flex_col()
             .min_h_0()
-            .child(tab_bar)
-            .child(div().flex_1().min_h_0().size_full().child(active_view))
+            .child(middle_row)
+            .children(bottom_dock)
+            .into_any_element(),
+    )
+}
+
+fn render_split_node(
+    this: &Workbench,
+    node: &PaneNode,
+    theme: ThemePreset,
+    cx: &mut Context<Workbench>,
+) -> AnyElement {
+    let p = theme.palette();
+    match node {
+        PaneNode::Leaf(pane_id) => {
+            let Some(pane) = this.platform.tabs.pane(*pane_id) else {
+                return div().size_full().into_any_element();
+            };
+            let tab_bar = render_tab_bar(*pane_id, pane, theme, cx);
+            let body = pane
+                .active_item()
+                .map(|item| item.view().into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child("空白分屏")
+                        .into_any_element()
+                });
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .min_w_0()
+                .child(tab_bar)
+                .child(div().flex_1().min_h_0().min_w_0().size_full().child(body))
+                .into_any_element()
+        }
+        PaneNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let first_el = render_split_node(this, first, theme, cx);
+            let second_el = render_split_node(this, second, theme, cx);
+            let first_weight = (*ratio).clamp(0.15, 0.85);
+            let second_weight = (1.0 - first_weight).max(0.15);
+            match axis {
+                SplitAxis::Horizontal => div()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_grow(1.)
+                            .flex_basis(gpui::relative(first_weight))
+                            .min_w_0()
+                            .h_full()
+                            .child(first_el),
+                    )
+                    .child(div().w(px(1.)).h_full().flex_shrink_0().bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .flex_grow(1.)
+                            .flex_basis(gpui::relative(second_weight))
+                            .min_w_0()
+                            .h_full()
+                            .child(second_el),
+                    )
+                    .into_any_element(),
+                SplitAxis::Vertical => div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_grow(1.)
+                            .flex_basis(gpui::relative(first_weight))
+                            .min_h_0()
+                            .w_full()
+                            .child(first_el),
+                    )
+                    .child(div().h(px(1.)).w_full().flex_shrink_0().bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .flex_grow(1.)
+                            .flex_basis(gpui::relative(second_weight))
+                            .min_h_0()
+                            .w_full()
+                            .child(second_el),
+                    )
+                    .into_any_element(),
+            }
+        }
+    }
+}
+
+fn render_dock_panel(
+    this: &Workbench,
+    side: DockSide,
+    theme: ThemePreset,
+    cx: &mut Context<Workbench>,
+) -> Option<AnyElement> {
+    let dock = this.platform.docks.dock(side);
+    let handle = this.platform.docks.active_handle(side)?;
+    let title = handle.title(cx);
+    let view = handle.view();
+    let p = theme.palette();
+
+    let header = div()
+        .w_full()
+        .h(px(30.))
+        .px(px(10.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .bg(rgb(p.panel))
+        .border_b_1()
+        .border_color(rgb(p.border))
+        .text_size(px(11.5))
+        .text_color(rgb(p.text_muted))
+        .child(title)
+        .child(
+            div()
+                .id(("dock-hide", side as usize))
+                .size(px(18.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                .on_click(cx.listener(move |wb, _, _, cx| {
+                    wb.platform.docks.hide_dock(side);
+                    cx.notify();
+                }))
+                .child(Icon::Close.render(10.)),
+        );
+
+    let panel = match side {
+        DockSide::Left => div()
+            .w(px(dock.size))
+            .h_full()
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(rgb(p.border)),
+        DockSide::Right => div()
+            .w(px(dock.size))
+            .h_full()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(p.border)),
+        DockSide::Bottom => div()
+            .h(px(dock.size))
+            .w_full()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(p.border)),
+    };
+
+    Some(
+        panel
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .bg(rgb(p.surface))
+            .child(header)
+            .child(div().flex_1().min_h_0().min_w_0().child(view))
             .into_any_element(),
     )
 }

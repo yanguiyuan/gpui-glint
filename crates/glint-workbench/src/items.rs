@@ -10,9 +10,11 @@ use glint_api::request_item::{
 };
 use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenerRegistry, ResourceId};
-use glint_platform::snapshot::SnapshotItem;
+use glint_platform::snapshot::{CURRENT_SNAPSHOT_VERSION, LayoutSnapshot, SnapshotItem, SplitAxis};
 use glint_platform::workspace::{ItemId, WindowId, WorkspaceId, WorkspaceSession};
+use glint_workbench_core::dock::DockLayout;
 use glint_workbench_core::pane::{CloseOutcome, PaneId, TabWorkspace};
+use glint_workbench_core::split_tree::SplitTree;
 use gpui::{AnyView, App, AppContext, SharedString};
 
 #[allow(dead_code)]
@@ -36,6 +38,8 @@ pub(crate) struct PlatformHostState {
     pub workspace_session: WorkspaceSession,
     pub openers: OpenerRegistry<OpenRouteAction>,
     pub tabs: TabWorkspace,
+    pub split_tree: SplitTree,
+    pub docks: DockLayout,
     #[allow(dead_code)]
     pub item_registry: ItemRegistry,
     pub pending_close: Option<PendingClosePrompt>,
@@ -50,13 +54,43 @@ impl PlatformHostState {
         let workspace_session = WorkspaceSession::new(workspace, window_id);
         let openers = resources::build_openers();
         let tabs = TabWorkspace::new();
+        let split_tree = SplitTree::single(tabs.active_pane_id());
+        let docks = DockLayout::new();
         let item_registry = build_item_registry();
         Self {
             workspace_session,
             openers,
             tabs,
+            split_tree,
+            docks,
             item_registry,
             pending_close: None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn split_active_pane(&mut self, axis: SplitAxis) -> Option<PaneId> {
+        let active = self.tabs.active_pane_id();
+        let next = self.tabs.create_pane();
+        if self.split_tree.split_pane(active, axis, next) {
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn capture_layout_snapshot(
+        &self,
+        hidden_nav_ids: Vec<String>,
+        cx: &App,
+    ) -> LayoutSnapshot {
+        LayoutSnapshot {
+            version: CURRENT_SNAPSHOT_VERSION,
+            workspace: Some(self.workspace_session.epoch().workspace.as_str().to_owned()),
+            center: self.split_tree.to_snapshot(&self.tabs, cx),
+            docks: self.docks.to_snapshots(),
+            hidden_nav_ids,
         }
     }
 
@@ -432,6 +466,17 @@ mod tests {
             host.apply_close_outcome(cancelled, cx);
             assert!(host.pending_close.is_none());
             assert_eq!(host.tabs.pane(pane_id).unwrap().len(), 1);
+
+            // Split active pane vertically and capture v2 LayoutSnapshot.
+            let bottom_pane = host
+                .split_active_pane(SplitAxis::Vertical)
+                .expect("vertical split succeeds");
+            assert_eq!(host.split_tree.leaf_count(), 2);
+            let snapshot = host.capture_layout_snapshot(Vec::new(), cx);
+            assert_eq!(snapshot.version, CURRENT_SNAPSHOT_VERSION);
+            assert_eq!(snapshot.docks.len(), 3);
+            assert!(host.split_tree.collapse_pane(bottom_pane));
+            assert_eq!(host.split_tree.leaf_count(), 1);
         });
     }
 }

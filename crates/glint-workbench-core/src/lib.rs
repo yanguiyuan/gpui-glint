@@ -1,5 +1,8 @@
 //! Window-local view ownership. No knowledge of routes or built-in feature crates.
+pub mod dock;
+pub mod handoff;
 pub mod pane;
+pub mod split_tree;
 
 use gpui::{AnyView, App, Entity};
 use std::collections::HashMap;
