@@ -139,6 +139,7 @@ impl Workbench {
                     || self.customizer_open
                     || self.rail_menu.is_some()
                     || self.secondary_picker.is_some()
+                    || self.platform.pending_close.is_some()
                     || self.switcher.read(cx).is_open(),
             };
             web.update(cx, |web, cx| web.set_host_state(state, cx));

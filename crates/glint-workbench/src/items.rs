@@ -12,7 +12,7 @@ use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenerRegistry, ResourceId};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WindowId, WorkspaceId, WorkspaceSession};
-use glint_workbench_core::pane::TabWorkspace;
+use glint_workbench_core::pane::{CloseOutcome, PaneId, TabWorkspace};
 use gpui::{AnyView, App, AppContext, SharedString};
 
 #[allow(dead_code)]
@@ -21,15 +21,24 @@ pub const LEGACY_ROUTE_ITEM_TYPE: &str = "legacy.route";
 #[allow(dead_code)]
 pub const MARKDOWN_DOCUMENT_ITEM_TYPE: &str = "markdown.document";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingClosePrompt {
+    pub pane_id: PaneId,
+    pub item_id: ItemId,
+    pub title: SharedString,
+    pub resource: Option<ResourceId>,
+    pub error: Option<String>,
+}
+
 /// Aggregates window-scoped platform host contracts so `Workbench` stays below
 /// the `xtask` host-field limit while adopting M2/M3 runtime subsystems.
 pub(crate) struct PlatformHostState {
     pub workspace_session: WorkspaceSession,
     pub openers: OpenerRegistry<OpenRouteAction>,
-    #[allow(dead_code)]
     pub tabs: TabWorkspace,
     #[allow(dead_code)]
     pub item_registry: ItemRegistry,
+    pub pending_close: Option<PendingClosePrompt>,
 }
 
 impl PlatformHostState {
@@ -47,6 +56,60 @@ impl PlatformHostState {
             openers,
             tabs,
             item_registry,
+            pending_close: None,
+        }
+    }
+
+    pub(crate) fn apply_close_outcome(&mut self, outcome: CloseOutcome, cx: &App) {
+        match outcome {
+            CloseOutcome::Closed(_) | CloseOutcome::Cancelled(_) | CloseOutcome::NotFound => {
+                self.pending_close = None;
+            }
+            CloseOutcome::NeedsConfirmation {
+                pane_id,
+                item_id,
+                title,
+                resource,
+            } => {
+                self.pending_close = Some(PendingClosePrompt {
+                    pane_id,
+                    item_id,
+                    title,
+                    resource,
+                    error: None,
+                });
+            }
+            CloseOutcome::SaveFailed {
+                pane_id,
+                item_id,
+                error,
+            } => {
+                if let Some(existing) = &mut self.pending_close
+                    && existing.pane_id == pane_id
+                    && existing.item_id == item_id
+                {
+                    existing.error = Some(error.to_string());
+                } else {
+                    let title = self
+                        .tabs
+                        .pane(pane_id)
+                        .and_then(|pane| pane.item(item_id))
+                        .map(|item| item.title(cx))
+                        .unwrap_or_else(|| "未命名".into());
+                    let resource = self
+                        .tabs
+                        .pane(pane_id)
+                        .and_then(|pane| pane.item(item_id))
+                        .and_then(|item| item.resource().cloned());
+                    self.pending_close = Some(PendingClosePrompt {
+                        pane_id,
+                        item_id,
+                        title,
+                        resource,
+                        error: Some(error.to_string()),
+                    });
+                }
+            }
         }
     }
 }
@@ -286,6 +349,89 @@ mod tests {
             };
             assert_eq!(outcome, CloseOutcome::Closed(legacy_id));
             assert!(host.tabs.pane(left).unwrap().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn close_confirmation_prompt_tracks_needs_confirmation_save_error_and_cancel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use glint_platform::item::{CloseAction, SaveError};
+        use glint_workbench_core::pane::ConfirmClosePlan;
+
+        let (mut host, pane_id, item_id) = cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+            let pane_id = host.tabs.active_pane_id();
+            let draft = cx.new(|_| {
+                let mut model = RequestDraftModel::new(
+                    WorkspaceId::new("demo").unwrap(),
+                    "req-dirty",
+                    "Create Order",
+                    "POST",
+                    "https://api.example.com/orders",
+                );
+                model.mark_edited("POST", "https://api.example.com/orders");
+                model
+            });
+            let item_id = host.tabs.allocate_item_id();
+            let item = Box::new(ApiRequestItem::new(
+                item_id,
+                draft,
+                RequestExecutionSlot::new(),
+                cx,
+            ));
+            host.tabs
+                .open_in_pane(pane_id, item, OpenMode::ReuseExisting);
+            (host, pane_id, item_id)
+        });
+
+        let decision = cx
+            .update(|cx| {
+                let ClosePlan::Pending(task) = host.tabs.begin_close(pane_id, item_id, cx) else {
+                    panic!("dirty item should negotiate close");
+                };
+                task
+            })
+            .await;
+
+        cx.update(|cx| {
+            let outcome = host.tabs.finish_prepare_close(pane_id, item_id, decision);
+            host.apply_close_outcome(outcome, cx);
+            let prompt = host.pending_close.as_ref().expect("prompt should be shown");
+            assert_eq!(prompt.item_id, item_id);
+            assert_eq!(prompt.title.as_ref(), "Create Order");
+            assert!(prompt.error.is_none());
+
+            // Simulate a save failure: prompt stays open with error message, tab stays open.
+            let failed = host.tabs.finish_save_close(
+                pane_id,
+                item_id,
+                Err(SaveError::Io("permission denied".into())),
+            );
+            host.apply_close_outcome(failed, cx);
+            let prompt = host
+                .pending_close
+                .as_ref()
+                .expect("prompt stays open on error");
+            assert!(
+                prompt
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("permission denied")
+            );
+            assert_eq!(host.tabs.pane(pane_id).unwrap().len(), 1);
+
+            // Cancel clears prompt and keeps tab open.
+            let ConfirmClosePlan::Immediate(cancelled) =
+                host.tabs
+                    .begin_confirm_close(pane_id, item_id, CloseAction::Cancel, cx)
+            else {
+                panic!("cancel is immediate");
+            };
+            host.apply_close_outcome(cancelled, cx);
+            assert!(host.pending_close.is_none());
+            assert_eq!(host.tabs.pane(pane_id).unwrap().len(), 1);
         });
     }
 }

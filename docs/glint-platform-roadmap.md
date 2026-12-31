@@ -86,8 +86,8 @@ flowchart TD
 
 - [x] 在 [glint-platform/src/item.rs](../crates/glint-platform/src/item.rs) 落地 `ItemHandle`、`ItemRegistry`、`CloseAction`/`CloseDecision` 与 `SaveError`，在 [glint-workbench-core/src/pane.rs](../crates/glint-workbench-core/src/pane.rs) 实现异构 `Pane` 与 `TabWorkspace`（MRU 焦点恢复、置顶/拖拽排序、跨栏移动保留 `ItemId` 与视图状态、共享文档仅最后一个脏视图触发关闭提示、保存失败保留视图），并在 [items.rs](../crates/glint-workbench/src/items.rs) 聚合 `PlatformHostState` 与 `LegacyRouteItem` / `MarkdownResourceItem` 适配器接入 `Workbench`。
 - [x] 在 [glint-api/src/request_item_ui.rs](../crates/glint-api/src/request_item_ui.rs) 实现 `RequestDraftModel`、`RequestItemView`、`RequestExecutionSlot` 与 `ApiRequestItem`（草稿、执行实例与视图选择分离；复制视图分配新 `ItemId` 共享草稿；`glint-http` 执行、取消、轨迹与历史记录单次写入）。
-- [ ] 将 `Workbench` 渲染层 TabBar 切换到 `PlatformHostState::tabs`，并打通 API 集合/历史双击直接打开 `ApiRequestItem` 与独立 `ApiView` 兼容回退。
-- [ ] 补齐主窗关闭时的跨 Pane 脏文档合并提示与 `Ctrl+Enter` 按当前聚焦 Item 分发。
+- [x] 将 `Workbench` 渲染层 TabBar 与脏文档关闭确认弹窗（[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs)）接入 `PlatformHostState::tabs`，支持点击切换并恢复 `FocusHandle`、保存/不保存/取消与保存失败错误提示，并同步原生 WebView 遮挡状态；无打开 Tab 时无缝回退至原有路由视图。
+- [ ] 打通 API 集合/历史双击直接打开 `ApiRequestItem`、主窗关闭时的跨 Pane 脏文档合并提示与 `Ctrl+Enter` 按当前聚焦 Item 分发。
 
 **验收**　同栏混排文档与请求，拖拽后输入和撤销记录仍在。保存失败、取消关闭、重复打开、关闭活动 Tab、最后一个 Tab 关闭和多窗口恢复均覆盖。按 Ctrl + Enter 只触发当前视图。
 

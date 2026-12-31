@@ -23,6 +23,7 @@ mod shell;
 mod split_view;
 mod state;
 mod switcher;
+mod tab_bar_ui;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, EventEmitter,
@@ -482,7 +483,11 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::AnimationExt as _;
-        let content = if let Some(sec_route) = self.panes.secondary {
+        let theme = self.theme(cx);
+        let content =
+            if let Some(tab_workspace) = tab_bar_ui::render_active_tab_workspace(self, theme, cx) {
+            tab_workspace
+        } else if let Some(sec_route) = self.panes.secondary {
             self.render_split_view(sec_route, cx)
         } else if matches!(self.panes.primary, Route::Web) {
             self.render_pane_content(Route::Web, cx)
@@ -507,10 +512,15 @@ impl Render for Workbench {
             .then(|| self.switcher.update(cx, |p, cx| p.overlay(cx)))
             .flatten();
 
-        let theme = self.theme(cx);
         let customizer_overlay = self
             .customizer_open
             .then(|| switcher::render_rail_customizer(&self.hidden_nav_ids, theme, cx));
+
+        let close_confirm_overlay = self
+            .platform
+            .pending_close
+            .as_ref()
+            .map(|prompt| tab_bar_ui::render_close_confirm_modal(prompt, theme, cx));
 
         let rail_menu_overlay = self.rail_menu.map(|(route, position)| {
             let is_popped = self.popouts.contains_key(&route.module());
@@ -598,7 +608,14 @@ impl Render for Workbench {
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.secondary_picker.is_some() {
+                    if this.platform.pending_close.is_some() {
+                        tab_bar_ui::confirm_close_tab(
+                            this,
+                            glint_platform::item::CloseAction::Cancel,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    } else if this.secondary_picker.is_some() {
                         this.close_secondary_picker(cx);
                         cx.stop_propagation();
                     } else if this.rail_menu.is_some() {
@@ -615,6 +632,7 @@ impl Render for Workbench {
             .children(customizer_overlay)
             .children(rail_menu_overlay)
             .children(secondary_picker_overlay)
+            .children(close_confirm_overlay)
     }
 }
 
