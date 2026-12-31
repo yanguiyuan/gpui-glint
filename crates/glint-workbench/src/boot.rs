@@ -145,7 +145,7 @@ impl WorkbenchHost {
         api.update(cx, |api, cx| api.flush(cx));
         #[cfg(feature = "markdown")]
         {
-            let markdown = app.read(cx).markdown.clone();
+            let markdown = app.read(cx).views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown);
             markdown.as_ref().is_none_or(|md| md.update(cx, |md, cx| md.flush(cx)))
         }
         #[cfg(not(feature = "markdown"))]

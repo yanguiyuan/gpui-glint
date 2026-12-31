@@ -23,7 +23,7 @@ impl Workbench {
                     self.set_route_and_persist(Route::Api(self.api.read(cx).page()), false, cx);
                 } else if let Some(id) = id.strip_prefix("apps/") {
                     self.dispatch(Action::Navigate(Route::Apps), window, cx);
-                    if let Some(apps) = &self.apps {
+                    if let Some(apps) = self.views.get::<glint_app::Applications>(ModuleKind::Apps) {
                         apps.update(cx, |page, cx| page.focus_background_task(id, cx));
                     }
                 } else if let Some(id) = id.strip_prefix("agent/") {
@@ -157,149 +157,7 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn ensure_db(&mut self, cx: &mut Context<Self>) -> Entity<glint_db::DbWorkspace> {
-        if let Some(db) = &self.db {
-            return db.clone();
-        }
-        let shell = self.make_module_shell(ModuleKind::Db, cx);
-        let is_split = self.panes.secondary.is_some();
-        let db = cx.new(|cx| {
-            let mut db = glint_db::DbWorkspace::hosted(shell, cx);
-            db.set_host_split_pane(is_split, cx);
-            db
-        });
-        self.db = Some(db.clone());
-        db
-    }
-
-    pub(super) fn ensure_req(&mut self, cx: &mut Context<Self>) -> Entity<glint_req::ReqWorkspace> {
-        if let Some(req) = &self.req {
-            return req.clone();
-        }
-        let workbench = cx.entity().downgrade();
-        let workbench_for_plugins = workbench.clone();
-        let agent_handle = self.agent.clone();
-        let shell = self.make_module_shell(ModuleKind::Requirements, cx);
-        let host_ref = self.plugin_host.read(cx);
-        let providers = host_ref.requirements_provider_plugins();
-        let enrichers = host_ref.requirements_enricher_plugins();
-        let req = cx.new(|cx| {
-            let mut req = glint_req::ReqWorkspace::hosted(shell, cx);
-            req.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
-                let _ = workbench.update(cx, |this, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                        window,
-                        cx,
-                    );
-                });
-                agent_handle.update(cx, |agent, cx| {
-                    agent.attach_document_context(&title, &content, window, cx);
-                });
-            }));
-            req.set_open_plugins(std::rc::Rc::new(move |window, cx| {
-                let _ = workbench_for_plugins.update(cx, |this, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Plugins),
-                        window,
-                        cx,
-                    );
-                });
-            }));
-            req.sync_managed_plugins(providers, cx);
-            req.sync_managed_enrichers(enrichers, cx);
-            req
-        });
-        self.req = Some(req.clone());
-        req
-    }
-
-    pub(super) fn ensure_review(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<glint_review::ReviewWorkspace> {
-        if let Some(review) = &self.review {
-            return review.clone();
-        }
-        struct WorkbenchReviewBridge {
-            workbench: gpui::WeakEntity<Workbench>,
-            agent: Entity<glint_agent::AgentWorkspace>,
-        }
-        impl glint_review::ReviewAgentBridge for WorkbenchReviewBridge {
-            fn active_project_root(&self, cx: &App) -> Option<std::path::PathBuf> {
-                self.agent.read(cx).active_browser_project_root(cx)
-            }
-
-            fn available_review_models(&self, cx: &App) -> Vec<glint_review::ReviewModelOption> {
-                self.agent
-                    .read(cx)
-                    .available_review_models()
-                    .into_iter()
-                    .map(|(value, label, short_label)| glint_review::ReviewModelOption {
-                        value,
-                        label,
-                        short_label,
-                    })
-                    .collect()
-            }
-
-            fn complete_review_prompt(
-                &self,
-                req: glint_review::ReviewLlmRequest,
-                cx: &App,
-            ) -> Result<glint_ide::async_job::Job<glint_review::ReviewLlmResponse>, String> {
-                let inner = self
-                    .agent
-                    .read(cx)
-                    .complete_oneshot_with_options(
-                        req.system_prompt,
-                        req.user_prompt,
-                        req.model_override,
-                        req.thinking,
-                    )?;
-                glint_ide::async_job::Job::start(async move {
-                    let (content, model_used) = inner.result().await?;
-                    Ok(glint_review::ReviewLlmResponse {
-                        content,
-                        model_used,
-                    })
-                })
-            }
-
-            fn send_finding_to_agent(
-                &self,
-                repo_root: Option<std::path::PathBuf>,
-                title: String,
-                content: String,
-                window: &mut Window,
-                cx: &mut App,
-            ) {
-                let target_page = if repo_root.is_some() {
-                    glint_agent::Page::Projects
-                } else {
-                    glint_agent::Page::Chat
-                };
-                let _ = self.workbench.update(cx, |this, cx| {
-                    if this.panes.primary != Route::Agent(target_page) {
-                        this.dispatch(Action::Navigate(Route::Agent(target_page)), window, cx);
-                    }
-                });
-                self.agent.update(cx, |agent, cx| {
-                    agent.attach_project_review_context(repo_root, &title, &content, window, cx);
-                });
-            }
-        }
-
-        let workbench = cx.entity().downgrade();
-        let agent = self.agent.clone();
-        let shell = self.make_module_shell(ModuleKind::Review, cx);
-        let bridge: glint_review::ReviewAgentBridgeHandle =
-            std::rc::Rc::new(WorkbenchReviewBridge { workbench, agent });
-        let review = cx.new(|cx| {
-            let mut review = glint_review::ReviewWorkspace::hosted(shell, cx);
-            review.set_bridge(bridge, cx);
-            review
-        });
+    fn subscribe_review(&mut self, review: Entity<glint_review::ReviewWorkspace>, cx: &mut Context<Self>) {
         let sub = cx.observe(&review, |this, _, cx| {
             // Refresh Projects page status bar badge (`代码审查 · 扫描中` / count).
             this.agent.update(cx, |_, cx| cx.notify());
@@ -377,7 +235,7 @@ impl Workbench {
                 }
                 glint_review::ReviewEvent::OpenToolManager { tool_name } => {
                     this.set_route_and_persist(Route::Apps, true, cx);
-                    let apps = this.ensure_apps(cx);
+                    let apps = this.module_entity::<glint_app::Applications>(ModuleKind::Apps, cx);
                     apps.update(cx, |apps, cx| {
                         apps.focus_tool_query(tool_name, cx);
                     });
@@ -394,8 +252,6 @@ impl Workbench {
         );
         self._subscriptions.push(sub);
         self._subscriptions.push(event_sub);
-        self.review = Some(review.clone());
-        review
     }
 
     pub(super) fn sync_review_model_options(&mut self, cx: &mut Context<Self>) {
@@ -423,7 +279,7 @@ impl Workbench {
                 view.clear_model_if_provider_missing(&valid_ids, cx);
             });
         }
-        if let Some(review) = self.review.clone() {
+        if let Some(review) = self.views.get::<glint_review::ReviewWorkspace>(ModuleKind::Review) {
             review.update(cx, |review, cx| {
                 review.reload_ai_config(cx);
             });
@@ -447,7 +303,7 @@ impl Workbench {
             &view,
             |this, _, event: &glint_review::ReviewSettingsEvent, cx| {
                 let glint_review::ReviewSettingsEvent::ConfigChanged(cfg) = event;
-                if let Some(review) = this.review.clone() {
+                if let Some(review) = this.views.get::<glint_review::ReviewWorkspace>(ModuleKind::Review) {
                     review.update(cx, |review, cx| {
                         review.set_ai_config(cfg.clone(), cx);
                     });
@@ -460,14 +316,7 @@ impl Workbench {
         view
     }
 
-    pub(super) fn ensure_settings(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<settings_ui::SettingsWorkspace> {
-        if let Some(existing) = &self.settings {
-            return existing.clone();
-        }
-        let shell = self.make_module_shell(ModuleKind::Settings, cx);
+    fn register_settings(&mut self, settings: Entity<settings_ui::SettingsWorkspace>, cx: &mut Context<Self>) {
         let review_settings = self.ensure_review_settings(cx);
         let agent = self.agent.clone();
         let vault = self.vault.clone();
@@ -480,8 +329,7 @@ impl Workbench {
                 });
             });
         });
-        let settings = cx.new(|cx| {
-            let mut ws = settings_ui::SettingsWorkspace::new(Some(shell), cx);
+        settings.update(cx, |ws, cx| {
             ws.register(
                 Box::new(glint_agent::AgentSettingsContributor::new(agent)),
                 cx,
@@ -497,10 +345,7 @@ impl Workbench {
                 Box::new(glint_vault::VaultSettingsContributor::new(vault)),
                 cx,
             );
-            ws
         });
-        self.settings = Some(settings.clone());
-        settings
     }
 
     pub(super) fn open_settings_section(
@@ -508,7 +353,7 @@ impl Workbench {
         section_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let settings = self.ensure_settings(cx);
+        let settings = self.module_entity::<settings_ui::SettingsWorkspace>(ModuleKind::Settings, cx);
         if let Some(id) = section_id {
             settings.update(cx, |ws, cx| ws.select_section(id, None, cx));
         }
@@ -517,44 +362,15 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn resolve_web_tweaks(&self, cx: &App) -> Vec<glint_web::model::WebTweakSpec> {
-        self.plugin_host
-            .read(cx)
-            .web_tweak_plugins()
-            .into_iter()
-            .map(|t| glint_web::model::WebTweakSpec {
-                plugin_id: t.plugin_id,
-                contribution_id: t.contribution_id,
-                title: t.title,
-                app_ids: t.app_ids,
-                url_patterns: t.url_patterns,
-                hide_selectors: t.hide_selectors,
-                css: t.css,
-                js: t.js,
-                allowed_script_hosts: t.allowed_script_hosts,
-                settings: t.settings,
-                toolbar_actions: t
-                    .toolbar_actions
-                    .into_iter()
-                    .map(|a| glint_web::model::WebTweakToolbarAction {
-                        id: a.id,
-                        title: a.title,
-                        icon: a.icon,
-                    })
-                    .collect(),
-            })
-            .collect()
-    }
-
     pub(super) fn sync_web_tweaks(&self, cx: &mut Context<Self>) {
-        if let Some(web) = &self.web {
-            let tweaks = self.resolve_web_tweaks(cx);
+        if let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) {
+            let tweaks = application::web_tweaks(self.plugin_host.read(cx));
             web.update(cx, |web, cx| web.sync_managed_tweaks(tweaks, cx));
         }
     }
 
     pub(super) fn sync_web_sidebars(&mut self, cx: &mut Context<Self>) {
-        let Some(web) = self.web.clone() else {
+        let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) else {
             return;
         };
         let specs = self.plugin_host.read(cx).web_sidebar_plugins();
@@ -640,7 +456,7 @@ impl Workbench {
             }));
             agent.set_project_changed_handler(std::rc::Rc::new(move |project_root, cx| {
                 let _ = weak_for_project_switch.update(cx, |this, cx| {
-                    if let Some(review) = this.review.clone() {
+                    if let Some(review) = this.views.get::<glint_review::ReviewWorkspace>(ModuleKind::Review) {
                         review.update(cx, |review, cx| {
                             review.set_repo_root(project_root, cx);
                         });
@@ -660,7 +476,7 @@ impl Workbench {
                             .update(cx, |agent, cx| agent.set_bottom_review_open(false, cx));
                         return;
                     }
-                    let review = this.ensure_review(cx);
+                    let review = this.module_entity::<glint_review::ReviewWorkspace>(ModuleKind::Review, cx);
                     review.update(cx, |review, cx| {
                         review.reload_ai_config(cx);
                         if let Some(root) = project_root {
@@ -787,7 +603,7 @@ impl Workbench {
 
         match spec.target {
             glint_api::EditorActionTarget::Web => {
-                let web = self.ensure_web(cx);
+                let web = self.module_entity::<glint_web::WebWorkspace>(ModuleKind::Web, cx);
                 self.set_route_and_persist(Route::Web, true, cx);
                 web.update(cx, |web, cx| {
                     web.receive_prompt(spec.app_id.as_deref(), prompt, cx);
@@ -807,102 +623,42 @@ impl Workbench {
         }
     }
 
-    pub(super) fn ensure_plugins(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<glint_plugin_host::PluginWorkspace> {
-        if let Some(page) = &self.plugins_page {
-            return page.clone();
+    // Hook up cross-feature interactions once, after the view is in the registry.
+    pub(super) fn on_module_mounted(&mut self, kind: ModuleKind, cx: &mut Context<Self>) {
+        match kind {
+            ModuleKind::Db => {
+                let split = self.panes.secondary.is_some();
+                if let Some(db) = self.views.get::<glint_db::DbWorkspace>(kind) {
+                    db.update(cx, |db, cx| db.set_host_split_pane(split, cx));
+                }
+            }
+            ModuleKind::Review => {
+                if let Some(review) = self.views.get::<glint_review::ReviewWorkspace>(kind) {
+                    self.subscribe_review(review, cx);
+                }
+            }
+            ModuleKind::Settings => {
+                if let Some(settings) = self.views.get::<settings_ui::SettingsWorkspace>(kind) {
+                    self.register_settings(settings, cx);
+                }
+            }
+            ModuleKind::Apps => {
+                if let (Some(tasks), Some(apps)) = (
+                    self.task_menu_slot.get(),
+                    self.views.get::<glint_app::Applications>(kind),
+                ) {
+                    tasks.update(cx, |tasks, cx| tasks.set_apps(apps, cx));
+                }
+            }
+            ModuleKind::Web => {
+                self.synced_web_sidebars.clear();
+                self.sync_web_sidebars(cx);
+            }
+            #[cfg(feature = "markdown")]
+            ModuleKind::Markdown => application::markdown::connect(self, cx),
+            _ => {}
         }
-        let shell = self.make_module_shell(ModuleKind::Plugins, cx);
-        let extensions = glint_api::ApiView::plugin_manager_extensions(&self.api);
-        let host = self.plugin_host.clone();
-        let page = cx.new(|cx| {
-            let mut ws = glint_plugin_host::PluginWorkspace::new(host, extensions, cx);
-            ws.set_host_shell(shell);
-            ws.set_show_agent_approval(true);
-            ws
-        });
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            let page_owner = page.downgrade();
-            let panel = cx.new(|cx| {
-                desktop_adapter::Panel::new(
-                    self.agent.clone(),
-                    (
-                        include_bytes!("../adapters/dsh-pet/adapter.json"),
-                        include_bytes!("../adapters/dsh-pet/bootstrap.cjs"),
-                    ),
-                    move |open, cx| {
-                        let _ =
-                            page_owner.update(cx, |ws, cx| ws.set_host_plugin_detail(open, cx));
-                    },
-                    cx,
-                )
-            });
-            page.update(cx, |ws, _| ws.set_host_plugin_panel(panel.into()));
-        }
-        self.plugins_page = Some(page.clone());
-        page
     }
-
-    pub(super) fn ensure_apps(&mut self, cx: &mut Context<Self>) -> Entity<glint_app::Applications> {
-        if let Some(apps) = &self.apps {
-            return apps.clone();
-        }
-        let shell = self.make_module_shell(ModuleKind::Apps, cx);
-        let tools = self.plugin_host.read(cx).managed_app_plugins();
-        let active_project = self.agent.read(cx).active_project_path();
-        let apps = cx.new(|cx| glint_app::Applications::new(shell, tools, cx));
-        apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
-        if let Some(tasks) = self.task_menu_slot.get() {
-            tasks.update(cx, |tasks, cx| tasks.set_apps(apps.clone(), cx));
-        }
-        self.apps = Some(apps.clone());
-        apps
-    }
-
-    pub(super) fn ensure_web(&mut self, cx: &mut Context<Self>) -> Entity<glint_web::WebWorkspace> {
-        if let Some(web) = &self.web {
-            return web.clone();
-        }
-        let workbench = cx.entity().downgrade();
-        let workbench_for_plugins = workbench.clone();
-        let agent_handle = self.agent.clone();
-        let shell = self.make_module_shell(ModuleKind::Web, cx);
-        let tweaks = self.resolve_web_tweaks(cx);
-        let web = cx.new(|cx| {
-            let mut web = glint_web::WebWorkspace::hosted(shell, cx);
-            web.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
-                let _ = workbench.update(cx, |this, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                        window,
-                        cx,
-                    );
-                });
-                agent_handle.update(cx, |agent, cx| {
-                    agent.attach_document_context(&title, &content, window, cx);
-                });
-            }));
-            web.set_open_plugins(std::rc::Rc::new(move |window, cx| {
-                let _ = workbench_for_plugins.update(cx, |this, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Plugins),
-                        window,
-                        cx,
-                    );
-                });
-            }));
-            web.sync_managed_tweaks(tweaks, cx);
-            web
-        });
-        self.web = Some(web.clone());
-        self.synced_web_sidebars.clear();
-        self.sync_web_sidebars(cx);
-        web
-    }
-
     pub(super) fn open_markdown_files(
         &mut self,
         paths: Vec<std::path::PathBuf>,

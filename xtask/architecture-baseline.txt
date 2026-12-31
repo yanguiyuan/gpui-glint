@@ -24,7 +24,6 @@ host-fields glint-agent/src/lib.rs AgentWorkspace 89
 host-fields glint-api/src/api_ui.rs ApiView 76
 host-fields glint-mdeditor/src/workspace/mod.rs MarkdownWorkspace 47
 host-fields glint-review/src/review_ui/mod.rs ReviewWorkspace 42
-host-fields glint-workbench/src/main.rs Workbench 45
 host-impls glint-agent AgentWorkspace 61
 host-impls glint-api ApiView 27
 host-impls glint-api ApiWorkspace 2

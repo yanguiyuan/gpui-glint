@@ -1,19 +1,6 @@
 use super::*;
 
 impl Workbench {
-    pub(super) fn make_module_shell(&self, module: ModuleKind, cx: &mut Context<Self>) -> ShellRenderer {
-        let route_slot = ShellRouteSlot::default();
-        route_slot.set(self.route_indicator.clone());
-        build_module_shell(
-            module,
-            self.shell_modes.clone(),
-            self.navigation.clone(),
-            route_slot,
-            self.task_menu_slot.clone(),
-            cx.entity().downgrade(),
-        )
-    }
-
     pub(super) fn sync_shell_modes(&self, cx: &mut Context<Self>) {
         self.sync_web_occlusion(cx);
         let is_split = self.panes.secondary.is_some();
@@ -36,7 +23,7 @@ impl Workbench {
         self.agent.update(cx, |agent, cx| {
             agent.set_host_split_pane(is_split, cx);
         });
-        if let Some(db) = &self.db {
+        if let Some(db) = self.views.get::<glint_db::DbWorkspace>(ModuleKind::Db) {
             db.update(cx, |db, cx| db.set_host_split_pane(is_split, cx));
         }
     }
@@ -144,7 +131,7 @@ impl Workbench {
     }
 
     pub(super) fn sync_web_occlusion(&self, cx: &mut Context<Self>) {
-        if let Some(web) = &self.web {
+        if let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) {
             let state = glint_web::WebHostState {
                 in_main_pane: self.is_route_visible_in_main(Route::Web),
                 in_popout: self.popouts.contains_key(&ModuleKind::Web),
@@ -182,7 +169,7 @@ impl Workbench {
             && !matches!(next, Route::Settings)
             && !secondary_is_settings
             && !settings_popped
-            && let Some(settings) = &self.settings
+            && let Some(settings) = self.views.get::<settings_ui::SettingsWorkspace>(ModuleKind::Settings)
         {
             settings.update(cx, |settings, cx| settings.deactivate(cx));
         }
@@ -199,34 +186,34 @@ impl Workbench {
                     .update(cx, |agent, cx| agent.navigate(page, window, cx));
             }
             Route::Db => {
-                self.ensure_db(cx);
+                self.module_entity::<glint_db::DbWorkspace>(ModuleKind::Db, cx);
             }
             #[cfg(feature = "markdown")]
             Route::Markdown => {
-                let focus = application::markdown::ensure(self, cx).read(cx).focus.clone();
+                let focus = self.module_entity::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown, cx).read(cx).focus.clone();
                 window.focus(&focus, cx);
             }
             Route::Requirements => {
-                self.ensure_req(cx);
+                self.module_entity::<glint_req::ReqWorkspace>(ModuleKind::Requirements, cx);
             }
             Route::Review => {
-                let review = self.ensure_review(cx);
+                let review = self.module_entity::<glint_review::ReviewWorkspace>(ModuleKind::Review, cx);
                 review.update(cx, |review, cx| {
                     review.reload_ai_config(cx);
                     review.sync_active_project(cx);
                 });
             }
             Route::Apps => {
-                self.ensure_apps(cx);
+                self.module_entity::<glint_app::Applications>(ModuleKind::Apps, cx);
             }
             Route::Plugins => {
-                self.ensure_plugins(cx).update(cx, |page, cx| page.open(cx));
+                self.module_entity::<glint_plugin_host::PluginWorkspace>(ModuleKind::Plugins, cx).update(cx, |page, cx| page.open(cx));
             }
             Route::Web => {
-                self.ensure_web(cx);
+                self.module_entity::<glint_web::WebWorkspace>(ModuleKind::Web, cx);
             }
             Route::Settings => {
-                let settings = self.ensure_settings(cx);
+                let settings = self.module_entity::<settings_ui::SettingsWorkspace>(ModuleKind::Settings, cx);
                 self.sync_review_model_options(cx);
                 settings.update(cx, |settings, cx| settings.activate(window, cx));
             }
@@ -355,7 +342,17 @@ impl Workbench {
     }
 
     pub(super) fn module_view(&mut self, module: ModuleKind, cx: &mut Context<Self>) -> AnyView {
-        (module.descriptor().mount)(self, cx)
+        let (view, created) = self.views.mount(module, cx).expect("registered module");
+        if created {
+            self.on_module_mounted(module, cx);
+        }
+        view
+    }
+
+    pub(super) fn module_entity<T: 'static>(&mut self, module: ModuleKind, cx: &mut Context<Self>) -> Entity<T> {
+        self.module_view(module, cx).downcast::<T>().unwrap_or_else(|_| {
+            panic!("wrong view type for {}: expected {}", module.descriptor().id, std::any::type_name::<T>())
+        })
     }
 
     pub(crate) fn popout_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,7 +374,7 @@ impl Workbench {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             if module == ModuleKind::Web
                 && let Some(raw_handle) = handle.raw_handle
-                && let Some(web) = self.web.clone()
+                && let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web)
             {
                 web.update(cx, |w, cx| {
                     w.reparent_sessions_to_window(raw_handle, cx);
@@ -423,7 +420,7 @@ impl Workbench {
         if module == ModuleKind::Web
             && self.popouts.contains_key(&module)
             && let Some(raw_handle) = self.main_window_handle
-            && let Some(web) = &self.web
+            && let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web)
         {
             web.update(cx, |web, cx| web.reparent_sessions_to_window(raw_handle, cx));
         }

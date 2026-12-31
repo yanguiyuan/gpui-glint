@@ -23,7 +23,7 @@ jobs:
       - run: cargo xtask arch-check
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::correctness
-      - run: cargo clippy --no-deps --all-targets --all-features --locked -p glint-runtime -p glint-workbench -p glint-plugin -p glint-plugin-registry -p glint-plugin-server -p glint-plugin-cli -p glint-vault -p glint-db -p glint-mdeditor -- -D warnings
+      - run: cargo clippy --no-deps --all-targets --all-features --locked -p glint-runtime -p glint-workbench-core -p glint-workbench -p glint-plugin -p glint-plugin-registry -p glint-plugin-server -p glint-plugin-cli -p glint-vault -p glint-db -p glint-mdeditor -- -D warnings
       - run: cargo check -p gpui-glint --no-default-features --locked
       - run: cargo check -p gpui-glint --no-default-features --features markdown --locked
       - run: cargo check -p gpui-glint --no-default-features --features diff,html,temporal --locked

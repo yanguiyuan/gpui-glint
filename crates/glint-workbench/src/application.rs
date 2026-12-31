@@ -4,12 +4,13 @@ use super::*;
 #[cfg(feature = "markdown")]
 pub(crate) mod markdown;
 
-// Keep the legacy host adapter at the application boundary.
-pub(crate) type ModuleDescriptor = glint_platform::FeatureDescriptor<
-    Route,
-    fn(&mut Workbench, &mut Context<Workbench>) -> AnyView,
->;
+mod factories;
+pub(crate) use factories::Services;
+pub(crate) use factories::web_tweaks;
+use glint_workbench_core::ViewFactory;
 
+pub(crate) type ModuleDescriptor =
+    glint_platform::FeatureDescriptor<Route, fn(&Services, ShellRenderer) -> ViewFactory>;
 // Also defines the fallback order after moving a module to a separate window.
 pub(crate) const MODULES: &[ModuleDescriptor] = &[
     ModuleDescriptor {
@@ -18,7 +19,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Db,
         window_title: Some("Agent"),
         register: |registry| registry.register(glint_agent::NAVIGATION, Route::Agent),
-        mount: |host, _cx| host.agent.clone().into(),
+        mount: factories::agent,
     },
     ModuleDescriptor {
         id: "glint.api",
@@ -26,7 +27,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Projects),
         window_title: Some("API 工作台"),
         register: |registry| registry.register(glint_api::NAVIGATION, Route::Api),
-        mount: |host, _cx| host.api.clone().into(),
+        mount: factories::api,
     },
     ModuleDescriptor {
         id: "glint.db",
@@ -34,7 +35,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Projects),
         window_title: None,
         register: |registry| registry.register(glint_db::NAVIGATION, |_| Route::Db),
-        mount: |host, cx| host.ensure_db(cx).into(),
+        mount: factories::db,
     },
     #[cfg(feature = "markdown")]
     markdown::DESCRIPTOR,
@@ -44,7 +45,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Chat),
         window_title: None,
         register: |registry| registry.register(glint_req::NAVIGATION, |_| Route::Requirements),
-        mount: |host, cx| host.ensure_req(cx).into(),
+        mount: factories::req,
     },
     ModuleDescriptor {
         id: "glint.review",
@@ -52,7 +53,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Chat),
         window_title: None,
         register: |registry| registry.register(glint_review::NAVIGATION, |_| Route::Review),
-        mount: |host, cx| host.ensure_review(cx).into(),
+        mount: factories::review,
     },
     ModuleDescriptor {
         id: "glint.web",
@@ -60,7 +61,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Chat),
         window_title: None,
         register: |registry| registry.register(glint_web::NAVIGATION, |_| Route::Web),
-        mount: |host, cx| host.ensure_web(cx).into(),
+        mount: factories::web,
     },
     ModuleDescriptor {
         id: "glint.apps",
@@ -68,7 +69,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Chat),
         window_title: None,
         register: |registry| registry.register(glint_app::NAVIGATION, |_| Route::Apps),
-        mount: |host, cx| host.ensure_apps(cx).into(),
+        mount: factories::apps,
     },
     ModuleDescriptor {
         id: "glint.plugins",
@@ -76,7 +77,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Chat),
         window_title: None,
         register: |registry| registry.register(&[PLUGINS], std::convert::identity),
-        mount: |host, cx| host.ensure_plugins(cx).into(),
+        mount: factories::plugins,
     },
     ModuleDescriptor {
         id: "glint.settings",
@@ -84,7 +85,7 @@ pub(crate) const MODULES: &[ModuleDescriptor] = &[
         split_fallback: Route::Agent(glint_agent::Page::Chat),
         window_title: None,
         register: |registry| registry.register(&[SETTINGS], std::convert::identity),
-        mount: |host, cx| host.ensure_settings(cx).into(),
+        mount: factories::settings,
     },
 ];
 

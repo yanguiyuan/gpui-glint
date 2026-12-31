@@ -13,6 +13,7 @@ markdown = ["dep:glint-mdeditor"]
 webview = ["glint-api/webview", "glint-web/webview", "gpui-glint/webview"]
 
 [dependencies]
+glint-workbench-core.workspace = true
 glint-platform.workspace = true
 glint-runtime.workspace = true
 glint-app.workspace = true

@@ -298,6 +298,25 @@ mod tests {
     }
 
     #[test]
+    fn workbench_core_cannot_depend_on_feature_crates() {
+        let mut audit = Audit::default();
+        audit.dependency("glint-workbench", "glint-workbench-core");
+        audit.dependency("glint-workbench-core", "glint-platform");
+        audit.dependency("glint-workbench-core", "gpui-glint");
+        audit.dependency("glint-workbench-core", "glint-api");
+        audit.dependency("glint-workbench-core", "glint-agent");
+        audit.dependency("glint-workbench-core", "glint-mdeditor");
+        assert_eq!(
+            audit.regressions(""),
+            [
+                "dependency glint-workbench-core -> glint-agent",
+                "dependency glint-workbench-core -> glint-api",
+                "dependency glint-workbench-core -> glint-mdeditor"
+            ]
+        );
+    }
+
+    #[test]
     fn api_root_remains_subject_to_host_limits() {
         let mut audit = Audit::default();
         audit

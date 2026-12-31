@@ -97,18 +97,10 @@ pub(crate) struct Workbench {
     vault: Entity<glint_vault::VaultPage>,
     _api_tools_task: gpui::Task<()>,
     plugin_host: Entity<glint_plugin_host::PluginHost>,
-    plugins_page: Option<Entity<glint_plugin_host::PluginWorkspace>>,
+    views: glint_workbench_core::WindowViews<ModuleKind>,
     api: Entity<glint_api::ApiView>,
     agent: Entity<glint_agent::AgentWorkspace>,
-    db: Option<Entity<glint_db::DbWorkspace>>,
-    #[cfg(feature = "markdown")]
-    markdown: Option<Entity<application::markdown::MarkdownWorkspace>>,
-    req: Option<Entity<glint_req::ReqWorkspace>>,
-    review: Option<Entity<glint_review::ReviewWorkspace>>,
     review_settings: Option<Entity<glint_review::ReviewSettingsView>>,
-    settings: Option<Entity<settings_ui::SettingsWorkspace>>,
-    web: Option<Entity<glint_web::WebWorkspace>>,
-    apps: Option<Entity<glint_app::Applications>>,
     navigation: Entity<Navigation>,
     route_indicator: Entity<RouteIndicator>,
     task_menu_slot: ShellTasksSlot,
@@ -288,7 +280,7 @@ impl Workbench {
                 if fp != this.last_plugin_fingerprint {
                     this.last_plugin_fingerprint = fp;
                     this.sync_language_plugins(cx);
-                    if let Some(req) = &this.req {
+                    if let Some(req) = this.views.get::<glint_req::ReqWorkspace>(ModuleKind::Requirements) {
                         let host_ref = this.plugin_host.read(cx);
                         let providers = host_ref.requirements_provider_plugins();
                         let enrichers = host_ref.requirements_enricher_plugins();
@@ -300,7 +292,7 @@ impl Workbench {
                     this.sync_web_tweaks(cx);
                     this.sync_web_sidebars(cx);
                     this.sync_editor_actions(cx);
-                    if let Some(apps) = &this.apps {
+                    if let Some(apps) = this.views.get::<glint_app::Applications>(ModuleKind::Apps) {
                         let tools = this.plugin_host.read(cx).managed_app_plugins();
                         apps.update(cx, |page, cx| page.sync_plugins(tools, cx));
                     }
@@ -359,7 +351,7 @@ impl Workbench {
                         this.last_provider_fingerprint = provider_fp;
                         this.sync_review_model_options(cx);
                     }
-                    if let Some(apps) = &this.apps {
+                    if let Some(apps) = this.views.get::<glint_app::Applications>(ModuleKind::Apps) {
                         apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
                     }
                 if light_theme != this.light_theme || dark_theme != this.dark_theme {
@@ -383,14 +375,14 @@ impl Workbench {
                     if toc_style != this.toc_style {
                         this.toc_style = toc_style;
                         #[cfg(feature = "markdown")]
-                        if let Some(markdown) = &this.markdown {
+                        if let Some(markdown) = this.views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown) {
                             markdown.update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
                         }
                     }
                     if content_width != this.content_width {
                         this.content_width = content_width;
                         #[cfg(feature = "markdown")]
-                        if let Some(markdown) = &this.markdown {
+                        if let Some(markdown) = this.views.get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown) {
                             markdown
                                 .update(cx, |md, cx| md.set_host_content_width(content_width, cx));
                         }
@@ -400,22 +392,29 @@ impl Workbench {
                 }
             }),
         ];
+        let owner = cx.entity().downgrade();
+        let services = application::Services {
+            api: api.clone(),
+            agent: agent.clone(),
+            plugins: plugin_host.clone(),
+            navigate: std::rc::Rc::new(move |route, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.dispatch(Action::Navigate(route), window, cx);
+                });
+            }),
+        };
+        let views = glint_workbench_core::WindowViews::new(application::MODULES.iter().map(|module| {
+            let kind = module.home.module();
+            (kind, (module.mount)(&services, make_shell(kind)))
+        })).expect("unique module registrations");
         let mut workbench = Self {
+            views,
             vault,
             _api_tools_task: api_tools_task,
             api,
             agent,
-            db: None,
-            #[cfg(feature = "markdown")]
-            markdown: None,
-            req: None,
-            review: None,
             review_settings: None,
-            settings: None,
-            web: None,
-            apps: None,
             plugin_host,
-            plugins_page: None,
             navigation,
             route_indicator,
             task_menu_slot: task_menu,

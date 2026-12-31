@@ -36,6 +36,12 @@ impl<T> CommandRegistry<T> {
         Ok(())
     }
 
+    pub fn unregister(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|(item, _)| item.id.as_ref() != id);
+        self.entries.len() != before
+    }
+
     pub fn items(&self) -> impl ExactSizeIterator<Item = &CommandItem> {
         self.entries.iter().map(|(item, _)| item)
     }
@@ -69,5 +75,9 @@ mod tests {
         assert_eq!(registry.resolve("missing"), None);
         let labels: Vec<&str> = registry.items().map(|item| item.label.as_ref()).collect();
         assert_eq!(labels, ["first", "second"]);
+        assert!(registry.unregister("z"));
+        assert!(!registry.unregister("z"));
+        assert_eq!(registry.resolve("z"), None);
+        assert_eq!(registry.items().len(), 1);
     }
 }

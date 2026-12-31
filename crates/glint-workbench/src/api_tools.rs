@@ -1,4 +1,5 @@
 //! Asynchronous model-runtime to GPUI bridge. No MCP server or socket is involved.
+use crate::ModuleKind;
 use glint_agent::host_tools::{HostToolFuture, HostTools};
 use gpui::{Context, Entity, Task};
 use serde_json::Value;
@@ -142,7 +143,10 @@ impl ApiTools {
                         let wb = mcp_workbench.clone();
                         cx.defer(move |cx| {
                             let _ = wb.update(cx, |wb, cx| {
-                                if let Some(review) = &wb.review {
+                                if let Some(review) = wb
+                                    .views
+                                    .get::<glint_review::ReviewWorkspace>(ModuleKind::Review)
+                                {
                                     review.update(cx, |review, cx| review.reload_rules(cx));
                                 }
                             });
@@ -170,7 +174,7 @@ impl ApiTools {
                         let job = workbench
                             .update(cx, |workbench, cx| {
                                 workbench
-                                    .ensure_db(cx)
+                                    .module_entity::<glint_db::DbWorkspace>(ModuleKind::Db, cx)
                                     .read(cx)
                                     .prepare_agent_tool(&call.name, call.arguments)
                             })
@@ -207,7 +211,10 @@ impl ApiTools {
                             }
                             if should_reload {
                                 let _ = wb.update(cx, |wb, cx| {
-                                    if let Some(review) = &wb.review {
+                                    if let Some(review) = wb
+                                        .views
+                                        .get::<glint_review::ReviewWorkspace>(ModuleKind::Review)
+                                    {
                                         review.update(cx, |review, cx| review.reload_rules(cx));
                                     }
                                 });

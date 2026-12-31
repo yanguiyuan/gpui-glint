@@ -3698,6 +3698,7 @@ dependencies = [
  "glint-runtime",
  "glint-vault",
  "glint-web",
+ "glint-workbench-core",
  "gpui-ce",
  "gpui-glint",
  "gpui_ce_platform",
@@ -3710,6 +3711,14 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "glint-workbench-core"
+version = "0.1.0"
+dependencies = [
+ "gpui-ce",
+ "gpui_ce_platform",
 ]
 
 [[package]]

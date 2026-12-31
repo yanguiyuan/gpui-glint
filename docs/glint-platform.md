@@ -4,7 +4,7 @@
 
 **目标体验**　在同一个工作区中，从项目树打开源码，在右侧对照 HTTP 请求，在底部运行终端，从响应头跳转浏览器。切换焦点时快捷键跟随当前工具，重新打开工作区后恢复布局和草稿。新增一种工具时，开发者只需提供资源打开器、视图、命令和服务，复用现有窗口与布局能力。
 
-**当前进度**　`glint-platform-arch` 已接入静态导航注册、命令注册、双栏状态和 Web 宿主状态同步。应用装配已独立到模块，Markdown 支持按需编译。工作台仍直接依赖内置模块。跨模块 Tab、可移动工具窗口、独立 HTTP 引擎和远程工作区是目标设计。下文的 Rust 片段均为接口草案，现有实现见[当前实现](#当前实现)与[路线图中的源码索引](glint-platform-roadmap.md)。
+**当前进度**　`glint-platform-arch` 已接入静态导航注册、命令注册（含撤销）、双栏状态、Web 宿主状态同步与独立工作台核心 `glint-workbench-core`（窗口级懒挂载与注销，零业务包依赖）。应用装配与窄服务工厂已独立到 `application/`，Markdown 支持按需编译。装配入口仍直接依赖内置模块。跨模块 Tab、可移动工具窗口、独立 HTTP 引擎和远程工作区是目标设计。下文的 Rust 片段均为接口草案，现有实现见[当前实现](#当前实现)与[路线图中的源码索引](glint-platform-roadmap.md)。
 
 ## 一、整体架构
 
@@ -62,7 +62,8 @@ gpui-glint/
 │   ├── glint/                      规划，应用入口与内置模块装配
 │   ├── glint-core/                 规划，资源标识与通用值类型
 │   ├── glint-platform/             平台契约、注册表、布局模型
-│   ├── glint-workbench/            当前二进制与工作台，逐步分离装配
+│   ├── glint-workbench-core/       独立工作台核心，窗口级视图所有权与工厂（无业务依赖）
+│   ├── glint-workbench/            当前二进制与装配入口，逐步向核心收敛
 │   ├── glint-workspace/            规划，工作区模型与生命周期
 │   ├── glint-runtime/              运行时、日志、代理、SQLite 基础能力
 │   ├── glint-settings/             规划，分层配置与设置贡献
@@ -409,7 +410,7 @@ pub enum ResourceLocation {
 
 ## 当前实现
 
-源码入口包括 [FeatureRegistry](../crates/glint-platform/src/lib.rs)、[CommandRegistry](../crates/glint-platform/src/command.rs)、[PaneGroup](../crates/glint-platform/src/panes.rs)、[宿主装配表](../crates/glint-workbench/src/application.rs) 和 [WebHostState](../crates/glint-web/src/hosting.rs)。
+源码入口包括 [FeatureRegistry](../crates/glint-platform/src/lib.rs)、[CommandRegistry](../crates/glint-platform/src/command.rs)、[PaneGroup](../crates/glint-platform/src/panes.rs)、[WindowViews](../crates/glint-workbench-core/src/lib.rs)、[宿主装配表](../crates/glint-workbench/src/application.rs)、[窄服务工厂](../crates/glint-workbench/src/application/factories.rs) 和 [WebHostState](../crates/glint-web/src/hosting.rs)。
 
 下图的箭头表示编译依赖。工作台二进制仍承担内置模块装配职责。
 
@@ -426,8 +427,8 @@ flowchart TD
 
 | 边界 | 本次落地 | 仍由宿主负责 |
 | --- | --- | --- |
-| 功能注册 | 默认版的 8 个业务 crate 声明 18 个页面，宿主提供插件和设置页。FeatureRegistry 合并并校验 | Route、ModuleKind、模块工厂和导航分组 |
-| 命令 | CommandRegistry 关联命令元数据与动作，面板展示、查找共用同一份数据 | GPUI Action、快捷键上下文、执行及授权 |
+| 功能注册 | 默认版的 8 个业务 crate 声明 18 个页面，宿主提供插件和设置页。FeatureRegistry 合并并校验；`glint-workbench-core` 提供窗口级懒挂载与注销，`application/factories.rs` 仅注入窄服务与导航回调 | Route、ModuleKind、跨模块事件订阅与导航分组 |
+| 命令 | CommandRegistry 关联命令元数据与动作，支持撤销，面板展示、查找共用同一份数据 | GPUI Action、快捷键上下文、执行及授权 |
 | 布局 | PaneGroup 管理主副栏、比例、交换和最多 40 步导航历史 | 模块能否同屏、窗口弹出、原生视图重挂载和持久化 |
 | API | ApiView 是可挂载根实体，保留 Workbench 兼容导出和独立启动入口 | 共享密码箱、插件页面和跨模块事件 |
 | Web | WebHostState 统一传递主窗可见性、独立窗口和主窗遮挡 | 计算窗口归属，重挂载前提供原生句柄 |

@@ -8,52 +8,49 @@ pub(super) const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     split_fallback: Route::Agent(glint_agent::Page::Chat),
     window_title: None,
     register: |registry| registry.register(glint_mdeditor::NAVIGATION, |_| Route::Markdown),
-    mount: |host, cx| ensure(host, cx).into(),
+    mount: factory,
 };
 
-pub(crate) fn ensure(
-    host: &mut Workbench,
-    cx: &mut Context<Workbench>,
-) -> Entity<glint_mdeditor::MarkdownWorkspace> {
-    if let Some(markdown) = &host.markdown {
-        return markdown.clone();
-    }
-    let workbench = cx.entity().downgrade();
-    let agent_handle = host.agent.clone();
-    let toc_style = host.toc_style;
-    let content_width = host.content_width;
-    let shell = host.make_module_shell(ModuleKind::Markdown, cx);
-    let markdown = cx.new(|cx| {
-        let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(shell, cx);
-        markdown.set_host_toc_style(toc_style, cx);
-        markdown.set_host_content_width(content_width, cx);
-        markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
-            let _ = workbench.update(cx, |this, cx| {
-                this.dispatch(
-                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                    window,
-                    cx,
-                );
-            });
-            agent_handle.update(cx, |agent, cx| {
-                agent.attach_document_context(&title, &content, window, cx);
-            });
-        }));
-        #[cfg(target_os = "windows")]
-        markdown.set_register_default_app(std::rc::Rc::new(|_, _| {
-            match md_association::register_current_exe(true)? {
-                md_association::RegisterOutcome::Registered => {
-                    Ok("已将 Glint Workbench 绑定为 .md / .markdown 默认打开方式".to_owned())
+fn factory(services: &Services, shell: ShellRenderer) -> ViewFactory {
+    let send = services.send_to_agent();
+    Box::new(move |cx| {
+        cx.new(|cx| {
+            let mut markdown = MarkdownWorkspace::hosted(shell, cx);
+            markdown.set_send_to_agent(send);
+            #[cfg(target_os = "windows")]
+            markdown.set_register_default_app(std::rc::Rc::new(|_, _| {
+                match md_association::register_current_exe(true)? {
+                    md_association::RegisterOutcome::Registered => {
+                        Ok("已将 Glint Workbench 绑定为 .md / .markdown 默认打开方式".to_owned())
+                    }
+                    md_association::RegisterOutcome::RegisteredNeedsUserChoice => Ok(
+                        "已注册 .md 文件关联，请在打开的 Windows 默认应用设置中确认设为默认"
+                            .to_owned(),
+                    ),
                 }
-                md_association::RegisterOutcome::RegisteredNeedsUserChoice => Ok(
-                    "已注册 .md 文件关联，请在打开的 Windows 默认应用设置中确认设为默认".to_owned(),
-                ),
-            }
-        }));
-        markdown
+            }));
+            markdown
+        })
+        .into()
+    })
+}
+
+pub(crate) fn connect(host: &mut Workbench, cx: &mut Context<Workbench>) {
+    let Some(markdown) = host
+        .views
+        .get::<MarkdownWorkspace>(ModuleKind::Markdown)
+    else {
+        return;
+    };
+    markdown.update(cx, |md, cx| {
+        md.set_host_toc_style(host.toc_style, cx);
+        md.set_host_content_width(host.content_width, cx);
     });
     let sub = cx.observe(&markdown, |this, _, cx| {
-        if let Some(markdown) = &this.markdown {
+        if let Some(markdown) = this
+            .views
+            .get::<application::markdown::MarkdownWorkspace>(ModuleKind::Markdown)
+        {
             let content_width = markdown.read(cx).host_content_width();
             if content_width != this.content_width {
                 this.content_width = content_width;
@@ -65,8 +62,6 @@ pub(crate) fn ensure(
         }
     });
     host._subscriptions.push(sub);
-    host.markdown = Some(markdown.clone());
-    markdown
 }
 
 pub(crate) fn open(
@@ -77,7 +72,7 @@ pub(crate) fn open(
 ) {
     host.deactivate_leaving_route(Route::Markdown, window, cx);
     host.set_route_and_persist(Route::Markdown, true, cx);
-    let markdown = ensure(host, cx);
+    let markdown = host.module_entity::<MarkdownWorkspace>(ModuleKind::Markdown, cx);
     for path in paths {
         glint_mdeditor::open_external(&markdown, path, cx);
     }
