@@ -24,6 +24,7 @@ mod split_view;
 mod state;
 mod switcher;
 mod tab_bar_ui;
+mod tool_windows_ui;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, EventEmitter,
@@ -428,7 +429,14 @@ impl Workbench {
             let kind = module.home.module();
             (kind, (module.mount)(&services, make_shell(kind)))
         })).expect("unique module registrations");
-        let platform = items::PlatformHostState::new(glint_platform::workspace::WindowId(1));
+        let mut platform =
+            items::PlatformHostState::new(glint_platform::workspace::WindowId(1));
+        tool_windows_ui::register_builtin_tool_windows(
+            &mut platform.docks,
+            api.clone(),
+            agent.clone(),
+            cx,
+        );
         let mut workbench = Self {
             views,
             platform,
@@ -543,7 +551,19 @@ impl Render for Workbench {
             .relative()
             .size_full()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if let Some((start_x, start_ratio)) = this.split_resizing {
+                if this.platform.split_drag.is_some() {
+                    if event.dragging() {
+                        if this.platform.update_split_drag(
+                            f32::from(event.position.x),
+                            f32::from(event.position.y),
+                        ) {
+                            cx.notify();
+                        }
+                    } else {
+                        this.platform.split_drag = None;
+                    }
+                    cx.stop_propagation();
+                } else if let Some((start_x, start_ratio)) = this.split_resizing {
                     if event.dragging() {
                         let w = this.split_bounds_width.get().max(400.0);
                         let delta = f32::from(event.position.x - start_x) / w;
@@ -558,7 +578,10 @@ impl Render for Workbench {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
+                    if this.platform.split_drag.take().is_some() {
+                        cx.notify();
+                    }
                     if this.split_resizing.take().is_some() {
                         this.persist_layout_state();
                     }

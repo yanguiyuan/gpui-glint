@@ -32,13 +32,27 @@ pub(crate) struct PendingClosePrompt {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SplitDragState {
+    pub path: Vec<bool>,
+    pub axis: SplitAxis,
+    pub start_pos: f32,
+    pub start_ratio: f32,
+    pub container_px: f32,
+}
+
+pub(crate) type SplitBoundsMap =
+    std::rc::Rc<std::cell::RefCell<std::collections::HashMap<Vec<bool>, (f32, f32)>>>;
+
 /// Aggregates window-scoped platform host contracts so `Workbench` stays below
-/// the `xtask` host-field limit while adopting M2/M3 runtime subsystems.
+/// the `xtask` host-field limit while adopting M2/M3/M4 runtime subsystems.
 pub(crate) struct PlatformHostState {
     pub workspace_session: WorkspaceSession,
     pub openers: OpenerRegistry<OpenRouteAction>,
     pub tabs: TabWorkspace,
     pub split_tree: SplitTree,
+    pub split_drag: Option<SplitDragState>,
+    pub split_bounds: SplitBoundsMap,
     pub docks: DockLayout,
     #[allow(dead_code)]
     pub item_registry: ItemRegistry,
@@ -62,10 +76,28 @@ impl PlatformHostState {
             openers,
             tabs,
             split_tree,
+            split_drag: None,
+            split_bounds: std::rc::Rc::new(std::cell::RefCell::new(
+                std::collections::HashMap::new(),
+            )),
             docks,
             item_registry,
             pending_close: None,
         }
+    }
+
+    pub(crate) fn update_split_drag(&mut self, cursor_x: f32, cursor_y: f32) -> bool {
+        let Some(drag) = self.split_drag.as_ref() else {
+            return false;
+        };
+        let current = match drag.axis {
+            SplitAxis::Horizontal => cursor_x,
+            SplitAxis::Vertical => cursor_y,
+        };
+        let span = drag.container_px.max(200.0);
+        let delta = (current - drag.start_pos) / span;
+        self.split_tree
+            .resize_split(&drag.path, drag.start_ratio + delta, span, 160.0)
     }
 
     #[allow(dead_code)]
@@ -467,11 +499,19 @@ mod tests {
             assert!(host.pending_close.is_none());
             assert_eq!(host.tabs.pane(pane_id).unwrap().len(), 1);
 
-            // Split active pane vertically and capture v2 LayoutSnapshot.
+            // Split active pane vertically, drag-resize it, and capture v2 LayoutSnapshot.
             let bottom_pane = host
                 .split_active_pane(SplitAxis::Vertical)
                 .expect("vertical split succeeds");
             assert_eq!(host.split_tree.leaf_count(), 2);
+            host.split_drag = Some(SplitDragState {
+                path: Vec::new(),
+                axis: SplitAxis::Vertical,
+                start_pos: 300.0,
+                start_ratio: 0.5,
+                container_px: 1000.0,
+            });
+            assert!(host.update_split_drag(0.0, 450.0));
             let snapshot = host.capture_layout_snapshot(Vec::new(), cx);
             assert_eq!(snapshot.version, CURRENT_SNAPSHOT_VERSION);
             assert_eq!(snapshot.docks.len(), 3);

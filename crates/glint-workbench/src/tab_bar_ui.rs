@@ -2,7 +2,7 @@
 //! backed by `PlatformHostState::tabs` (`glint_workbench_core::pane::TabWorkspace`).
 
 use crate::Workbench;
-use crate::items::PendingClosePrompt;
+use crate::items::{PendingClosePrompt, SplitDragState};
 use glint_platform::item::{CloseAction, ItemHandle};
 use glint_platform::snapshot::{DockSide, SplitAxis};
 use glint_platform::workspace::ItemId;
@@ -13,7 +13,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px, rgb,
     rgba,
 };
-use gpui_glint::components::Icon;
+use gpui_glint::components::{Icon, ResizableDivider};
 use gpui_glint::theme::ThemePreset;
 
 #[allow(dead_code)]
@@ -128,7 +128,7 @@ pub(super) fn render_active_tab_workspace(
         return None;
     }
 
-    let center = render_split_node(this, this.platform.split_tree.root(), theme, cx);
+    let center = render_split_node(this, this.platform.split_tree.root(), Vec::new(), theme, cx);
     let left_dock = render_dock_panel(this, DockSide::Left, theme, cx);
     let right_dock = render_dock_panel(this, DockSide::Right, theme, cx);
     let bottom_dock = render_dock_panel(this, DockSide::Bottom, theme, cx);
@@ -155,9 +155,18 @@ pub(super) fn render_active_tab_workspace(
     )
 }
 
+fn split_path_id(path: &[bool]) -> String {
+    let mut id = String::from("split-tree-divider");
+    for &branch in path {
+        id.push(if branch { '1' } else { '0' });
+    }
+    id
+}
+
 fn render_split_node(
     this: &Workbench,
     node: &PaneNode,
+    path: Vec<bool>,
     theme: ThemePreset,
     cx: &mut Context<Workbench>,
 ) -> AnyElement {
@@ -198,17 +207,72 @@ fn render_split_node(
             first,
             second,
         } => {
-            let first_el = render_split_node(this, first, theme, cx);
-            let second_el = render_split_node(this, second, theme, cx);
+            let mut first_path = path.clone();
+            first_path.push(false);
+            let mut second_path = path.clone();
+            second_path.push(true);
+
+            let first_el = render_split_node(this, first, first_path, theme, cx);
+            let second_el = render_split_node(this, second, second_path, theme, cx);
             let first_weight = (*ratio).clamp(0.15, 0.85);
             let second_weight = (1.0 - first_weight).max(0.15);
+
+            let is_dragging = this
+                .platform
+                .split_drag
+                .as_ref()
+                .is_some_and(|drag| drag.path == path);
+            let divider_id = split_path_id(&path);
+            let bounds_map = this.platform.split_bounds.clone();
+            let bounds_path = path.clone();
+            let drag_path = path.clone();
+            let drag_axis = *axis;
+            let current_ratio = first_weight;
+
+            let bounds_probe = gpui::canvas(
+                move |bounds, _, _| {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    if w > 100.0 && h > 100.0 {
+                        bounds_map.borrow_mut().insert(bounds_path.clone(), (w, h));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0();
+
+            let on_divider_down = cx.listener(move |wb, event: &gpui::MouseDownEvent, _, cx| {
+                let (w, h) = wb
+                    .platform
+                    .split_bounds
+                    .borrow()
+                    .get(&drag_path)
+                    .copied()
+                    .unwrap_or((1000.0, 700.0));
+                let (start_pos, container_px) = match drag_axis {
+                    SplitAxis::Horizontal => (f32::from(event.position.x), w),
+                    SplitAxis::Vertical => (f32::from(event.position.y), h),
+                };
+                wb.platform.split_drag = Some(SplitDragState {
+                    path: drag_path.clone(),
+                    axis: drag_axis,
+                    start_pos,
+                    start_ratio: current_ratio,
+                    container_px,
+                });
+                cx.stop_propagation();
+            });
+
             match axis {
                 SplitAxis::Horizontal => div()
+                    .relative()
                     .size_full()
                     .flex()
                     .flex_row()
                     .min_w_0()
                     .min_h_0()
+                    .child(bounds_probe)
                     .child(
                         div()
                             .flex_grow(1.)
@@ -217,7 +281,24 @@ fn render_split_node(
                             .h_full()
                             .child(first_el),
                     )
-                    .child(div().w(px(1.)).h_full().flex_shrink_0().bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .w(px(6.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                ResizableDivider::horizontal(divider_id)
+                                    .overlay(true)
+                                    .thickness(6.)
+                                    .theme(theme)
+                                    .dragging(is_dragging)
+                                    .render()
+                                    .on_mouse_down(MouseButton::Left, on_divider_down),
+                            ),
+                    )
                     .child(
                         div()
                             .flex_grow(1.)
@@ -228,11 +309,13 @@ fn render_split_node(
                     )
                     .into_any_element(),
                 SplitAxis::Vertical => div()
+                    .relative()
                     .size_full()
                     .flex()
                     .flex_col()
                     .min_w_0()
                     .min_h_0()
+                    .child(bounds_probe)
                     .child(
                         div()
                             .flex_grow(1.)
@@ -241,7 +324,24 @@ fn render_split_node(
                             .w_full()
                             .child(first_el),
                     )
-                    .child(div().h(px(1.)).w_full().flex_shrink_0().bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .h(px(6.))
+                            .w_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                ResizableDivider::vertical(divider_id)
+                                    .overlay(true)
+                                    .thickness(6.)
+                                    .theme(theme)
+                                    .dragging(is_dragging)
+                                    .render()
+                                    .on_mouse_down(MouseButton::Left, on_divider_down),
+                            ),
+                    )
                     .child(
                         div()
                             .flex_grow(1.)
@@ -264,14 +364,48 @@ fn render_dock_panel(
 ) -> Option<AnyElement> {
     let dock = this.platform.docks.dock(side);
     let handle = this.platform.docks.active_handle(side)?;
-    let title = handle.title(cx);
+    let active_id = dock.active;
     let view = handle.view();
     let p = theme.palette();
+
+    let tool_tabs: Vec<AnyElement> = dock
+        .tool_ids
+        .iter()
+        .filter_map(|&tool_id| {
+            let tool = this.platform.docks.handle(tool_id)?;
+            let is_active = active_id == Some(tool_id);
+            let title = tool.title(cx);
+            Some(
+                div()
+                    .id(tool_id)
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .when(is_active, |el| {
+                        el.bg(rgb(p.surface))
+                            .text_color(rgb(p.text))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
+                    .when(!is_active, |el| {
+                        el.text_color(rgb(p.text_muted))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                    })
+                    .on_click(cx.listener(move |wb, _, _, cx| {
+                        wb.platform.docks.show_tool(tool_id);
+                        cx.notify();
+                    }))
+                    .child(title)
+                    .into_any_element(),
+            )
+        })
+        .collect();
 
     let header = div()
         .w_full()
         .h(px(30.))
-        .px(px(10.))
+        .px(px(8.))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -279,9 +413,7 @@ fn render_dock_panel(
         .bg(rgb(p.panel))
         .border_b_1()
         .border_color(rgb(p.border))
-        .text_size(px(11.5))
-        .text_color(rgb(p.text_muted))
-        .child(title)
+        .child(div().flex().items_center().gap(px(4.)).children(tool_tabs))
         .child(
             div()
                 .id(("dock-hide", side as usize))

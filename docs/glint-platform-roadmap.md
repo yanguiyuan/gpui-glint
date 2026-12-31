@@ -108,7 +108,8 @@ flowchart TD
 - [x] 在 [glint-workbench-core/src/split_tree.rs](../crates/glint-workbench-core/src/split_tree.rs) 实现递归 `PaneNode` / `SplitTree`（支持现有双栏映射、左右/上下递归嵌套分屏、可视区域比例钳制、空叶自动合并且根至少保留 1 个 Pane、叶子交换与 `SnapshotNode` 导出），并已接入 `PlatformHostState` 与 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 递归渲染。
 - [x] 在 [glint-platform/src/dock.rs](../crates/glint-platform/src/dock.rs) 与 [glint-workbench-core/src/dock.rs](../crates/glint-workbench-core/src/dock.rs) 落地 `ToolWindowHandle`/`ToolWindowRegistry`、`DockState` 与 `DockLayout`（左/右/底停靠、尺寸钳制、隐藏保留会话、跨侧移动不重建视图、运行中进程关闭确认、`DockSnapshot` 持久化与恢复），并在 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 渲染停靠面板。
 - [x] 在 [glint-workbench-core/src/handoff.rs](../crates/glint-workbench-core/src/handoff.rs) 实现 `CrossWindowHandoff` 协议（先隐藏原生子窗口、再建立目标、移交实体、最后释放原位置，失败自动回滚并恢复原生可见性）。
-- [ ] 将具体业务工具窗口（集合、历史、终端、Git 日志）迁入 `DockLayout`，并补齐分屏树拖拽调节交互与多 DPI 实机回归。
+- [x] 在 [tool_windows_ui.rs](../crates/glint-workbench/src/tool_windows_ui.rs) 将 4 个内置业务工具窗口（左栏 `api.collections` 集合、`api.history` 历史；底栏 `tool.terminal` 项目终端含运行进程检测、`tool.git_log` Git 日志）注册入 `DockLayout`，并在 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 补齐多工具切换栏与 `ResizableDivider::horizontal/vertical` 递归分屏树拖拽调节手柄。
+- [ ] 多 DPI 实机回归验证，并在 M5 将各业务工具窗口面板替换为独立领域子视图。
 
 **验收**　在不同 DPI 的窗口间拖拽、移动焦点和工具窗口。测试失败回滚、重启恢复、单栏交换、隐藏工具、原生浮层和重复挂载。空工作区与已恢复工作区都能打开首个 Item。
 
