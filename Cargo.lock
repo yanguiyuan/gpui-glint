@@ -3514,6 +3514,7 @@ dependencies = [
 name = "glint-platform"
 version = "0.1.0"
 dependencies = [
+ "gpui-ce",
  "gpui-glint",
  "serde",
  "serde_json",
@@ -3733,6 +3734,7 @@ dependencies = [
 name = "glint-workbench-core"
 version = "0.1.0"
 dependencies = [
+ "glint-platform",
  "gpui-ce",
  "gpui_ce_platform",
 ]

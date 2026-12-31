@@ -1,5 +1,6 @@
 //! Shared contracts for built-in Glint features.
 pub mod command;
+pub mod item;
 pub mod panes;
 pub mod resource;
 pub mod snapshot;

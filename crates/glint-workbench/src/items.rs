@@ -1,0 +1,291 @@
+//! Platform host state and concrete [`ItemHandle`] adapters bridging legacy routes,
+//! Markdown files (when the `markdown` feature is enabled), and `glint-api` request items
+//! into `glint_workbench_core::pane::TabWorkspace`.
+
+use crate::Route;
+use crate::resources::{self, OpenRouteAction};
+use crate::state;
+use glint_api::request_item::{
+    API_REQUEST_ITEM_TYPE, ApiRequestItem, RequestDraftModel, RequestExecutionSlot,
+};
+use glint_platform::item::{ItemHandle, ItemRegistry};
+use glint_platform::resource::{OpenerRegistry, ResourceId};
+use glint_platform::snapshot::SnapshotItem;
+use glint_platform::workspace::{ItemId, WindowId, WorkspaceId, WorkspaceSession};
+use glint_workbench_core::pane::TabWorkspace;
+use gpui::{AnyView, App, AppContext, SharedString};
+
+#[allow(dead_code)]
+pub const LEGACY_ROUTE_ITEM_TYPE: &str = "legacy.route";
+#[cfg(feature = "markdown")]
+#[allow(dead_code)]
+pub const MARKDOWN_DOCUMENT_ITEM_TYPE: &str = "markdown.document";
+
+/// Aggregates window-scoped platform host contracts so `Workbench` stays below
+/// the `xtask` host-field limit while adopting M2/M3 runtime subsystems.
+pub(crate) struct PlatformHostState {
+    pub workspace_session: WorkspaceSession,
+    pub openers: OpenerRegistry<OpenRouteAction>,
+    #[allow(dead_code)]
+    pub tabs: TabWorkspace,
+    #[allow(dead_code)]
+    pub item_registry: ItemRegistry,
+}
+
+impl PlatformHostState {
+    pub(crate) fn new(window_id: WindowId) -> Self {
+        let workspace = WorkspaceId::new("default").unwrap_or_else(|_| {
+            // "default" is always valid ASCII; fallback avoids unwrap in production code.
+            unreachable!("literal default workspace id is always valid")
+        });
+        let workspace_session = WorkspaceSession::new(workspace, window_id);
+        let openers = resources::build_openers();
+        let tabs = TabWorkspace::new();
+        let item_registry = build_item_registry();
+        Self {
+            workspace_session,
+            openers,
+            tabs,
+            item_registry,
+        }
+    }
+}
+
+pub(crate) fn build_item_registry() -> ItemRegistry {
+    let mut registry = ItemRegistry::new();
+    let _ = registry.register(
+        API_REQUEST_ITEM_TYPE,
+        Box::new(|id, resource, cx| {
+            let (workspace, request_id) = resource
+                .and_then(parse_api_request_resource)
+                .unwrap_or_else(|| ("default".to_owned(), format!("req-{}", id.0)));
+            let ws_id = WorkspaceId::new(workspace)?;
+            let draft = cx
+                .new(|_| RequestDraftModel::new(ws_id, request_id.clone(), request_id, "GET", ""));
+            Ok(Box::new(ApiRequestItem::new(
+                id,
+                draft,
+                RequestExecutionSlot::new(),
+                cx,
+            )))
+        }),
+    );
+    registry
+}
+
+fn parse_api_request_resource(resource: &ResourceId) -> Option<(String, String)> {
+    let rest = resource.as_str().strip_prefix("glint://api/workspaces/")?;
+    let (workspace, tail) = rest.split_once('/')?;
+    let request_id = tail.strip_prefix("requests/")?;
+    if workspace.is_empty() || request_id.is_empty() {
+        return None;
+    }
+    Some((workspace.to_owned(), request_id.to_owned()))
+}
+
+/// Bridges an existing mounted [`Route`] view into a [`glint_workbench_core::pane::Pane`].
+#[allow(dead_code)]
+pub(crate) struct LegacyRouteItem {
+    id: ItemId,
+    route: Route,
+    title: SharedString,
+    resource: Option<ResourceId>,
+    view: AnyView,
+}
+
+#[allow(dead_code)]
+impl LegacyRouteItem {
+    pub(crate) fn new(
+        id: ItemId,
+        route: Route,
+        title: impl Into<SharedString>,
+        view: AnyView,
+    ) -> Self {
+        let saved = state::route_to_id(route);
+        let resource = ResourceId::parse(format!("glint://route/{saved}")).ok();
+        Self {
+            id,
+            route,
+            title: title.into(),
+            resource,
+            view,
+        }
+    }
+
+    pub(crate) fn route(&self) -> Route {
+        self.route
+    }
+}
+
+impl ItemHandle for LegacyRouteItem {
+    fn id(&self) -> ItemId {
+        self.id
+    }
+
+    fn item_type(&self) -> &'static str {
+        LEGACY_ROUTE_ITEM_TYPE
+    }
+
+    fn resource(&self) -> Option<&ResourceId> {
+        self.resource.as_ref()
+    }
+
+    fn view(&self) -> AnyView {
+        self.view.clone()
+    }
+
+    fn title(&self, _cx: &App) -> SharedString {
+        self.title.clone()
+    }
+
+    fn is_dirty(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn snapshot(&self, _cx: &App) -> Option<SnapshotItem> {
+        Some(SnapshotItem {
+            id: self.id.0.to_string(),
+            item_type: LEGACY_ROUTE_ITEM_TYPE.into(),
+            uri: self
+                .resource
+                .as_ref()
+                .map(|r| r.as_str().to_owned())
+                .unwrap_or_default(),
+            state: None,
+        })
+    }
+}
+
+#[cfg(feature = "markdown")]
+#[allow(dead_code)]
+pub(crate) struct MarkdownResourceItem {
+    id: ItemId,
+    resource: ResourceId,
+    title: SharedString,
+    view: AnyView,
+    dirty: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+#[cfg(feature = "markdown")]
+#[allow(dead_code)]
+impl MarkdownResourceItem {
+    pub(crate) fn new(
+        id: ItemId,
+        path: &std::path::Path,
+        view: AnyView,
+        dirty: std::rc::Rc<std::cell::Cell<bool>>,
+    ) -> Self {
+        let title = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| gpui_glint::paths::display_path(path));
+        Self {
+            id,
+            resource: ResourceId::local_file(path),
+            title: title.into(),
+            view,
+            dirty,
+        }
+    }
+}
+
+#[cfg(feature = "markdown")]
+impl ItemHandle for MarkdownResourceItem {
+    fn id(&self) -> ItemId {
+        self.id
+    }
+
+    fn item_type(&self) -> &'static str {
+        MARKDOWN_DOCUMENT_ITEM_TYPE
+    }
+
+    fn resource(&self) -> Option<&ResourceId> {
+        Some(&self.resource)
+    }
+
+    fn view(&self) -> AnyView {
+        self.view.clone()
+    }
+
+    fn title(&self, _cx: &App) -> SharedString {
+        self.title.clone()
+    }
+
+    fn is_dirty(&self, _cx: &App) -> bool {
+        self.dirty.get()
+    }
+
+    fn snapshot(&self, _cx: &App) -> Option<SnapshotItem> {
+        Some(SnapshotItem {
+            id: self.id.0.to_string(),
+            item_type: MARKDOWN_DOCUMENT_ITEM_TYPE.into(),
+            uri: self.resource.as_str().to_owned(),
+            state: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glint_workbench_core::pane::{CloseOutcome, ClosePlan, OpenMode};
+    use gpui::{Context, IntoElement, Render, Window, div};
+
+    struct StubRouteView;
+    impl Render for StubRouteView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn platform_host_mixes_api_request_and_legacy_items_across_panes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut host = PlatformHostState::new(WindowId(1));
+            let left = host.tabs.active_pane_id();
+            let right = host.tabs.create_pane();
+
+            let api_res = ResourceId::parse("glint://api/workspaces/demo/requests/101").unwrap();
+            let api_id = host.tabs.allocate_item_id();
+            let api_item = host
+                .item_registry
+                .create(API_REQUEST_ITEM_TYPE, api_id, Some(&api_res), cx)
+                .unwrap();
+
+            let legacy_id = host.tabs.allocate_item_id();
+            let legacy_view: AnyView = cx.new(|_| StubRouteView).into();
+            let legacy_item = Box::new(LegacyRouteItem::new(
+                legacy_id,
+                Route::Agent(glint_agent::Page::Chat),
+                "Agent",
+                legacy_view,
+            ));
+
+            assert_eq!(
+                host.tabs
+                    .open_in_pane(left, legacy_item, OpenMode::ReuseExisting),
+                Some((legacy_id, false))
+            );
+            assert_eq!(
+                host.tabs
+                    .open_in_pane(left, api_item, OpenMode::ReuseExisting),
+                Some((api_id, false))
+            );
+            assert_eq!(host.tabs.pane(left).unwrap().len(), 2);
+
+            // Moving API request tab to the right pane preserves its ItemId.
+            assert!(host.tabs.move_item(left, right, api_id, None));
+            assert_eq!(host.tabs.pane(right).unwrap().active_id(), Some(api_id));
+            assert_eq!(host.tabs.pane(left).unwrap().active_id(), Some(legacy_id));
+
+            // Clean legacy item closes immediately.
+            let ClosePlan::Immediate(outcome) = host.tabs.begin_close(left, legacy_id, cx) else {
+                panic!("clean legacy item should close immediately");
+            };
+            assert_eq!(outcome, CloseOutcome::Closed(legacy_id));
+            assert!(host.tabs.pane(left).unwrap().is_empty());
+        });
+    }
+}

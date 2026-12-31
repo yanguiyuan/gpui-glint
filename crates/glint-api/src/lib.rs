@@ -46,6 +46,8 @@ mod request_config_ui;
 mod request_editor;
 mod request_execution;
 mod request_fingerprint;
+pub mod request_item_ui;
+pub use request_item_ui as request_item;
 mod request_preview_ui;
 mod request_window;
 mod response_ui;

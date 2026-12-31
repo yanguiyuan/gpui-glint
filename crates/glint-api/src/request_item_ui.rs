@@ -1,0 +1,444 @@
+//! Platform [`ItemHandle`] adapter for API requests.
+//!
+//! Separates shared request draft state ([`RequestDraftModel`]), headless HTTP
+//! execution ([`RequestExecutionSlot`] backed by `glint-http`), and per-view UI
+//! selection ([`RequestItemView`]) so moving a tab preserves its [`ItemId`] and
+//! duplicating a view allocates a new [`ItemId`] while sharing the same draft.
+
+use glint_http::{CancelToken, ExecutionContext, ExecutionResult, HttpEngine, RequestSpec};
+use glint_platform::item::{ItemHandle, SaveError};
+use glint_platform::resource::ResourceId;
+use glint_platform::snapshot::SnapshotItem;
+use glint_platform::workspace::{ItemId, WorkspaceId};
+use gpui::{
+    AnyView, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    SharedString, Task, Window, div,
+};
+use std::sync::{Arc, Mutex};
+
+pub const API_REQUEST_ITEM_TYPE: &str = "api.request";
+
+/// Shared mutable request draft owned by a workspace resource.
+/// Multiple views can reference the same `Entity<RequestDraftModel>`.
+pub struct RequestDraftModel {
+    pub workspace: WorkspaceId,
+    pub request_id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub dirty: bool,
+    pub revision: u64,
+}
+
+impl RequestDraftModel {
+    pub fn new(
+        workspace: WorkspaceId,
+        request_id: impl Into<String>,
+        name: impl Into<String>,
+        method: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Self {
+        Self {
+            workspace,
+            request_id: request_id.into(),
+            name: name.into(),
+            method: method.into(),
+            url: url.into(),
+            dirty: false,
+            revision: 0,
+        }
+    }
+
+    pub fn resource_id(&self) -> Result<ResourceId, String> {
+        ResourceId::api_request(&self.workspace, &self.request_id)
+    }
+
+    pub fn mark_edited(&mut self, method: impl Into<String>, url: impl Into<String>) {
+        self.method = method.into();
+        self.url = url.into();
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+    }
+
+    pub fn display_title(&self) -> SharedString {
+        if self.name.trim().is_empty() {
+            format!("{} {}", self.method, self.url).into()
+        } else {
+            self.name.clone().into()
+        }
+    }
+}
+
+/// Summary of one execution recorded against a [`RequestExecutionSlot`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionHistoryRecord {
+    pub method: String,
+    pub url: String,
+    pub status: Option<u16>,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+    pub trace_hops: usize,
+}
+
+#[derive(Default)]
+struct ExecutionSlotInner {
+    active_cancel: Option<CancelToken>,
+    last_result: Option<ExecutionResult>,
+    history: Vec<ExecutionHistoryRecord>,
+}
+
+/// Headless execution coordinator backed by `glint-http`.
+/// Tracks cancellation, trace/error capture, and execution history independently of UI views.
+#[derive(Clone, Default)]
+pub struct RequestExecutionSlot {
+    inner: Arc<Mutex<ExecutionSlotInner>>,
+}
+
+impl RequestExecutionSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel_in_flight(&self) -> bool {
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        if let Some(token) = &guard.active_cancel {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn last_result(&self) -> Option<ExecutionResult> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.last_result.clone())
+    }
+
+    pub fn history(&self) -> Vec<ExecutionHistoryRecord> {
+        self.inner
+            .lock()
+            .ok()
+            .map(|guard| guard.history.clone())
+            .unwrap_or_default()
+    }
+
+    /// Execute `spec` through `glint-http`, cancelling any previous in-flight call on this slot,
+    /// and record the resulting trace/status/error once in history.
+    pub async fn execute(&self, spec: &RequestSpec, ctx: &ExecutionContext) -> ExecutionResult {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(prev) = guard.active_cancel.replace(ctx.cancel.clone()) {
+                prev.cancel();
+            }
+        }
+
+        let result = HttpEngine::execute(spec.clone(), ctx).await;
+
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.active_cancel = None;
+            guard.history.push(ExecutionHistoryRecord {
+                method: spec.method.clone(),
+                url: spec.url.clone(),
+                status: result.response.as_ref().map(|r| r.status),
+                elapsed_ms: result.elapsed_ms,
+                error: result.error.clone(),
+                trace_hops: result.traces.len(),
+            });
+            guard.last_result = Some(result.clone());
+        }
+
+        result
+    }
+}
+
+/// View-local selection state; remains independent when duplicating a request view across panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestSection {
+    Params,
+    Headers,
+    Body,
+    Response,
+}
+
+pub struct RequestItemView {
+    draft: Entity<RequestDraftModel>,
+    execution: RequestExecutionSlot,
+    focus_handle: FocusHandle,
+    active_section: RequestSection,
+    scroll_y: f32,
+}
+
+impl RequestItemView {
+    pub fn new(
+        draft: Entity<RequestDraftModel>,
+        execution: RequestExecutionSlot,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            draft,
+            execution,
+            focus_handle: cx.focus_handle(),
+            active_section: RequestSection::Params,
+            scroll_y: 0.0,
+        }
+    }
+
+    pub fn draft(&self) -> &Entity<RequestDraftModel> {
+        &self.draft
+    }
+
+    pub fn execution(&self) -> &RequestExecutionSlot {
+        &self.execution
+    }
+
+    pub fn active_section(&self) -> RequestSection {
+        self.active_section
+    }
+
+    pub fn set_active_section(&mut self, section: RequestSection) {
+        self.active_section = section;
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+
+    pub fn set_scroll_y(&mut self, offset: f32) {
+        self.scroll_y = offset.max(0.0);
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for RequestItemView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draft = self.draft.read(cx);
+        div().child(format!("{} {}", draft.method, draft.url))
+    }
+}
+
+/// Concrete [`ItemHandle`] for an API request tab inside a workbench pane.
+pub struct ApiRequestItem {
+    id: ItemId,
+    resource: Option<ResourceId>,
+    draft: Entity<RequestDraftModel>,
+    view: Entity<RequestItemView>,
+    execution: RequestExecutionSlot,
+}
+
+impl ApiRequestItem {
+    pub fn new(
+        id: ItemId,
+        draft: Entity<RequestDraftModel>,
+        execution: RequestExecutionSlot,
+        cx: &mut App,
+    ) -> Self {
+        let resource = draft.read(cx).resource_id().ok();
+        let view = cx.new(|cx| RequestItemView::new(draft.clone(), execution.clone(), cx));
+        Self {
+            id,
+            resource,
+            draft,
+            view,
+            execution,
+        }
+    }
+
+    /// Create a split/duplicate view with a fresh [`ItemId`] sharing the same draft model
+    /// and execution history while keeping view-local selection & scroll independent.
+    pub fn duplicate_view(&self, new_id: ItemId, cx: &mut App) -> Self {
+        Self::new(new_id, self.draft.clone(), self.execution.clone(), cx)
+    }
+
+    pub fn draft(&self) -> &Entity<RequestDraftModel> {
+        &self.draft
+    }
+
+    pub fn execution(&self) -> &RequestExecutionSlot {
+        &self.execution
+    }
+
+    pub fn item_view(&self) -> &Entity<RequestItemView> {
+        &self.view
+    }
+}
+
+impl ItemHandle for ApiRequestItem {
+    fn id(&self) -> ItemId {
+        self.id
+    }
+
+    fn item_type(&self) -> &'static str {
+        API_REQUEST_ITEM_TYPE
+    }
+
+    fn resource(&self) -> Option<&ResourceId> {
+        self.resource.as_ref()
+    }
+
+    fn view(&self) -> AnyView {
+        self.view.clone().into()
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        self.draft.read(cx).display_title()
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.draft.read(cx).dirty
+    }
+
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.view.read(cx).focus_handle())
+    }
+
+    fn save(&self, cx: &mut App) -> Task<Result<(), SaveError>> {
+        self.draft.update(cx, |draft, _| draft.mark_saved());
+        Task::ready(Ok(()))
+    }
+
+    fn snapshot(&self, cx: &App) -> Option<SnapshotItem> {
+        let draft = self.draft.read(cx);
+        Some(SnapshotItem {
+            id: self.id.0.to_string(),
+            item_type: API_REQUEST_ITEM_TYPE.into(),
+            uri: self
+                .resource
+                .as_ref()
+                .map(|r| r.as_str().to_owned())
+                .unwrap_or_default(),
+            state: Some(serde_json::json!({
+                "workspace": draft.workspace.as_str(),
+                "request_id": draft.request_id,
+                "method": draft.method,
+                "url": draft.url,
+            })),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use hyper::{Request, Response, service::service_fn};
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
+    use tokio::net::TcpListener;
+
+    #[gpui::test]
+    fn duplicate_view_shares_draft_and_keeps_selection_independent(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let draft = cx.new(|_| {
+                RequestDraftModel::new(
+                    WorkspaceId::new("demo").unwrap(),
+                    "req-42",
+                    "List Users",
+                    "GET",
+                    "https://api.example.com/users",
+                )
+            });
+            let slot = RequestExecutionSlot::new();
+            let first = ApiRequestItem::new(ItemId(1), draft.clone(), slot, cx);
+            let second = first.duplicate_view(ItemId(2), cx);
+
+            assert_ne!(first.id(), second.id());
+            assert_eq!(first.resource(), second.resource());
+            assert_ne!(first.view().entity_id(), second.view().entity_id());
+
+            // Independent per-view section and scroll.
+            first.item_view().update(cx, |v, _| {
+                v.set_active_section(RequestSection::Headers);
+                v.set_scroll_y(120.0);
+            });
+            second.item_view().update(cx, |v, _| {
+                v.set_active_section(RequestSection::Response);
+                v.set_scroll_y(40.0);
+            });
+            assert_eq!(
+                first.item_view().read(cx).active_section(),
+                RequestSection::Headers
+            );
+            assert_eq!(
+                second.item_view().read(cx).active_section(),
+                RequestSection::Response
+            );
+
+            // Editing the shared draft marks both views dirty.
+            draft.update(cx, |d, _| {
+                d.mark_edited("POST", "https://api.example.com/users")
+            });
+            assert!(first.is_dirty(cx));
+            assert!(second.is_dirty(cx));
+            assert_eq!(
+                first.snapshot(cx).unwrap().uri,
+                "glint://api/workspaces/demo/requests/req-42"
+            );
+        });
+    }
+
+    #[test]
+    fn execution_slot_runs_glint_http_and_records_history_once() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let service = service_fn(|_req: Request<hyper::body::Incoming>| async {
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(200)
+                            .header("content-type", "application/json")
+                            .body(Full::new(Bytes::from_static(br#"{"ok":true}"#)))
+                            .unwrap(),
+                    )
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+
+            let slot = RequestExecutionSlot::new();
+            let spec = RequestSpec {
+                method: "GET".into(),
+                url: format!("http://{addr}/health"),
+                headers: Vec::new(),
+                body: glint_http::RequestBody::None,
+                credential_ref: None,
+                skip_tls_verification: false,
+                timeout_ms: 5_000,
+                max_redirects: 5,
+                assertions: Vec::new(),
+            };
+            let ctx = ExecutionContext::default();
+            let result = slot.execute(&spec, &ctx).await;
+
+            assert_eq!(result.response.as_ref().map(|r| r.status), Some(200));
+            assert!(result.error.is_none());
+            let history = slot.history();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].status, Some(200));
+            assert!(history[0].trace_hops >= 1);
+
+            // Pre-cancelled context records cancellation without hitting network.
+            let cancelled_ctx = ExecutionContext::default();
+            cancelled_ctx.cancel.cancel();
+            let cancelled = slot.execute(&spec, &cancelled_ctx).await;
+            assert!(cancelled.error.is_some());
+            assert_eq!(slot.history().len(), 2);
+
+            let _ = server.await;
+        });
+    }
+}

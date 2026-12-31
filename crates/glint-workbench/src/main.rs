@@ -13,6 +13,7 @@ mod cli_open;
 mod desktop_adapter;
 #[cfg(feature = "markdown")]
 mod md_association;
+mod items;
 mod modules;
 mod navigation;
 mod popout;
@@ -99,8 +100,7 @@ pub(crate) struct Workbench {
     _api_tools_task: gpui::Task<()>,
     plugin_host: Entity<glint_plugin_host::PluginHost>,
     views: glint_workbench_core::WindowViews<ModuleKind>,
-    workspace_session: glint_platform::workspace::WorkspaceSession,
-    openers: glint_platform::resource::OpenerRegistry<resources::OpenRouteAction>,
+    platform: items::PlatformHostState,
     api: Entity<glint_api::ApiView>,
     agent: Entity<glint_agent::AgentWorkspace>,
     review_settings: Option<Entity<glint_review::ReviewSettingsView>>,
@@ -251,7 +251,9 @@ impl Workbench {
                         let ctx = glint_platform::command::CommandContext {
                             active_scope: glint_platform::command::CommandScope::Window,
                             caller: glint_platform::command::CommandCaller::User,
-                            workspace: Some(this.workspace_session.epoch().workspace.clone()),
+                            workspace: Some(
+                                this.platform.workspace_session.epoch().workspace.clone(),
+                            ),
                         };
                         match switcher::authorize_command(id.as_ref(), &ctx) {
                             glint_platform::command::CommandDecision::Allowed(&cmd)
@@ -425,16 +427,10 @@ impl Workbench {
             let kind = module.home.module();
             (kind, (module.mount)(&services, make_shell(kind)))
         })).expect("unique module registrations");
-        let workspace_session = glint_platform::workspace::WorkspaceSession::new(
-            glint_platform::workspace::WorkspaceId::new("default")
-                .expect("valid default workspace id"),
-            glint_platform::workspace::WindowId(1),
-        );
-        let openers = resources::build_openers();
+        let platform = items::PlatformHostState::new(glint_platform::workspace::WindowId(1));
         let mut workbench = Self {
             views,
-            workspace_session,
-            openers,
+            platform,
             vault,
             _api_tools_task: api_tools_task,
             api,

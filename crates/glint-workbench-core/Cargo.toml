@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+glint-platform = { path = "../glint-platform" }
 gpui.workspace = true
 
 [dev-dependencies]

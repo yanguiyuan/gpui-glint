@@ -666,7 +666,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), glint_platform::resource::OpenError> {
-        let resolved = self.openers.resolve(resource, options)?;
+        let resolved = self.platform.openers.resolve(resource, options)?;
         match resolved.target {
             resources::OpenRouteAction::Navigate(route) => {
                 self.dispatch(Action::Navigate(route), window, cx);

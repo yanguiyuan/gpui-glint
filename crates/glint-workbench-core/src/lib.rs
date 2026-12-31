@@ -1,4 +1,6 @@
 //! Window-local view ownership. No knowledge of routes or built-in feature crates.
+pub mod pane;
+
 use gpui::{AnyView, App, Entity};
 use std::collections::HashMap;
 use std::hash::Hash;
