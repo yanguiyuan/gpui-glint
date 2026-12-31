@@ -2,7 +2,7 @@
 
 [架构全景](glint-platform.md) · [工程规范](architecture.md) · [模块内部重构清单](refactoring-todo.md) · [配置与服务生命周期](architecture-modularization.md)
 
-**基线**　2026-12-31，`glint-platform-arch` 工作区。M0 已迁入代码，M1 正在进行。以下按验收结果推进，尚未排定发布日期。勾选表示已有代码或验证记录。表内的接口名和包名是目标设计，允许在开发时调整。
+**基线**　2026-12-31，`glint-platform-arch` 工作区。M0 与 M1 的基础代码已迁入，M2 至 M5 分阶段接入桌面端。以下按验收结果推进，尚未排定发布日期。勾选仅表示该条描述的范围已实现。模型测试、桌面接入和实机验收分别记录。表内的接口名和包名是目标设计，允许在开发时调整。
 
 **首版交付目标**　用户在同一工作区打开 Markdown 和 API 请求，把请求移到右栏，在左侧访问集合并在底部使用终端。重启恢复布局，关闭未保存请求时可以取消。开发者可以通过装配层关闭一个可选模块，旧工作区仍能打开。
 
@@ -29,11 +29,11 @@ flowchart TD
 | --- | --- | --- |
 | M0 | 已迁入，原生窗口待手验 | 原有 20 个页面可导航，双栏和旧布局仍可用 |
 | M1 | 代码已完成，实机待手验 | 关闭 Markdown 模块后宿主可编译启动，旧布局可打开；独立核心无业务依赖 |
-| M2 | 代码已完成，实机待手验 | 通过资源标识定位文件和请求，切换工作区不串写结果 |
-| M3 | 代码已完成，实机待手验 | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
-| H | 代码已完成，实机待手验 | 同一请求经 GUI 与无界面入口得到等价结果 |
+| M2 | API 工作区已接入，跨窗口与布局恢复待补 | 通过资源标识定位文件和请求，切换工作区不串写结果 |
+| M3 | Route 和 Item 已共用导航与渲染入口，完整编辑器仍独立 | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
+| H | 已抽出执行引擎，入口等价性待验 | 同一请求经 GUI 与无界面入口得到等价结果 |
 | M4 | 进行中（递归分屏树、Dock/ToolWindow 与跨窗移交协议已落地） | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
-| M5 | 进行中（批次 A/B/C 已落地，剩余 D/E） | 数据库、Web、Agent、Git 等通过统一贡献接入 |
+| M5 | 各批次已建立适配层，业务接入进行中 | 数据库、Web、Agent、Git 等通过统一贡献接入 |
 | M6 | 后续评估 | 外部扩展可独立启停和失败隔离，发行版可裁剪 |
 
 ## 2. M0 已有基础与缺口
@@ -48,7 +48,7 @@ flowchart TD
 
 原实现提交 `fcedc65` 在独立副本验证过 339 项测试，6 项按配置忽略。迁入目标 worktree 后已核对源码一致性，重跑默认编译与架构检查。记录只适用于该基线，不代表后续里程碑通过。
 
-**尚存耦合**　工作台的 Cargo 依赖仍列出业务包。`Route`、`ModuleKind`、`ModuleDescriptor::mount` 仍引用具体实现。`ApiView` 集中持有部分请求、工作区和插件状态。当前 PaneGroup 仅有主副栏，导航历史也不能替代 Tab 模型。以上分别由 M1、M2、M3 和 M4 收敛。
+**尚存耦合**　应用装配包通过 Cargo 特性选择业务包。`Route`、`ModuleKind` 仍列举具体模块。`ApiView` 集中持有部分请求、工作区和插件状态。路由仍用 PaneGroup 管理主副栏，文档使用 TabWorkspace 与 SplitTree。两者共用导航历史，布局持久化尚未统一。以上分别由 M1、M2、M3 和 M4 收敛。
 
 ## 3. M1 装配与契约分离
 
@@ -75,7 +75,9 @@ flowchart TD
 
 - [x] 在 [glint-platform/src/workspace.rs](../crates/glint-platform/src/workspace.rs) 与 [resource.rs](../crates/glint-platform/src/resource.rs) 定义 `WorkspaceId`、`WindowId`、`ResourceId`、`ResourceLocation`、`ItemId`、`WorkspaceGeneration`、`WorkspaceSession` 与 `OpenerRegistry`（含外部调用策略与前缀路由），并已在 [resources.rs](../crates/glint-workbench/src/resources.rs)、[main.rs](../crates/glint-workbench/src/main.rs) 与 [modules.rs](../crates/glint-workbench/src/modules.rs) 接入工作台运行期（`open_resource` 与外部 Markdown 打开统一走 `OpenerRegistry`）。
 - [x] 在 [workspace.rs](../crates/glint-platform/src/workspace.rs) 定义 `LayeredConfig`（Window > Workspace > User），在 [snapshot.rs](../crates/glint-platform/src/snapshot.rs) 落地版本化 `LayoutSnapshot` v2（内存迁移 v1、校验后原子写入、保留未知模块与未来版本），并在 [state.rs](../crates/glint-workbench/src/state.rs) 补齐 v1→v2 转换。
-- [x] 在 [workspace.rs](../crates/glint-platform/src/workspace.rs) 落地 `WorkspaceServiceRegistry`、`WorkspaceTaskId` 与 `WorkspaceCancelToken`（按工作区持有连接、订阅、在途任务与取消句柄），并在 [items.rs](../crates/glint-workbench/src/items.rs)、[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 与 [boot.rs](../crates/glint-workbench/src/boot.rs) 将 `WorkspaceSession` 接入多工作区切换、旧独占服务自动停用取消与运行期异步任务代次校验。
+- [x] API 工作区在选择新存储前检查未保存的标签页和关闭弹窗。成功切换后重置当前窗口的标签页与分屏，停止旧工作区独占服务。关闭任务只接受当前代次且仍登记的任务，每个任务仅完成一次。
+- [ ] 跨窗口共享工作区服务并验证最后一个窗口关闭时释放资源。现有会话和服务注册表按窗口创建。API 的运行中请求仍由原编辑器阻止切换。
+- [ ] 将 v2 快照读写接入主窗启动和关闭流程，验证真实重启后恢复。现有转换和快照测试仅覆盖模型。
 - [x] 在 [command.rs](../crates/glint-platform/src/command.rs) 落地 `CommandScope`、`CommandCaller`、`CommandContext`、`CommandRule` 与 `authorize` 权限检查，并已将 [switcher.rs](../crates/glint-workbench/src/switcher.rs) 命令面板执行路径统一接入 `authorize_command`。
 
 **验收**　两个工作区存在同名请求时互不覆盖。A 的慢请求在切换到 B 后完成，不会改写 B。取消切换保留 A，加载 B 失败可重试。恢复旧版、损坏、缺失模块和未来版本快照均有测试。
@@ -84,10 +86,14 @@ flowchart TD
 
 ## 5. M3 异构 Tab 与 API 适配
 
+- [x] [Destination](../crates/glint-workbench/src/destination.rs) 表示路由、文档或空工作区。[navigate_to 和 render_destination](../crates/glint-workbench/src/split_view.rs) 统一处理激活和渲染。前进、后退跨越模块与文档，用 ItemId 找到移动后的标签页。关闭文档、弹出模块、切换工作区时分别清理相应历史。
+
 - [x] 在 [glint-platform/src/item.rs](../crates/glint-platform/src/item.rs) 落地 `ItemHandle`、`ItemRegistry`、`CloseAction`/`CloseDecision` 与 `SaveError`，在 [glint-workbench-core/src/pane.rs](../crates/glint-workbench-core/src/pane.rs) 实现异构 `Pane` 与 `TabWorkspace`（MRU 焦点恢复、置顶/拖拽排序、跨栏移动保留 `ItemId` 与视图状态、共享文档仅最后一个脏视图触发关闭提示、保存失败保留视图），并在 [items.rs](../crates/glint-workbench/src/items.rs) 聚合 `PlatformHostState` 与 `LegacyRouteItem` / `MarkdownResourceItem` 适配器接入 `Workbench`。
 - [x] 在 [glint-api/src/request_item_ui.rs](../crates/glint-api/src/request_item_ui.rs) 实现 `RequestDraftModel`、`RequestItemView`、`RequestExecutionSlot` 与 `ApiRequestItem`（草稿、执行实例与视图选择分离；复制视图分配新 `ItemId` 共享草稿；`glint-http` 执行、取消、轨迹与历史记录单次写入）。
-- [x] 将 `Workbench` 渲染层 TabBar 与脏文档关闭确认弹窗（[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs)）接入 `PlatformHostState::tabs`，支持点击切换并恢复 `FocusHandle`、保存/不保存/取消与保存失败错误提示，并同步原生 WebView 遮挡状态；无打开 Tab 时无缝回退至原有路由视图。
-- [x] 已打通左栏 API 集合（`api.collections`）与历史（`api.history`）工具窗口双击直接打开/复用 `ApiRequestItem`（[tool_windows_ui.rs](../crates/glint-workbench/src/tool_windows_ui.rs)）、主窗关闭时的跨 Pane 脏文档去重合并确认弹窗（[boot.rs](../crates/glint-workbench/src/boot.rs)、[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs)），以及 `ItemHandle::trigger_primary_action` + `Ctrl+Enter` 按当前聚焦 Item 分发（[item.rs](../crates/glint-platform/src/item.rs)、[request_item_ui.rs](../crates/glint-api/src/request_item_ui.rs)、[main.rs](../crates/glint-workbench/src/main.rs)）。
+- [x] 将 `Workbench` 渲染层 TabBar 与脏文档关闭确认弹窗（[tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs)）接入 `PlatformHostState::tabs`，支持点击切换并恢复 `FocusHandle`、保存/不保存/取消与保存失败错误提示，并同步原生 WebView 遮挡状态；最后一个 Tab 关闭后回到原有路由。
+- [x] 通过导航栏切换标签页工作区和原有路由。双击集合请求时按工作区与请求 ID 打开完整独立编辑器。历史记录仅展示只读摘要，禁止从摘要发出缺少正文或认证的请求。
+- [x] 关闭窗口前按资源合并脏文档。缺少持久化实现的编辑器、数据库和请求摘要在存在修改时拒绝保存并保留标签页。
+- [ ] 将完整请求编辑器和 Markdown 编辑器挂入同一 Pane，覆盖发送、保存、撤销及快捷键焦点。
 
 **验收**　同栏混排文档与请求，拖拽后输入和撤销记录仍在。保存失败、取消关闭、重复打开、关闭活动 Tab、最后一个 Tab 关闭和多窗口恢复均覆盖。按 Ctrl + Enter 只触发当前视图。
 
@@ -108,8 +114,8 @@ flowchart TD
 - [x] 在 [glint-workbench-core/src/split_tree.rs](../crates/glint-workbench-core/src/split_tree.rs) 实现递归 `PaneNode` / `SplitTree`（支持现有双栏映射、左右/上下递归嵌套分屏、可视区域比例钳制、空叶自动合并且根至少保留 1 个 Pane、叶子交换与 `SnapshotNode` 导出），并已接入 `PlatformHostState` 与 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 递归渲染。
 - [x] 在 [glint-platform/src/dock.rs](../crates/glint-platform/src/dock.rs) 与 [glint-workbench-core/src/dock.rs](../crates/glint-workbench-core/src/dock.rs) 落地 `ToolWindowHandle`/`ToolWindowRegistry`、`DockState` 与 `DockLayout`（左/右/底停靠、尺寸钳制、隐藏保留会话、跨侧移动不重建视图、运行中进程关闭确认、`DockSnapshot` 持久化与恢复），并在 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 渲染停靠面板。
 - [x] 在 [glint-workbench-core/src/handoff.rs](../crates/glint-workbench-core/src/handoff.rs) 实现 `CrossWindowHandoff` 协议（先隐藏原生子窗口、再建立目标、移交实体、最后释放原位置，失败自动回滚并恢复原生可见性）。
-- [x] 在 [tool_windows_ui.rs](../crates/glint-workbench/src/tool_windows_ui.rs) 将 4 个内置业务工具窗口（左栏 `api.collections` 集合、`api.history` 历史；底栏 `tool.terminal` 项目终端含运行进程检测、`tool.git_log` Git 日志）注册入 `DockLayout`，并在 [tab_bar_ui.rs](../crates/glint-workbench/src/tab_bar_ui.rs) 补齐多工具切换栏与 `ResizableDivider::horizontal/vertical` 递归分屏树拖拽调节手柄。
-- [ ] 多 DPI 实机回归验证，并在 M5 将各业务工具窗口面板替换为独立领域子视图。
+- [x] [工作台](../crates/glint-workbench/src/tool_windows_ui.rs) 只装配工具窗口和历史摘要回调。[API](../crates/glint-api/src/tool_windows_ui.rs) 注册集合与历史，[IDE](../crates/glint-ide/src/items_ui.rs) 注册项目树与 Git 变更，[Agent](../crates/glint-agent/src/tool_windows_ui.rs) 注册终端与 Git 日志状态视图。终端进程仍由项目管理。
+- [ ] 接入真实跨窗口移交、重启恢复以及多 DPI 实机回归验证，并在 M5 将各业务工具窗口面板替换为独立领域子视图。
 
 **验收**　在不同 DPI 的窗口间拖拽、移动焦点和工具窗口。测试失败回滚、重启恢复、单栏交换、隐藏工具、原生浮层和重复挂载。空工作区与已恢复工作区都能打开首个 Item。
 
@@ -129,11 +135,11 @@ flowchart TD
 
 | 批次 | 复用现状 | 目标与独立验收 |
 | --- | --- | --- |
-| A | glint-db、glint-web（已完成） | [QueryItem / TableItem](../crates/glint-db/src/items_ui.rs) 与 [BrowserItem](../crates/glint-web/src/browser_item_ui.rs) 已接入 `ItemRegistry` 与 `OpenerRegistry`；重开不自动执行 SQL，原生窗口移交与回滚不丢会话 |
-| B | glint-ide、glint-agent（已完成） | [EditorItem / ProjectTreeToolWindow / GitToolWindow](../crates/glint-ide/src/items_ui.rs) 与 [AgentSessionItem / TerminalToolWindow](../crates/glint-agent/src/items_ui.rs) 已分别注册；审查跳转文件走 `glint://ide/workspaces/.../files/...?line=N&col=M` 资源定位，隐藏终端不停止进程 |
-| C | glint-req、glint-review、glint-app（已完成） | 在 [command.rs](../crates/glint-platform/src/command.rs) 落地 `FeatureCommandBus`，并在 [items.rs](../crates/glint-workbench/src/items.rs) 注册 `req.*`、`review.*`、`app.*` 跨模块命令；停用任一模块仅拦截其命令，其余工具继续正常运行 |
-| D | glint-vault、glint-plugin-host、设置（已完成） | 在组合根通过强类型 `HostServices` 保留 `vault` / `plugin_host` 单一唯一实例；[state.rs](../crates/glint-workbench/src/state.rs) 与 [resources.rs](../crates/glint-workbench/src/resources.rs) 兼容恢复旧密码箱、插件与设置别名及 `glint://vault\|plugins\|settings` URI；[settings_registry.rs](../src/components/settings_registry.rs) 与 [settings_ui.rs](../crates/glint-workbench/src/settings_ui.rs) 在禁用扩展时自动按 `owner_id` 注销设置项并清理全部 GPUI 订阅 |
-| E | 工作台核心与应用装配（已完成） | 删除 `OpenRouteAction` 闭枚举与 `glint-workbench` 侧全部业务资源解析/工厂代码，改为由各业务 crate 自身实现 `register_platform` 向模块无关的 `OpenTarget` + `ItemRegistry` 注册；`open_resource` 不再引用任何业务模块，`glint-workbench-core` 仅依赖 `glint-platform` + `gpui` 并通过 `xtask arch-check` |
+| A | glint-db、glint-web（待验收） | [QueryItem / TableItem](../crates/glint-db/src/items_ui.rs) 与 [BrowserItem](../crates/glint-web/src/browser_item_ui.rs) 已注册。待验证重开不自动执行 SQL，原生窗口移交与回滚不丢会话 |
+| B | glint-ide、glint-agent（待验收） | [EditorItem / ProjectTreeToolWindow / GitToolWindow](../crates/glint-ide/src/items_ui.rs) 与 [AgentSessionItem / TerminalToolWindow](../crates/glint-agent/src/items_ui.rs) 已分别注册；审查跳转文件走 `glint://ide/workspaces/.../files/...?line=N&col=M` 资源定位，隐藏终端不停止进程 |
+| C | glint-req、glint-review、glint-app | 各模块通过自己的 commands.rs 注册命令。仅在启用 Review 和 IDE 时注入定位文件的构造函数。验证命令在精简版中不可调用，后续验证实际业务动作。 |
+| D | glint-vault、glint-plugin-host、设置（待验收） | 在组合根通过强类型 `HostServices` 保留 `vault` / `plugin_host` 单一唯一实例；[state.rs](../crates/glint-workbench/src/state.rs) 与 [resources.rs](../crates/glint-workbench/src/resources.rs) 兼容恢复旧密码箱、插件与设置别名及 `glint://vault\|plugins\|settings` URI；[settings_registry.rs](../src/components/settings_registry.rs) 与 [settings_ui.rs](../crates/glint-workbench/src/settings_ui.rs) 在禁用扩展时自动按 `owner_id` 注销设置项并清理全部 GPUI 订阅 |
+| E | 工作台核心与应用装配（待验收） | 业务命令已下放，宿主保留设置与插件管理命令。继续下放资源构造。已迁移模块通过 `register_platform` 向模块无关的 `OpenTarget` + `ItemRegistry` 注册；本地文件仍通过 Markdown 适配器打开，`glint-workbench-core` 仅依赖 `glint-platform` + `gpui` 并通过 `xtask arch-check` |
 
 每批按模块保留旧挂载适配器。先通过功能等价测试，再清理旧入口与对应架构例外。DbWorkbench 等历史类型根据实际职责迁移，单纯重命名不算完成。
 
@@ -150,5 +156,5 @@ flowchart TD
 - [ ] 比较冷启动到首个可交互窗口、首次打开工具、恢复工作区、空闲内存和关闭后残留任务数。使用相同机器、构建配置与示例数据，先记录基线，再决定性能阈值。
 - [ ] 更新本页勾选状态、变更提交、兼容样本和回退入口。模块内部拆分记入[现有清单](refactoring-todo.md)，避免重复统计。
 
-下一次评审重点是 **M2（工作区模型、ResourceId 打开器与代次隔离）** 与 **H（无界面 HTTP 执行引擎）**。M1 的代码与离线验证均已完成，实机窗口与文件关联回归可在合并前统一执行。
+下一次评审先验证 API 发行版安装和辅助进程，再完成工作区切换、标签页编辑与重启恢复的桌面回归。通过后再移除旧路由适配器。
 

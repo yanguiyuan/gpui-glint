@@ -23,6 +23,7 @@ mod mcp_tools;
 mod mcp_ui;
 mod tool_history_ui;
 mod tool_sources;
+pub mod tool_windows_ui;
 pub use tool_history_ui::ToolHistorySidebar;
 mod model;
 mod navigation;
@@ -107,15 +108,20 @@ gpui::actions!(
     [SendRequest, SaveRequest, SearchCommands, SearchResponse]
 );
 
-pub fn run() {
+/// Handle API product CLI protocols and the installer guard before opening a window.
+/// Returns true if the process should exit without starting GPUI.
+pub fn handle_product_command() -> bool {
     if handle_background_command() {
-        return;
+        return true;
     }
     let mut args = std::env::args_os().skip(1);
     let action = args.next();
-    if action.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+    if action
+        .as_deref()
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
         println!("Glint API {}", updater::VERSION);
-        return;
+        return true;
     }
     if action.as_deref() == Some(std::ffi::OsStr::new("--check-update")) {
         match updater::check_blocking() {
@@ -132,7 +138,7 @@ pub fn run() {
                 std::process::exit(1);
             }
         }
-        return;
+        return true;
     }
     if action.as_deref() == Some(std::ffi::OsStr::new("--download-release")) {
         let result = args
@@ -153,7 +159,7 @@ pub fn run() {
                 std::process::exit(1);
             }
         }
-        return;
+        return true;
     }
     if action.as_deref() == Some(std::ffi::OsStr::new("--apply-update")) {
         let result = args
@@ -164,11 +170,18 @@ pub fn run() {
             eprintln!("{error}");
             std::process::exit(1);
         }
-        return;
+        return true;
     }
     if let Err(error) = updater::ensure_not_installing() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+    false
+}
+
+pub fn run() {
+    if handle_product_command() {
+        return;
     }
     glint_runtime::logging::init("glint-api");
     let _instance_guard = match mcp::workbench_guard() {

@@ -7,8 +7,8 @@ MCP 控制正在运行的 Glint API 原生工作台。工具调用和鼠标操�
 在应用内按 `Cmd/Ctrl+K`，搜索 **MCP**，执行“复制 MCP 连接配置”。也可从命令行生成包含当前可执行文件绝对路径的配置：
 
 ```sh
-cargo build -p glint-api
-./target/debug/glint-api --mcp-config
+cargo build -p glint-workbench --no-default-features --features edition-api
+./target/debug/glint-workbench --mcp-config
 ```
 
 将输出填入 agent 客户端的 MCP 配置。支持 `mcpServers` 格式的客户端可直接使用：
@@ -134,7 +134,7 @@ cargo check -p glint-api --all-targets
 原生端到端验证（需要桌面会话）：
 
 ```sh
-cargo build -p glint-api
+cargo build -p glint-workbench --no-default-features --features edition-api
 python3 crates/glint-api/tests/mcp_smoke.py
 ```
 

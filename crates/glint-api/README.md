@@ -5,10 +5,10 @@
 在仓库根目录运行：
 
 ```sh
-cargo run -p glint-api
+cargo run -p glint-workbench --no-default-features --features edition-api
 ```
 
-默认启用 HTML 预览；需要关闭时使用 `cargo run -p glint-api --no-default-features`。
+默认启用 HTML 预览；需要关闭时使用 `cargo run -p glint-workbench --no-default-features --features api,vault`。
 
 ## 工作区导入与导出
 
@@ -164,7 +164,7 @@ Windows 发布版启动时自动检查稳定的 `glint-api-v…` Release；左�
 命令行检查（不打开 UI）：
 
 ```sh
-cargo run -p glint-api -- --check-update
+cargo run -p glint-workbench --no-default-features --features edition-api -- --check-update
 ```
 
 Windows CI 验证从 `0.1.0` 升级到当前版本、拒绝错误校验值、等待旧进程退出及数据保留，不验证实际 GPU 窗口的重启渲染。联网下载测试独立于默认测试，需要访问发布源：
@@ -209,7 +209,7 @@ cargo test -p glint-api downloads_published_installer_using_the_asset_api -- --i
 - 响应栏提供独立的“请求”Tab，使用只读代码面板展示最近一次发送时的HTTP 请求快照：最终 URL、启用的请求头、身份验证生成的 Authorization、合并后的 Cookie 和实际参与发送的请求体，支持复制。快照按请求保留，后续编辑草稿不会改变快照；快照使用已解析的环境变量，与本次发送配置一致。
 - 响应栏提供独立的“轨迹”Tab，可在发送中实时查看并独立滚动。每个请求保留最近一次的准备、校验、等待、响应、失败和取消记录，时间为相对本次发送的实际耗时；不模拟 DNS／TLS 等网络阶段。
 - 响应代码使用 `CodeCard::viewport()` 虚拟列表，仅排版可见行；源码 / 原始切换复用相同内容的缓存，预览 / 源码切换复用原生 WebView，纯 UI 通知不再序列化 SQLite 工作区。
-- 响应支持 JSON / HTML / CSS / JavaScript / XML 高亮、源码 / 原始视图、响应头、内置检查结果及复制。HTML 响应增加“预览”，运行 `cargo run -p glint-api --features webview` 启用 Wry 原生渲染（macOS / Windows 适配，macOS 验证）。预览使用实际响应正文，展示静态 HTML / CSS，不执行脚本；未启用 feature 时提供运行命令提示。
+- 响应支持 JSON / HTML / CSS / JavaScript / XML 高亮、源码 / 原始视图、响应头、内置检查结果及复制。HTML 响应增加“预览”，运行 `cargo run -p glint-workbench --no-default-features --features edition-api` 启用 Wry 原生渲染（macOS / Windows 适配，macOS 验证）。预览使用实际响应正文，展示静态 HTML / CSS，不执行脚本；未启用 feature 时提供运行命令提示。
 - 环境变量分为**全局变量**和**集合变量**，都按开发、生产等环境分别保存。已有工作区的变量保留为全局变量，供所有集合读取；集合变量仅对所属集合可见，同名时覆盖全局值，删除覆盖后恢复读取全局值。模板引用、OAuth、HTTP/SSE、WebSocket 与插件共享此规则，补全也只显示当前请求可见的变量。
 - 环境管理顶部使用分段控件展示“全局变量”和全部集合，可直接切换到任意集合变量，不依赖当前选中的集合；集合较多时支持横向滚动；也可从集合的“…”菜单进入“集合变量”。切换作用域前需保存或放弃当前草稿；代理绑定仍为环境的全局设置。集合重命名保留变量，删除环境同时删除该环境下的集合变量。选择“不使用环境”时仍可管理与提取该集合的独立变量。
 - 环境管理使用独立详情页，变量复用 `DataTable` 展示；表格内直接编辑名称、值和类型，支持添加行、名称搜索、复制引用和删除确认。通过“保存更改”统一校验并提交，“放弃更改”恢复已保存配置；未保存的编辑不参与请求。每个环境保留独立草稿。敏感值默认隐藏，点击眼睛后编辑。名称须以英文字母或下划线开头，只含英文字母、数字、下划线，同一环境的同一作用域内不能重名。浏览环境不会更改当前请求，点击“设为全局环境”应用。支持明暗主题。

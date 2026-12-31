@@ -229,6 +229,7 @@ pub enum Action {
         route: Route,
         position: gpui::Point<gpui::Pixels>,
     },
+    ShowTabs,
     ToggleGitLog,
     ToggleTerminal,
     ToggleRailCustomizer,
@@ -236,6 +237,7 @@ pub enum Action {
 }
 
 pub struct Navigation {
+    tabs_visible: bool,
     route: Route,
     secondary_route: Option<Route>,
     popped_modules: HashSet<ModuleKind>,
@@ -250,6 +252,7 @@ pub struct Navigation {
 impl Default for Navigation {
     fn default() -> Self {
         Self {
+            tabs_visible: false,
             route: default_home_route(),
             secondary_route: None,
             popped_modules: HashSet::new(),
@@ -266,8 +269,9 @@ impl Default for Navigation {
 impl EventEmitter<Action> for Navigation {}
 
 impl Navigation {
-    pub fn set_state(&mut self, route: Route, cx: &mut Context<Self>) {
-        if self.route != route {
+    pub fn set_state(&mut self, route: Route, tabs_visible: bool, cx: &mut Context<Self>) {
+        if self.route != route || self.tabs_visible != tabs_visible {
+            self.tabs_visible = tabs_visible;
             self.route = route;
             cx.notify();
         }
@@ -352,7 +356,8 @@ impl Render for Navigation {
 
         let agent = group_items(NavGroup::Agent);
         let api = group_items(NavGroup::Api);
-        let tools = group_items(NavGroup::Tools);
+        let mut tools = group_items(NavGroup::Tools);
+        tools.insert(0, NavigationItem::new("nav-tabs", "工作区标签页", Icon::Folders));
 
         let git_log_item = NavigationItem::new("nav-git-log", "底部 Git 日志", Icon::GitBranch)
             .active(self.git_log_open);
@@ -371,7 +376,11 @@ impl Render for Navigation {
             Icon::HalfCircle,
         ));
 
-        let selected = entry_for_route(self.route).id;
+        let selected = if self.tabs_visible {
+            "nav-tabs"
+        } else {
+            entry_for_route(self.route).id
+        };
         NavigationRail::new([])
             .groups([
                 NavigationGroup::new("nav-agent", agent),
@@ -385,6 +394,7 @@ impl Render for Navigation {
             .scroll_handle(self.scroll.clone())
             .on_select(
                 cx.listener(|_, id: &gpui::SharedString, _, cx| match id.as_ref() {
+                    "nav-tabs" => cx.emit(Action::ShowTabs),
                     "nav-git-log" => cx.emit(Action::ToggleGitLog),
                     "nav-terminal" => cx.emit(Action::ToggleTerminal),
                     "nav-customize" => cx.emit(Action::ToggleRailCustomizer),
@@ -588,7 +598,8 @@ mod tests {
 
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(46.)).h(px(720.)).child(self.navigation.clone())
+            // Keep every rail item clickable in the dispatch harness without scrolling.
+            div().w(px(46.)).h(px(752.)).child(self.navigation.clone())
         }
     }
 
@@ -691,6 +702,7 @@ mod tests {
                 "nav-vault",
                 Action::Navigate(Route::Api(glint_api::Page::Vault)),
             ),
+            ("nav-tabs", Action::ShowTabs),
             ("nav-git-log", Action::ToggleGitLog),
             ("nav-terminal", Action::ToggleTerminal),
             ("nav-customize", Action::ToggleRailCustomizer),
@@ -699,6 +711,37 @@ mod tests {
             let bounds = window.debug_bounds(selector).unwrap();
             window.simulate_click(bounds.center(), gpui::Modifiers::default());
             host.read_with(window, |host, _| assert_eq!(host.last, Some(action)));
+        }
+    }
+
+    #[gpui::test]
+    fn tabs_and_current_route_are_both_reachable_without_open_items(cx: &mut gpui::TestAppContext) {
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let navigation = cx.new(|_| Navigation::default());
+            let subscription = cx.subscribe(&navigation, |host: &mut Harness, rail, action: &Action, cx| {
+                host.last = Some(*action);
+                rail.update(cx, |nav, cx| match action {
+                    Action::ShowTabs => nav.set_state(nav.route, true, cx),
+                    Action::Navigate(route) => nav.set_state(*route, false, cx),
+                    _ => {}
+                });
+            });
+            Harness {
+                navigation,
+                last: None,
+                _subscription: subscription,
+            }
+        });
+        for (selector, visible) in [("nav-tabs", true), ("nav-settings", false), ("nav-tabs", true)] {
+            let bounds = window.debug_bounds(selector).unwrap();
+            window.simulate_click(bounds.center(), gpui::Modifiers::default());
+            host.read_with(window, |host, cx| {
+                let nav = host.navigation.read(cx);
+                assert_eq!(nav.tabs_visible, visible);
+                if !visible {
+                    assert_eq!(nav.route, Route::Settings);
+                }
+            });
         }
     }
 

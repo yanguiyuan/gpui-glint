@@ -234,8 +234,15 @@ pub(super) fn run() {
         return;
     }
     #[cfg(feature = "api")]
-    if glint_api::handle_background_command() {
-        return;
+    {
+        let handled = if cfg!(glint_api_product) {
+            glint_api::handle_product_command()
+        } else {
+            glint_api::handle_background_command()
+        };
+        if handled {
+            return;
+        }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let initial_md_files = match cli_open::parse_cli_args(std::env::args(), &cwd) {
@@ -387,7 +394,7 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<WorkbenchHost> {
             window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(1100.), px(700.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Glint Workbench".into()),
+                title: Some(env!("GLINT_PRODUCT_NAME").into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.), px(14.))),
             }),

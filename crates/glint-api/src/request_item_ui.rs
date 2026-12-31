@@ -140,9 +140,29 @@ pub struct ExecutionHistoryRecord {
 
 #[derive(Default)]
 struct ExecutionSlotInner {
-    active_cancel: Option<CancelToken>,
+    active_cancel: Option<Arc<CancelToken>>,
     last_result: Option<ExecutionResult>,
     history: Vec<ExecutionHistoryRecord>,
+}
+
+/// Each run has its own token, even when the caller reuses an execution context.
+/// Dropping an unfinished future must release only its own cancellation handle.
+struct ActiveRun<'a> {
+    slot: &'a RequestExecutionSlot,
+    cancel: Arc<CancelToken>,
+}
+
+impl Drop for ActiveRun<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.slot.inner.lock()
+            && state
+                .active_cancel
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &self.cancel))
+        {
+            state.active_cancel = None;
+        }
+    }
 }
 
 /// Headless execution coordinator backed by `glint-http`.
@@ -184,30 +204,68 @@ impl RequestExecutionSlot {
             .unwrap_or_default()
     }
 
-    /// Execute `spec` through `glint-http`, cancelling any previous in-flight call on this slot,
-    /// and record the resulting trace/status/error once in history.
-    pub async fn execute(&self, spec: &RequestSpec, ctx: &ExecutionContext) -> ExecutionResult {
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(prev) = guard.active_cancel.replace(ctx.cancel.clone()) {
-                prev.cancel();
-            }
+    fn begin(&self) -> ActiveRun<'_> {
+        let cancel = Arc::new(CancelToken::new());
+        let previous = self
+            .inner
+            .lock()
+            .expect("execution slot poisoned")
+            .active_cancel
+            .replace(cancel.clone());
+        if let Some(previous) = previous {
+            previous.cancel();
         }
+        ActiveRun { slot: self, cancel }
+    }
 
-        let result = HttpEngine::execute(spec.clone(), ctx).await;
-
-        if let Ok(mut guard) = self.inner.lock() {
+    /// Keep HTTP timers and sockets on Tokio even when called from a GPUI task.
+    pub async fn execute(&self, spec: &RequestSpec, ctx: &ExecutionContext) -> ExecutionResult {
+        let run = self.begin();
+        let mut context = ctx.clone();
+        let external = std::mem::replace(&mut context.cancel, (*run.cancel).clone());
+        let request = spec.clone();
+        let job = glint_runtime::async_job::Job::start(async move {
+            let call = HttpEngine::execute(request, &context);
+            tokio::pin!(call);
+            Ok(tokio::select! {
+                biased;
+                _ = external.cancelled() => {
+                    context.cancel.cancel();
+                    call.await
+                }
+                result = &mut call => result,
+            })
+        });
+        let outcome = match job {
+            Ok(job) => job.result().await,
+            Err(error) => Err(error),
+        };
+        let result = outcome.unwrap_or_else(|error| ExecutionResult {
+            response: None,
+            traces: Vec::new(),
+            assertions: Vec::new(),
+            elapsed_ms: 0,
+            error: Some(error),
+            error_kind: Some(glint_http::HttpErrorKind::Network),
+            redacted_request_preview: String::new(),
+        });
+        let mut guard = self.inner.lock().expect("execution slot poisoned");
+        guard.history.push(ExecutionHistoryRecord {
+            method: spec.method.clone(),
+            url: spec.url.clone(),
+            status: result.response.as_ref().map(|r| r.status),
+            elapsed_ms: result.elapsed_ms,
+            error: result.error.clone(),
+            trace_hops: result.traces.len(),
+        });
+        if guard
+            .active_cancel
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &run.cancel))
+        {
             guard.active_cancel = None;
-            guard.history.push(ExecutionHistoryRecord {
-                method: spec.method.clone(),
-                url: spec.url.clone(),
-                status: result.response.as_ref().map(|r| r.status),
-                elapsed_ms: result.elapsed_ms,
-                error: result.error.clone(),
-                trace_hops: result.traces.len(),
-            });
             guard.last_result = Some(result.clone());
         }
-
         result
     }
 }
@@ -319,10 +377,9 @@ impl Render for RequestItemView {
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(p.text_muted))
-                    .child(
-                        last_summary
-                            .unwrap_or_else(|| "按 Ctrl+Enter 通过 glint-http 发送请求".to_owned()),
-                    ),
+                    .child(last_summary.unwrap_or_else(|| {
+                        "只读请求摘要 · 请在 API 请求编辑器中编辑和发送".to_owned()
+                    })),
             )
     }
 }
@@ -403,7 +460,11 @@ impl ItemHandle for ApiRequestItem {
     }
 
     fn save(&self, cx: &mut App) -> Task<Result<(), SaveError>> {
-        self.draft.update(cx, |draft, _| draft.mark_saved());
+        if self.is_dirty(cx) {
+            return Task::ready(Err(SaveError::Rejected(
+                "只读请求摘要无法保存更改，请在 API 请求编辑器中保存".into(),
+            )));
+        }
         Task::ready(Ok(()))
     }
 
@@ -424,35 +485,6 @@ impl ItemHandle for ApiRequestItem {
                 "url": draft.url,
             })),
         })
-    }
-
-    fn trigger_primary_action(&self, cx: &mut App) -> bool {
-        let (method, url) = {
-            let draft = self.draft.read(cx);
-            (draft.method.clone(), draft.url.trim().to_owned())
-        };
-        if url.is_empty() {
-            return false;
-        }
-        let spec = RequestSpec {
-            method,
-            url,
-            headers: Vec::new(),
-            body: glint_http::RequestBody::None,
-            credential_ref: None,
-            skip_tls_verification: false,
-            timeout_ms: 30_000,
-            max_redirects: 10,
-            assertions: Vec::new(),
-        };
-        let slot = self.execution.clone();
-        let weak_view = self.view.downgrade();
-        cx.spawn(async move |cx| {
-            let _ = slot.execute(&spec, &ExecutionContext::default()).await;
-            let _ = weak_view.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-        true
     }
 }
 
@@ -515,6 +547,78 @@ mod tests {
                 "glint://api/workspaces/demo/requests/req-42"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn summary_rejects_send_and_never_clears_dirty_on_failed_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (item, save) = cx.update(|cx| {
+            let draft = cx.new(|_| {
+                RequestDraftModel::new(
+                    WorkspaceId::default(),
+                    "request",
+                    "Summary",
+                    "GET",
+                    "https://example.invalid",
+                )
+            });
+            let item =
+                ApiRequestItem::new(ItemId(1), draft.clone(), RequestExecutionSlot::new(), cx);
+            assert!(!item.trigger_primary_action(cx));
+            draft.update(cx, |draft, _| {
+                draft.mark_edited("POST", "https://example.invalid")
+            });
+            let save = item.save(cx);
+            (item, save)
+        });
+        assert!(matches!(save.await, Err(SaveError::Rejected(_))));
+        cx.update(|cx| assert!(item.is_dirty(cx)));
+        assert!(item.execution().history().is_empty());
+    }
+
+    #[tokio::test]
+    async fn superseded_completion_cannot_replace_latest_result_or_cancel_handle() {
+        use std::task::{Context, Waker};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = RequestSpec {
+            url: format!("http://{}/pending", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let slot = RequestExecutionSlot::new();
+        let ctx = ExecutionContext::default();
+        let mut first = std::pin::pin!(slot.execute(&slow, &ctx));
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let latest = slot.execute(&RequestSpec::default(), &ctx).await;
+        assert_eq!(
+            latest.error_kind,
+            Some(glint_http::HttpErrorKind::InvalidRequest)
+        );
+        let mut third = std::pin::pin!(slot.execute(&slow, &ctx));
+        assert!(
+            third
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert_eq!(
+            first.await.error_kind,
+            Some(glint_http::HttpErrorKind::Cancelled)
+        );
+        assert_eq!(slot.last_result(), Some(latest));
+        assert!(slot.cancel_in_flight());
+        assert_eq!(
+            third.await.error_kind,
+            Some(glint_http::HttpErrorKind::Cancelled)
+        );
+        assert!(!ctx.cancel.is_cancelled());
+        assert!(!slot.cancel_in_flight());
+        assert_eq!(slot.history().len(), 3);
     }
 
     #[test]

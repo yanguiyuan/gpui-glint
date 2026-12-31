@@ -83,7 +83,16 @@ jobs:
       - run: cargo check -p glint-workbench --locked
       # Exercise the executable entry point: unit tests use larger thread stacks
       # and cannot catch Windows main-thread stack overflow during Boa startup.
-      - run: cargo build -p glint-api --locked
+      - run: cargo build -p glint-workbench --no-default-features --features edition-api --locked
+      - name: Check API product identity and version
+        shell: pwsh
+        run: |
+          $plan = ./packaging/windows/build-windows.ps1 -Product api -Plan
+          $exe = Get-Item ./target/debug/glint-workbench.exe
+          $reported = & $exe.FullName --version
+          if ($reported -ne "Glint API $($plan.Version)" -or $exe.VersionInfo.ProductVersion -ne $plan.Version) {
+            throw 'API command line or PE version does not match the release manifest.'
+          }
       - run: cargo test -p glint-api plugins:: --locked -- --ignored
         env:
-          GLINT_API_TEST_EXECUTABLE: ${{ github.workspace }}\target\debug\glint-api.exe
+          GLINT_API_TEST_EXECUTABLE: ${{ github.workspace }}\target\debug\glint-workbench.exe

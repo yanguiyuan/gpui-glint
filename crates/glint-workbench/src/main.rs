@@ -16,6 +16,7 @@ mod desktop_adapter;
 mod md_association;
 mod items;
 mod modules;
+mod destination;
 mod navigation;
 mod popout;
 mod resources;
@@ -39,6 +40,7 @@ use gpui_glint::{
     },
     theme::ThemePreset,
 };
+use destination::Destination;
 use navigation::{Action, ModuleKind, Navigation, Route};
 use boot::{LaunchMarkdownQueue, WorkbenchHost};
 use popout::ShellMode;
@@ -409,6 +411,17 @@ impl Workbench {
         ));
         #[cfg(feature = "api")]
         subscriptions.push(cx.observe(&api, |this, _, cx| {
+            let workspace = this.api.read(cx).active_workspace_id();
+            if workspace != this.platform.workspace_session.epoch().workspace.as_str()
+                && let Ok(target) = workspace.parse()
+                && matches!(this.platform.switch_workspace(target, |_| Ok(()), cx),
+                    glint_platform::workspace::SwitchOutcome::Switched { .. })
+            {
+                this.platform.history = destination::NavigationHistory::new(this.panes.primary);
+                this.sync_navigation(cx);
+                this.sync_web_occlusion(cx);
+                cx.notify();
+            }
             let route = {
                 let api_ref = this.api.read(cx);
                 if matches!(this.panes.primary, Route::Api(_)) {
@@ -418,7 +431,7 @@ impl Workbench {
                 }
             };
             if route != this.panes.primary {
-                this.set_route_and_persist(route, false, cx);
+                this.sync_route_and_persist(route, false, cx);
                 this.sync_navigation(cx);
                 cx.notify();
             }
@@ -484,7 +497,7 @@ impl Workbench {
                 || terminal_open != this.terminal_open
                 || terminal_running != this.terminal_running
             {
-                this.set_route_and_persist(route, false, cx);
+                this.sync_route_and_persist(route, false, cx);
                 this.git_log_open = git_log_open;
                 this.terminal_open = terminal_open;
                 this.terminal_running = terminal_running;
@@ -526,8 +539,24 @@ impl Workbench {
             let kind = module.home.module();
             (kind, (module.mount)(&services, make_shell(kind)))
         })).expect("unique module registrations");
-        let mut platform =
-            items::PlatformHostState::new(glint_platform::workspace::WindowId(1));
+        static WINDOWS: glint_platform::workspace::IdGenerator =
+            glint_platform::workspace::IdGenerator::new(0);
+        let mut platform = items::PlatformHostState::new(WINDOWS.next_window());
+        #[cfg(feature = "api")]
+        {
+            let owner = cx.entity().downgrade();
+            api.update(cx, |api, cx| {
+                if let Ok(target) = api.active_workspace_id().parse() {
+                    platform.switch_workspace(target, |_| Ok(()), cx);
+                }
+                api.set_workspace_guard(move |cx| {
+                    if let Some(host) = owner.upgrade() {
+                        host.read(cx).platform.check_workspace_switch(cx)?;
+                    }
+                    Ok(())
+                });
+            });
+        }
         tool_windows_ui::register_builtin_tool_windows(
             &mut platform.docks,
             cx.entity().downgrade(),
@@ -603,37 +632,8 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui::AnimationExt as _;
         let theme = self.theme(cx);
-        let content =
-            if let Some(tab_workspace) = tab_bar_ui::render_active_tab_workspace(self, theme, cx) {
-            tab_workspace
-        } else if let Some(sec_route) = self.panes.secondary {
-            self.render_split_view(sec_route, cx)
-        } else if {
-            #[cfg(feature = "web")]
-            {
-                matches!(self.panes.primary, Route::Web)
-            }
-            #[cfg(not(feature = "web"))]
-            {
-                false
-            }
-        } {
-            self.render_pane_content(self.panes.primary, cx)
-        } else {
-            let route_key = self.panes.primary.module() as usize;
-            div()
-                .size_full()
-                .child(self.render_pane_content(self.panes.primary, cx))
-                .with_animation(
-                    ("workbench-route-enter", route_key),
-                    gpui::Animation::new(std::time::Duration::from_millis(110))
-                        .with_easing(gpui::ease_out_quint()),
-                    |view, t| view.opacity(0.88 + 0.12 * t),
-                )
-                .into_any_element()
-        };
+        let content = self.render_destination(theme, cx);
 
         let switcher_overlay = self
             .switcher
@@ -777,6 +777,8 @@ impl Render for Workbench {
                     && this.secondary_picker.is_none()
                     && this.rail_menu.is_none()
                     && !this.customizer_open
+                    && !this.switcher.read(cx).is_open()
+                    && this.platform.history.in_workspace()
                     && this.platform.dispatch_primary_action(window, cx)
                 {
                     cx.stop_propagation();

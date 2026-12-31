@@ -845,6 +845,7 @@ impl Workbench {
                         self,
                         item,
                         glint_workbench_core::pane::OpenMode::ReuseExisting,
+                        window,
                         cx,
                     );
                 } else if let Some(route) = fallback_route_id.and_then(state::route_from_id) {
@@ -889,20 +890,8 @@ impl Workbench {
 
     pub(super) fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Action::Navigate(next) => {
-                // If this module is already popped out into an independent window, focus
-                // that window directly and keep the main window on its current page.
-                if self.popouts.contains_key(&next.module()) {
-                    self.activate_route_entity(next, window, cx);
-                    self.focus_popout(next.module(), cx);
-                    return;
-                }
-                if !self.panes.secondary.is_some_and(|sec| sec.module() == next.module()) {
-                    self.deactivate_leaving_route(next, window, cx);
-                }
-                self.activate_route_entity(next, window, cx);
-                self.set_route_and_persist(next, true, cx);
-            }
+            Action::ShowTabs => return self.navigate_to(Destination::Workspace, true, window, cx),
+            Action::Navigate(next) => return self.navigate_to(Destination::Route(next), true, window, cx),
             Action::OpenInSplit(target) => {
                 self.open_in_split(target, window, cx);
                 return;
@@ -926,6 +915,7 @@ impl Workbench {
             Action::ToggleTerminal => {
                 #[cfg(feature = "agent")]
                 {
+                    self.show_routes(cx);
                     if !matches!(
                         self.panes.primary,
                         Route::Agent(glint_agent::Page::Chat | glint_agent::Page::Projects)
@@ -988,17 +978,18 @@ impl Workbench {
                 let _ = route;
                 false
             };
-            let vault_visible = is_vault_route(self.panes.primary)
-                || self.panes.secondary.is_some_and(is_vault_route);
+            let vault_visible = !self.platform.history.in_workspace()
+                && (is_vault_route(self.panes.primary)
+                    || self.panes.secondary.is_some_and(is_vault_route));
             self.services.vault.update(cx, |vault, cx| {
                 vault.set_visible(vault_visible, cx);
             });
         }
         self.route_indicator.update(cx, |indicator, cx| {
             indicator.set_state(
-                !self.panes.history().is_empty(),
-                self.panes.can_forward(),
-                self.panes.secondary.is_some(),
+                self.platform.history.can_back(),
+                self.platform.history.can_forward(),
+                (!self.platform.history.in_workspace()).then_some(self.panes.secondary.is_some()),
                 cx,
             );
         });
@@ -1015,7 +1006,7 @@ impl Workbench {
         #[cfg(not(feature = "agent"))]
         let (git_log_open, terminal_open, terminal_running) = (false, false, false);
         self.navigation.update(cx, |navigation, cx| {
-            navigation.set_state(self.panes.primary, cx);
+            navigation.set_state(self.panes.primary, self.platform.history.in_workspace(), cx);
             navigation.set_multi_context_state(self.panes.secondary, &popped_modules, cx);
             navigation.set_git_log_open(git_log_open, cx);
             navigation.set_terminal_state(terminal_open, terminal_running, cx);

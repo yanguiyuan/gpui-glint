@@ -1,7 +1,7 @@
 //! Workbench heterogeneous TabBar and dirty-item close confirmation modal
 //! backed by `PlatformHostState::tabs` (`glint_workbench_core::pane::TabWorkspace`).
 
-use crate::Workbench;
+use crate::{Destination, Workbench};
 use crate::items::{PendingClosePrompt, SplitDragState};
 use glint_platform::item::{CloseAction, ItemHandle};
 use glint_platform::snapshot::{DockSide, SplitAxis};
@@ -21,65 +21,69 @@ pub(crate) fn open_tab_item(
     this: &mut Workbench,
     item: Box<dyn ItemHandle>,
     mode: OpenMode,
+    window: &mut Window,
     cx: &mut Context<Workbench>,
 ) -> Option<(ItemId, bool)> {
     let pane_id = this.platform.tabs.active_pane_id();
     let result = this.platform.tabs.open_in_pane(pane_id, item, mode);
-    cx.notify();
+    if let Some((id, _)) = result {
+        this.navigate_to(Destination::Item(id), true, window, cx);
+    }
     result
 }
 
-pub(crate) fn activate_tab(
-    this: &mut Workbench,
-    pane_id: PaneId,
-    item_id: ItemId,
-    window: &mut Window,
-    cx: &mut Context<Workbench>,
-) {
-    this.platform.tabs.set_active_pane(pane_id);
-    if let Some(pane) = this.platform.tabs.pane_mut(pane_id) {
-        pane.activate(item_id);
+pub(super) fn focus_workspace(this: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
+    if this.platform.tabs.active_item().is_none()
+        && !this.platform.docks.any_visible()
+        && let Some(id) = this.platform.docks.dock(DockSide::Left).active
+    {
+        this.platform.docks.show_tool(id);
     }
     if let Some(handle) = this
         .platform
         .tabs
-        .pane(pane_id)
-        .and_then(|pane| pane.item(item_id))
+        .active_item()
         .and_then(|item| item.focus_handle(cx))
     {
         window.focus(&handle, cx);
+    } else {
+        window.blur();
     }
-    cx.notify();
 }
 
 pub(crate) fn request_close_tab(
     this: &mut Workbench,
     pane_id: PaneId,
     item_id: ItemId,
+    window: &mut Window,
     cx: &mut Context<Workbench>,
 ) {
     match this.platform.tabs.begin_close(pane_id, item_id, cx) {
-        ClosePlan::Immediate(outcome) => apply_close_outcome(this, outcome, cx),
+        ClosePlan::Immediate(outcome) => apply_close_outcome(this, outcome, window, cx),
         ClosePlan::Pending(task) => {
             let (epoch, task_id, _cancel) = this.platform.begin_workspace_task();
-            cx.spawn(async move |weak, cx| {
-                let decision = task.await;
-                let _ = weak.update(cx, |wb, cx| {
-                    let mut applied_outcome = None;
-                    wb.platform
-                        .complete_workspace_task(&epoch, task_id, |platform| {
-                            applied_outcome = Some(
-                                platform
-                                    .tabs
-                                    .finish_prepare_close(pane_id, item_id, decision),
-                            );
-                        });
-                    if let Some(outcome) = applied_outcome {
-                        apply_close_outcome(wb, outcome, cx);
-                    }
-                });
-            })
-            .detach();
+            let weak = cx.entity().downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    let decision = task.await;
+                    let _ = cx.update(|window, cx| {
+                        weak.update(cx, |wb, cx| {
+                            let mut applied_outcome = None;
+                            wb.platform
+                                .complete_workspace_task(&epoch, task_id, |platform| {
+                                    applied_outcome = Some(
+                                        platform
+                                            .tabs
+                                            .finish_prepare_close(pane_id, item_id, decision),
+                                    );
+                                });
+                            if let Some(outcome) = applied_outcome {
+                                apply_close_outcome(wb, outcome, window, cx);
+                            }
+                        })
+                    });
+                })
+                .detach();
         }
     }
 }
@@ -91,8 +95,8 @@ pub(crate) fn open_api_request_tab(
     window: &mut Window,
     cx: &mut Context<Workbench>,
 ) {
-    if let Some((pane_id, item_id, _)) = this.platform.open_api_request(target, cx) {
-        activate_tab(this, pane_id, item_id, window, cx);
+    if let Some((_, item_id, _)) = this.platform.open_api_request(target, cx) {
+        this.navigate_to(Destination::Item(item_id), true, window, cx);
     }
 }
 
@@ -164,50 +168,71 @@ pub(crate) fn confirm_close_tab(
         .tabs
         .begin_confirm_close(pane_id, item_id, action, cx)
     {
-        ConfirmClosePlan::Immediate(outcome) => apply_close_outcome(this, outcome, cx),
+        ConfirmClosePlan::Immediate(outcome) => apply_close_outcome(this, outcome, window, cx),
         ConfirmClosePlan::Saving(task) => {
             let (epoch, task_id, _cancel) = this.platform.begin_workspace_task();
-            cx.spawn(async move |weak, cx| {
-                let result = task.await;
-                let _ = weak.update(cx, |wb, cx| {
-                    let mut applied_outcome = None;
-                    wb.platform
-                        .complete_workspace_task(&epoch, task_id, |platform| {
-                            applied_outcome =
-                                Some(platform.tabs.finish_save_close(pane_id, item_id, result));
-                        });
-                    if let Some(outcome) = applied_outcome {
-                        apply_close_outcome(wb, outcome, cx);
-                    }
-                });
-            })
-            .detach();
+            let weak = cx.entity().downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
+                        weak.update(cx, |wb, cx| {
+                            let mut applied_outcome = None;
+                            wb.platform
+                                .complete_workspace_task(&epoch, task_id, |platform| {
+                                    applied_outcome = Some(
+                                        platform.tabs.finish_save_close(pane_id, item_id, result),
+                                    );
+                                });
+                            if let Some(outcome) = applied_outcome {
+                                apply_close_outcome(wb, outcome, window, cx);
+                            }
+                        })
+                    });
+                })
+                .detach();
         }
     }
 }
 
-fn apply_close_outcome(this: &mut Workbench, outcome: CloseOutcome, cx: &mut Context<Workbench>) {
+fn apply_close_outcome(
+    this: &mut Workbench,
+    outcome: CloseOutcome,
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+) {
+    let closed = if let CloseOutcome::Closed(id) = &outcome {
+        this.platform.history.forget(Destination::Item(*id));
+        true
+    } else { false };
     this.platform.apply_close_outcome(outcome, cx);
+    if closed && this.platform.history.in_workspace() {
+        let tabs = &mut this.platform.tabs;
+        if tabs.active_item().is_none() {
+            let remaining = tabs
+                .panes()
+                .iter()
+                .find(|pane| !pane.is_empty())
+                .map(|pane| pane.id());
+            if let Some(id) = remaining {
+                tabs.set_active_pane(id);
+            } else {
+                this.navigate_to(Destination::Route(this.panes.primary), false, window, cx);
+                return;
+            }
+        }
+        this.navigate_to(Destination::workspace(&this.platform.tabs), false, window, cx);
+    }
     this.sync_web_occlusion(cx);
     cx.notify();
 }
 
-/// Render the recursive `SplitTree` + visible Left/Right/Bottom `DockLayout` when at least one
-/// heterogeneous item is open; returns `None` so legacy route rendering remains untouched.
-pub(super) fn render_active_tab_workspace(
+/// The user can enter an empty workspace through the rail to open the first item.
+pub(super) fn render_workspace(
     this: &Workbench,
     theme: ThemePreset,
     cx: &mut Context<Workbench>,
-) -> Option<AnyElement> {
-    let has_open_items = this
-        .platform
-        .tabs
-        .panes()
-        .iter()
-        .any(|pane| !pane.is_empty());
-    if !has_open_items {
-        return None;
-    }
+) -> AnyElement {
 
     let center = render_split_node(this, this.platform.split_tree.root(), Vec::new(), theme, cx);
     let left_dock = render_dock_panel(this, DockSide::Left, theme, cx);
@@ -224,16 +249,43 @@ pub(super) fn render_active_tab_workspace(
         .child(div().flex_1().min_w_0().min_h_0().child(center))
         .children(right_dock);
 
-    Some(
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(middle_row)
-            .children(bottom_dock)
-            .into_any_element(),
-    )
+    let panes = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(middle_row)
+        .children(bottom_dock);
+
+    let mut controls = div().flex().items_center().gap_2()
+        .child(this.route_indicator.clone())
+        .child("工作区标签页");
+    for (side, label) in [
+        (DockSide::Left, "左侧工具"),
+        (DockSide::Right, "右侧工具"),
+        (DockSide::Bottom, "底部工具"),
+    ] {
+        let dock = this.platform.docks.dock(side);
+        if let Some(id) = dock.active {
+            controls = controls.child(
+                div()
+                    .id(("toggle-workspace-dock", side as usize))
+                    .cursor_pointer()
+                    .text_color(rgb(if dock.visible {
+                        theme.palette().accent
+                    } else {
+                        theme.palette().text_muted
+                    }))
+                    .on_click(cx.listener(move |wb, _, _, cx| {
+                        wb.platform.docks.toggle_tool(id);
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+    }
+    this.render_workspace_shell(panes.into_any_element(), controls.into_any_element(), theme)
 }
 
 fn split_path_id(path: &[bool]) -> String {
@@ -269,7 +321,7 @@ fn render_split_node(
                         .justify_center()
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
-                        .child("空白分屏")
+                        .child("从工具窗口打开标签页，或在侧栏选择模块")
                         .into_any_element()
                 });
             div()
@@ -617,14 +669,14 @@ fn render_tab_bar(
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            request_close_tab(this, pane_id, item_id, cx);
+                            request_close_tab(this, pane_id, item_id, window, cx);
                         }))
                         .child(Icon::Close.render(11.)),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    activate_tab(this, pane_id, item_id, window, cx);
+                    this.navigate_to(Destination::Item(item_id), true, window, cx);
                 }))
                 .into_any_element()
         })
@@ -688,7 +740,9 @@ pub(super) fn render_close_confirm_modal(
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(p.text_muted))
-                    .child(format!("有 {count} 个未保存的项目，关闭窗口前是否全部保存？")),
+                    .child(format!(
+                        "有 {count} 个未保存的项目，关闭窗口前是否全部保存？"
+                    )),
             )
             .children(rows)
     } else {

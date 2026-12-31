@@ -293,6 +293,17 @@ impl TabWorkspace {
         self.pane(self.active_pane)?.active_item()
     }
 
+    /// Resolve by stable identity so navigation remains valid across pane moves.
+    pub fn activate_item(&mut self, item: ItemId) -> bool {
+        for pane in &mut self.panes {
+            if pane.activate(item) {
+                self.active_pane = pane.id();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn open_in_pane(
         &mut self,
         pane_id: PaneId,

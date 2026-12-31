@@ -1,4 +1,5 @@
 //! Encrypted local storage and a native page shared by standalone and host apps.
+pub mod commands;
 pub mod browser;
 pub mod store;
 pub use glint_platform::vault::{

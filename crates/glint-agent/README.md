@@ -3,7 +3,7 @@
 使用 Glint / GPUI-CE 构建的原生 Agent 工作台，复用 Glint API 的 `AppLayout`、左侧图标栏、顶部栏和 Moonstone 主题。
 
 ```sh
-cargo run -p glint-agent
+cargo run -p glint-workbench --no-default-features --features edition-agent
 ```
 
 - 使用现有 `Composer` / `PromptEditor` 输入与模型选择器，支持发送、停止、独立草稿和自动恢复历史。

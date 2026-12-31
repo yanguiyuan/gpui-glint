@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod model;
 pub mod runner;
 mod source_dialog;

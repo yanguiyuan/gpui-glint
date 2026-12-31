@@ -1,4 +1,5 @@
 //! Application management in the shared workbench shell.
+pub mod commands;
 mod actions;
 mod backend;
 mod catalog;

@@ -318,7 +318,7 @@ let browser = cx.new(|cx| {
 
 给 WebView 分配明确的布局区域。组件在 GPUI prepaint 中同步逻辑坐标和尺寸，支持窗口调整大小。原生视图会覆盖同区域的 GPUI 弹窗和菜单；宿主移除它的布局节点、切换页面或展示重叠弹窗时，应先 `set_visible(false, cx)`，回到页面再设为 `true`。实体释放时隐藏并释放原生视图。原生区域不支持 GPUI 圆角或任意内容裁剪；放在完全可见的矩形区域内。Windows 使用此子视图方案时可能需要宿主在 GPUI 启动前禁用 DirectComposition，不能视为已验证跨平台支持。
 
-运行 `cargo run --example webview --features webview` 查看源码和原生预览的对照示例；运行 `cargo run -p glint-api --features webview` 使用 HTML 响应“预览”。响应源码按 Content-Type 识别 HTML，也支持缺少 Content-Type 时识别 `<!doctype html>` / `<html`；预览渲染收到的正文，不重新发送原请求。`with_html` 文档没有原请求的 URL 基址，相对路径资源可能无法加载。
+运行 `cargo run --example webview --features webview` 查看源码和原生预览的对照示例；运行 `cargo run -p glint-workbench --no-default-features --features edition-api` 使用 HTML 响应“预览”。响应源码按 Content-Type 识别 HTML，也支持缺少 Content-Type 时识别 `<!doctype html>` / `<html`；预览渲染收到的正文，不重新发送原请求。`with_html` 文档没有原请求的 URL 基址，相对路径资源可能无法加载。
 
 ## Popover
 

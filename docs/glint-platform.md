@@ -4,7 +4,7 @@
 
 **目标体验**　在同一个工作区中，从项目树打开源码，在右侧对照 HTTP 请求，在底部运行终端，从响应头跳转浏览器。切换焦点时快捷键跟随当前工具，重新打开工作区后恢复布局和草稿。新增一种工具时，开发者只需提供资源打开器、视图、命令和服务，复用现有窗口与布局能力。
 
-**当前进度**　`glint-platform-arch` 已接入静态导航注册、命令注册（含撤销）、双栏状态、Web 宿主状态同步与独立工作台核心 `glint-workbench-core`（窗口级懒挂载与注销，零业务包依赖）。应用装配与窄服务工厂已独立到 `application/`，Markdown 支持按需编译。装配入口仍直接依赖内置模块。跨模块 Tab、可移动工具窗口、独立 HTTP 引擎和远程工作区是目标设计。下文的 Rust 片段均为接口草案，现有实现见[当前实现](#当前实现)与[路线图中的源码索引](glint-platform-roadmap.md)。
+**当前进度**　`glint-platform-arch` 已接入静态导航注册、命令注册（含撤销）、双栏状态、Web 宿主状态同步与独立工作台核心 `glint-workbench-core`（窗口级懒挂载与注销，零业务包依赖）。应用装配与窄服务工厂已独立到 `application/`，Markdown 支持按需编译。装配入口仍直接依赖内置模块。路由和文档已共用导航与渲染入口。内置模块按编译特性贡献命令和工具窗口。完整编辑器接入、布局恢复和远程工作区仍待推进。下文的 Rust 片段均为接口草案，现有实现见[当前实现](#当前实现)与[路线图中的源码索引](glint-platform-roadmap.md)。
 
 ## 一、整体架构
 
@@ -440,10 +440,12 @@ flowchart TD
 1. 在所属 crate 的 feature.rs 或 navigation.rs 声明 `NavEntry<Page>`。单页模块使用 `NavEntry<()>`。参考 glint-api/src/navigation.rs 和 glint-db/src/feature.rs。
 2. 分配稳定 id 和 saved_id。前者用于侧栏隐藏状态和命令查找，后者用于窗口恢复。标题和关键词可本地化。order 决定排序，快捷键槽位仅允许 1 到 9 或空。注册表拒绝重复页面、标识或快捷键。
 3. 在 glint-workbench/src/application.rs 的 MODULES 中声明 ModuleDescriptor。register 将本地页面映射到 Route，mount 返回可挂载的 AnyView。新增整个模块时，还要注册模块首页、分屏回退页和激活逻辑。已有模块新增页面可复用原工厂。
-4. 需要独立命令时，在 switcher.rs 注册命令和对应动作。可用性与权限由执行端根据焦点、工作区和调用者检查。面板能搜索到某条命令不意味着 MCP 可以执行它。
+4. 业务命令在模块的 `commands.rs` 中注册到 `FeatureCommandBus`，在宿主 `build_feature_command_bus` 中按特性调用。新增工具窗口由模块实现 `ToolWindowHandle` 并通过 `register_tool_windows` 贡献位置与视图。需要在命令面板展示时，再在 `switcher.rs` 声明入口。可用性与权限由执行端根据焦点、工作区和调用者检查。面板能搜索到某条命令不意味着 MCP 可以执行它。
 5. 在模块和宿主两侧测试注册、页面恢复、命令分派以及同模块重复打开行为。避免在子视图 render 中读取宿主，状态用 setter 下发，事件通过 EventEmitter 上报。
 
 ### 布局与兼容性
+
+- [导航目标](../crates/glint-workbench/src/destination.rs) 共用一个最多回退 40 步的历史。渲染从 `render_destination` 进入，路由交给单页或双栏布局，文档和空工作区交给分屏树与 Dock。切换路由保留已打开的文档，后台模块更新不抢占当前标签页。
 
 - 默认版仍读写 `workbench-state.json`。关闭 Markdown 时，首次从默认版布局恢复，随后独立读写 `workbench-state-no-markdown.json`。保留 last_route、secondary_route、split_ratio、hidden_nav_ids 和旧页面 ID。agent:settings 与 api:plugins 解析到共享页，agent:vault 保留历史路由并共享密码箱导航项。
 - 主页面不可用时优先提升可用副栏，两栏都不可用时回退到 Agent 会话。启动时丢弃无法恢复或与主栏共用实体的副栏。比例缺省为 0.52，有效区间为 0.28 到 0.72。

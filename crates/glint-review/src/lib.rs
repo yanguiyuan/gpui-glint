@@ -1,5 +1,6 @@
 //! Local-first, zero-intrusion hybrid Code Review engine & workspace for Glint Workbench.
 
+pub mod commands;
 pub mod agent_tools;
 pub mod ast_engine;
 pub mod binding;

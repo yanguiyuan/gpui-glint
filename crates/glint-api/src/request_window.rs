@@ -92,6 +92,28 @@ mod tests {
         host
     }
 
+    #[gpui::test]
+    fn collection_editor_validates_workspace_and_reuses_the_live_request(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("collection.sqlite3");
+        let (host, window) = cx.add_window_view(|_, cx| setup(&path, cx));
+        window.update(|window, cx| {
+            host.update(cx, |host, cx| {
+                let workspace = host.workspace.storage.workspace_id.clone();
+                let id = host.workspace.entries[0].request.id.clone();
+                assert!(!host.open_collection_request_editor("other", &id, window, cx));
+                assert!(!host.open_collection_request_editor(&workspace, "missing", window, cx));
+                assert!(host.shared_request_editor(0).is_none());
+                assert!(host.open_collection_request_editor(&workspace, &id, window, cx));
+            });
+        });
+        window.run_until_parked();
+        let editor = host.read_with(window, |host, _| host.shared_request_editor(0).unwrap());
+        assert_eq!(editor.entity_id(), open(&host, 0, window).entity_id());
+    }
+
     fn open(
         host: &Entity<ApiView>,
         index: usize,
@@ -689,15 +711,37 @@ impl ApiView {
         self.open_request_window_on_display(index, display_id, cx);
     }
 
+    /// Resolve the live request by stable identity, never by a stale dock row index.
+    pub fn open_collection_request_editor(
+        &mut self,
+        workspace: &str,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.workspace.storage.workspace_id != workspace {
+            self.notice = "工作区已切换，请重新选择请求".into();
+            cx.notify();
+            return false;
+        }
+        let Some(index) = self.workspace.index_of_id(request_id) else {
+            self.notice = "请求已不存在，请刷新集合".into();
+            cx.notify();
+            return false;
+        };
+        let display_id = window.display(cx).map(|display| display.id());
+        self.open_request_window_on_display(index, display_id, cx)
+    }
+
     pub(crate) fn open_request_window_on_display(
         &mut self,
         index: usize,
         display_id: Option<gpui::DisplayId>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.tab_menu = None;
         let Some(request) = self.workspace.request(index) else {
-            return;
+            return false;
         };
         let name = request.name.clone();
         let editor = if self.request_binding.is_some() {
@@ -738,7 +782,7 @@ impl ApiView {
                 Err(error) => {
                     self.notice = format!("无法创建请求窗口：{error}");
                     cx.notify();
-                    return;
+                    return false;
                 }
             };
             let id = record.request.id.clone();
@@ -907,8 +951,11 @@ impl ApiView {
             },
         ) {
             self.notice = format!("无法打开请求窗口：{error}");
+            cx.notify();
+            return false;
         }
         cx.notify();
+        true
     }
 
     pub(super) fn sync_request_editor(&mut self, id: &str, cx: &mut Context<Self>) -> bool {

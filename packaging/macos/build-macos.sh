@@ -5,6 +5,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
 product="${1:-workbench}"
+build_args=(-p glint-workbench --bin glint-workbench)
 case "$product" in
     workbench)
         binary=glint-workbench
@@ -17,6 +18,7 @@ case "$product" in
         ;;
     api)
         binary=glint-api
+        build_args+=(--no-default-features --features edition-api)
         display_name="Glint API"
         bundle_id=dev.gpui-glint.api
         artifact=Glint-API
@@ -43,7 +45,7 @@ case "$host" in
     *) echo "Unsupported macOS Rust host: $host" >&2; exit 1 ;;
 esac
 # An explicit native target also avoids an unrelated build.target in user Cargo config.
-cargo build -p "$binary" --release --locked --target "$host"
+cargo build "${build_args[@]}" --release --locked --target "$host"
 target_dir="$(cargo metadata --no-deps --format-version 1 | plutil -extract target_directory raw -o - -)"
 [[ -n "$target_dir" && "$target_dir" != / ]] || { echo "Invalid Cargo target directory." >&2; exit 1; }
 work_root="$target_dir/$work_subdir"
@@ -60,7 +62,7 @@ stage="$work/stage"
 app="$stage/$display_name.app"
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources"
-cp "$target_dir/$host/release/$binary" "$app/Contents/MacOS/$binary"
+cp "$target_dir/$host/release/glint-workbench" "$app/Contents/MacOS/$binary"
 chmod 755 "$app/Contents/MacOS/$binary"
 strip -x "$app/Contents/MacOS/$binary"
 # Intel binaries may use LC_VERSION_MIN_MACOSX; Apple Silicon uses LC_BUILD_VERSION.

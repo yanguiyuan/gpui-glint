@@ -159,8 +159,8 @@ let input = SearchInput::new("搜索").control(query.clone()).render();
 | 命令 | 内容 |
 | --- | --- |
 | `cargo run --example playground` | 全部组件的展示与交互入口 |
-| `cargo run -p glint-api` | API 工作台、请求草稿、真实 HTTP 响应与版本历史 |
-| `cargo run -p glint-agent` | Agent 对话工作台、会话记录、ChatGPT 订阅与 API Provider |
+| `cargo run -p glint-workbench --no-default-features --features edition-api` | API 工作台、请求草稿、真实 HTTP 响应与版本历史 |
+| `cargo run -p glint-workbench --no-default-features --features edition-agent` | Agent 对话工作台、会话记录、ChatGPT 订阅与 API Provider |
 | `cargo run -p glint-workbench` | 统一 API 与 Agent 的桌面工作台，共享图标栏与页面顶部栏 |
 | `cargo run --example webview --features webview` | HTML 源码高亮与 Wry 原生网页渲染（macOS / Windows 适配） |
 | `cargo run --example mdeditor` | 本地 Markdown 工作区、文档库和保存恢复 |
@@ -220,7 +220,7 @@ tests/               集成测试与性能基准
 
 ### Glint Vault
 
-`crates/glint-vault` 提供本地加密密码箱、可嵌入的原生页面和 Chrome / Edge 扩展。独立运行：`cargo run -p glint-vault`；Glint API / Agent 可从侧栏钥匙图标打开同一个密码箱。集成与共享存储说明见 [Glint Vault](crates/glint-vault/README.md)。
+`crates/glint-vault` 提供本地加密密码箱、可嵌入的原生页面和 Chrome / Edge 扩展。独立运行：`cargo run -p glint-workbench --no-default-features --features edition-vault`；Glint API / Agent 可从侧栏钥匙图标打开同一个密码箱。集成与共享存储说明见 [Glint Vault](crates/glint-vault/README.md)。
 
 ### HTML 小说正文
 

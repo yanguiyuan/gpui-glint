@@ -126,7 +126,7 @@ Agent 页面自动注册 Glint API 已有的全部 `glint_*` MCP 工具，可直
 
 沿用独立应用的数据目录和凭据存储，无需迁移；`GLINT_API_DB_PATH`、`GLINT_AGENT_DATA_DIR`、`GLINT_VAULT_DATA_DIR` 仍有效。密码箱由宿主创建单个 `VaultPage` 并注入两个模块；切换 API 工作区也复用此实例，保留解锁状态。独立运行的应用仍自行创建密码箱。
 
-Glint Workbench 与 Glint API 共用 API 工作区的进程锁，因此同一 API 数据目录只允许一个程序运行。原有 `cargo run -p glint-api` 和 `cargo run -p glint-agent` 入口保留。
+Glint Workbench 与 Glint API 共用 API 工作区的进程锁，因此同一 API 数据目录只允许一个程序运行。运行精简版时使用 `cargo run -p glint-workbench --no-default-features --features edition-api` 或将最后一项换成 `edition-agent`。
 
 统一程序支持 `--mcp`、`--mcp-config` 和内部 `--plugin-worker` 协议，插件子进程和 MCP 自动启动可以使用当前可执行文件。API 独立程序的自动更新器不会在统一程序中启动，避免用 API 安装包覆盖整个工作台。
 

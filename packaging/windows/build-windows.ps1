@@ -20,6 +20,9 @@ $repo = [IO.Path]::GetFullPath((Join-Path $scriptDirectory '..\..'))
 $products = Import-PowerShellDataFile "$scriptDirectory\products.psd1"
 $config = $products[$Product]
 $package = $config.Package
+# Keep the published product identity and version separate from the Cargo binary.
+$buildArgs = 'build -p glint-workbench --bin glint-workbench --release --target x86_64-pc-windows-msvc --target-dir target --locked'
+if ($Product -eq 'api') { $buildArgs += ' --no-default-features --features edition-api' }
 $executable = "$package.exe"
 $iconName = "$package-icon.ico"
 $manifest = Get-Content "$repo\crates\$package\Cargo.toml" -Raw
@@ -44,7 +47,7 @@ if ($Plan) {
         Name = $config.Name; Id = $config.Id; ModelId = $config.ModelId
         Stage = $stage; Output = $output; Installer = $installer
         Icon = Join-Path $repo $config.Icon; IconName = $iconName
-        Executable = $executable; Defines = $defines
+        Executable = $executable; Defines = $defines; BuildArgs = $buildArgs
         Template = Join-Path $scriptDirectory 'setup.iss'
     }
 }
@@ -73,9 +76,9 @@ try {
     $env:RUSTFLAGS = "$previousFlags -C target-feature=+crt-static".Trim()
     # Initialize PATH and the SDK in the same child shell that runs Cargo.
     # Git Bash and Coreutils can otherwise supply a different link.exe.
-    & "$env:SystemRoot\System32\cmd.exe" /d /c "call `"$vcvars`" && cargo build -p $package --release --target x86_64-pc-windows-msvc --locked"
+    & "$env:SystemRoot\System32\cmd.exe" /d /c "call `"$vcvars`" && cargo $buildArgs"
     if ($LASTEXITCODE -ne 0) { throw 'Windows application build failed.' }
-    Copy-Item "$repo\target\x86_64-pc-windows-msvc\release\$executable" $stage
+    Copy-Item "$repo\target\x86_64-pc-windows-msvc\release\glint-workbench.exe" (Join-Path $stage $executable)
     Copy-Item (Join-Path $repo $config.Icon) (Join-Path $stage $iconName)
     & $IsccPath @defines "$scriptDirectory\setup.iss"
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }

@@ -5,6 +5,15 @@ use super::*;
 use std::{path::PathBuf, sync::Arc};
 
 impl ApiView {
+    pub fn active_workspace_id(&self) -> &str {
+        &self.workspace.storage.workspace_id
+    }
+
+    /// Run the host preflight before selecting a different store on disk.
+    pub fn set_workspace_guard(&mut self, guard: impl Fn(&App) -> Result<(), String> + 'static) {
+        self.host_policy.workspace_guard = Some(Box::new(guard));
+    }
+
     pub(super) fn workspace_label(&self, cx: &App) -> String {
         self.workspaces.read(cx).current_label()
     }
@@ -38,6 +47,9 @@ impl ApiView {
     }
 
     pub(super) fn workspace_switch_ready(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(guard) = &self.host_policy.workspace_guard {
+            guard(cx)?;
+        }
         if self.workspace_transfer_task.is_some() {
             return Err("工作区导入或导出完成后可切换工作区".into());
         }
@@ -108,8 +120,8 @@ impl ApiView {
         store.select_workspace()?;
         let mut next = Self::with_workspace_vault(store, data, Some(self.vault.clone()), cx);
         // Keep application-level services alive; request/editor entities belong to the workspace.
+        std::mem::swap(&mut next.host_policy, &mut self.host_policy);
         next.host_shell = self.host_shell.clone();
-        next.host_owns_vault = self.host_owns_vault;
         next.mcp_server.server = self.mcp_server.server.take();
         next.mcp_server.task = self.mcp_server.task.take();
         next.mcp_server.server_error = self.mcp_server.server_error.take();
@@ -442,11 +454,9 @@ impl ApiView {
                 .workspace
                 .storage
                 .import_archive(&name, &chosen, &chosen.contents)?;
-            if let Err(error) = self.switch_workspace_with_settings(
-                &id,
-                selected.has(Section::Preferences),
-                cx,
-            ) {
+            if let Err(error) =
+                self.switch_workspace_with_settings(&id, selected.has(Section::Preferences), cx)
+            {
                 self.workspace.storage.delete_workspace(&id)?;
                 return Err(error);
             }
@@ -465,5 +475,42 @@ impl ApiView {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn workspace_preflight_preserves_store_and_survives_replacement(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (api, window) = cx.add_window_view(|_, cx| {
+            ApiView::with_store(
+                storage::Store::open(&directory.path().join("switch.sqlite3")).unwrap(),
+                cx,
+            )
+        });
+        api.update(window, |api, cx| {
+            let previous = api.active_workspace_id().to_owned();
+            let other = api.workspace.storage.create_workspace("Second").unwrap();
+            let blocked = std::rc::Rc::new(std::cell::Cell::new(true));
+            let guard = blocked.clone();
+            api.set_workspace_guard(move |_| {
+                if guard.get() {
+                    Err("dirty".into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(api.switch_workspace(&other, cx).unwrap_err(), "dirty");
+            assert_eq!(api.active_workspace_id(), previous);
+            blocked.set(false);
+            api.switch_workspace(&other, cx).unwrap();
+            assert_eq!(api.active_workspace_id(), other);
+            blocked.set(true);
+            assert_eq!(api.switch_workspace(&previous, cx).unwrap_err(), "dirty");
+            assert_eq!(api.active_workspace_id(), other);
+        });
     }
 }

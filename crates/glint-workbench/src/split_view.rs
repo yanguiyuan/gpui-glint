@@ -1,6 +1,115 @@
 use super::*;
 
 impl Workbench {
+    pub(super) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replay(false, window, cx);
+    }
+
+    pub(super) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replay(true, window, cx);
+    }
+
+    fn replay(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.platform.history.step(forward) {
+            self.navigate_to(target, false, window, cx);
+        }
+    }
+
+    pub(super) fn navigate_to(
+        &mut self,
+        target: Destination,
+        record: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            Destination::Route(next) => {
+                if self.popouts.contains_key(&next.module()) {
+                    self.activate_route_entity(next, window, cx);
+                    self.focus_popout(next.module(), cx);
+                    return;
+                }
+                if !self
+                    .panes
+                    .secondary
+                    .is_some_and(|sec| sec.module() == next.module())
+                {
+                    self.deactivate_leaving_route(next, window, cx);
+                }
+                self.activate_route_entity(next, window, cx);
+                self.set_route_and_persist(next, record, cx);
+            }
+            Destination::Item(id) => {
+                if !self.platform.tabs.activate_item(id) {
+                    return;
+                }
+                self.enter_workspace(target, record, window, cx);
+            }
+            Destination::Workspace => {
+                self.enter_workspace(
+                    Destination::workspace(&self.platform.tabs),
+                    record,
+                    window,
+                    cx,
+                );
+            }
+        }
+        self.sync_navigation(cx);
+        self.sync_web_occlusion(cx);
+        cx.notify();
+    }
+
+    fn enter_workspace(
+        &mut self,
+        target: Destination,
+        record: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(feature = "api")]
+        if !self.platform.history.in_workspace()
+            && self.is_route_visible_in_main(Route::Api(glint_api::Page::Requests))
+            && !self.popouts.contains_key(&ModuleKind::Api)
+        {
+            self.api.update(cx, |api, cx| api.deactivate(window, cx));
+        }
+        self.platform.history.select(target, record);
+        self.split_resizing = None;
+        tab_bar_ui::focus_workspace(self, window, cx);
+    }
+
+    pub(super) fn render_destination(
+        &mut self,
+        theme: ThemePreset,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui::AnimationExt as _;
+        match self.platform.history.current {
+            Destination::Workspace | Destination::Item(_) => {
+                tab_bar_ui::render_workspace(self, theme, cx)
+            }
+            Destination::Route(route) => {
+                if let Some(secondary) = self.panes.secondary {
+                    return self.render_split_view(secondary, cx);
+                }
+                #[cfg(feature = "web")]
+                if matches!(route, Route::Web) {
+                    return self.render_pane_content(route, cx);
+                }
+                div()
+                    .size_full()
+                    .child(self.render_pane_content(route, cx))
+                    .with_animation(
+                        ("workbench-route-enter", route.module() as usize),
+                        gpui::Animation::new(std::time::Duration::from_millis(110))
+                            .with_easing(gpui::ease_out_quint()),
+                        |view, t| view.opacity(0.88 + 0.12 * t),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     pub(super) fn sync_shell_modes(&self, cx: &mut Context<Self>) {
         self.sync_web_occlusion(cx);
         let is_split = self.panes.secondary.is_some();
@@ -47,7 +156,33 @@ impl Workbench {
         state::save(&self.persisted_state);
     }
 
+    pub(super) fn show_routes(&mut self, cx: &mut Context<Self>) {
+        if self.platform.history.in_workspace() {
+            self.platform.history.select(Destination::Route(self.panes.primary), true);
+            self.platform.split_drag = None;
+            self.sync_web_occlusion(cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_route_and_persist(
+        &mut self,
+        route: Route,
+        record_history: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let leaving_tabs = self.platform.history.in_workspace();
+        self.platform.history.select(Destination::Route(route), record_history);
+        self.sync_route_and_persist(route, false, cx);
+        if leaving_tabs {
+            self.platform.split_drag = None;
+            self.sync_web_occlusion(cx);
+            cx.notify();
+        }
+    }
+
+    // Background model notifications must not steal the visible surface.
+    pub(super) fn sync_route_and_persist(
         &mut self,
         route: Route,
         record_history: bool,
@@ -58,7 +193,10 @@ impl Workbench {
             self.panes.secondary = (self.panes.primary.module() != route.module())
                 .then_some(self.panes.primary);
         }
-        if self.panes.navigate(route, record_history) {
+        if !self.platform.history.in_workspace() {
+            self.platform.history.select(Destination::Route(route), record_history);
+        }
+        if self.panes.navigate(route, false) {
             self.sync_shell_modes(cx);
             self.persist_layout_state();
         }
@@ -139,7 +277,7 @@ impl Workbench {
         #[cfg(feature = "web")]
         if let Some(web) = self.views.get::<glint_web::WebWorkspace>(ModuleKind::Web) {
             let state = glint_web::WebHostState {
-                in_main_pane: self.is_route_visible_in_main(Route::Web),
+                in_main_pane: !self.platform.history.in_workspace() && self.is_route_visible_in_main(Route::Web),
                 in_popout: self.popouts.contains_key(&ModuleKind::Web),
                 main_overlay: self.tasks_menu_open
                     || self.customizer_open
@@ -245,6 +383,7 @@ impl Workbench {
     }
 
     pub(crate) fn open_in_split(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_routes(cx);
         let split = self.panes.primary.split_with(target);
         #[cfg(feature = "agent")]
         if split == navigation::SplitTarget::ProjectAgent {
@@ -327,7 +466,7 @@ impl Workbench {
             return;
         }
         let target = self
-            .panes.history()
+            .platform.history.recent_routes()
             .iter()
             .rev()
             .copied()
@@ -338,40 +477,12 @@ impl Workbench {
 
     pub(crate) fn swap_split_panes(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.swap() {
+            self.set_route_and_persist(self.panes.primary, true, cx);
             self.sync_shell_modes(cx);
             self.persist_layout_state();
             self.sync_navigation(cx);
             cx.notify();
         }
-    }
-
-    pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prev) = self.panes.back_target() else {
-            return;
-        };
-        self.apply_navigation_without_history(prev, window, cx);
-    }
-
-    pub(crate) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next) = self.panes.forward_target() else {
-            return;
-        };
-        self.apply_navigation_without_history(next, window, cx);
-    }
-
-    pub(super) fn apply_navigation_without_history(
-        &mut self,
-        next: Route,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.panes.secondary.is_some_and(|sec| sec.module() == next.module()) {
-            self.deactivate_leaving_route(next, window, cx);
-        }
-        self.activate_route_entity(next, window, cx);
-        self.set_route_and_persist(next, false, cx);
-        self.sync_navigation(cx);
-        cx.notify();
     }
 
     pub(super) fn module_view(&mut self, module: ModuleKind, cx: &mut Context<Self>) -> AnyView {
@@ -414,12 +525,13 @@ impl Workbench {
                 });
             }
             self.popouts.insert(module, handle);
+            self.platform.history.forget_module(module);
             // If the main window was displaying the module that just popped out, switch
             // the main window to a recent non-popped route so it never lands on a dead-end
             // placeholder without navigation chrome.
             if self.panes.primary.module() == module
                 && let Some(fallback) = navigation::popout_fallback(
-                    self.panes.history(),
+                    &self.platform.history.recent_routes(),
                     self.panes.secondary,
                     |kind| self.popouts.contains_key(&kind),
                 )
@@ -543,53 +655,8 @@ impl Workbench {
 
     pub(super) fn render_split_view(&mut self, sec_route: Route, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme(cx);
-        let p = theme.palette();
         let ratio = self.panes.ratio();
         let split_bounds_w = self.split_bounds_width.clone();
-        let has_wallpaper = theme.has_wallpaper();
-
-        let topbar = div()
-            .w_full()
-            .h(px(42.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .text_size(px(12.))
-            .child(
-                div()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
-                    .child(
-                        div()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .window_control_area(gpui::WindowControlArea::Drag)
-                            .when(!cfg!(target_os = "windows"), |region| {
-                                region.on_mouse_down(MouseButton::Left, |event, window, _| {
-                                    if event.click_count == 2 {
-                                        window.zoom_window();
-                                    } else {
-                                        window.start_window_move();
-                                    }
-                                })
-                            })
-                            .child("Glint Workbench"),
-                    )
-                    .child(self.route_indicator.clone()),
-            )
-            .child(div().flex_1().h_full().window_control_area(gpui::WindowControlArea::Drag))
-            .when_some(self.task_menu_slot.get(), |bar, tasks| {
-                bar.child(div().flex_shrink_0().pr_3().child(tasks))
-            });
-
         let primary_el = self.render_pane_content(self.panes.primary, cx);
         let secondary_el = self.render_pane_content(sec_route, cx);
 
@@ -655,6 +722,64 @@ impl Workbench {
                     .overflow_hidden()
                     .child(secondary_el),
             );
+
+        self.render_workspace_shell(
+            panes.into_any_element(),
+            self.route_indicator.clone().into_any_element(),
+            theme,
+        )
+    }
+
+    pub(super) fn render_workspace_shell(
+        &self,
+        panes: AnyElement,
+        controls: AnyElement,
+        theme: ThemePreset,
+    ) -> AnyElement {
+        let p = theme.palette();
+        let has_wallpaper = theme.has_wallpaper();
+
+        let topbar = div()
+            .w_full()
+            .h(px(42.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_size(px(12.))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .window_control_area(gpui::WindowControlArea::Drag)
+                            .when(!cfg!(target_os = "windows"), |region| {
+                                region.on_mouse_down(MouseButton::Left, |event, window, _| {
+                                    if event.click_count == 2 {
+                                        window.zoom_window();
+                                    } else {
+                                        window.start_window_move();
+                                    }
+                                })
+                            })
+                            .child("Glint Workbench"),
+                    )
+                    .child(controls),
+            )
+            .child(div().flex_1().h_full().window_control_area(gpui::WindowControlArea::Drag))
+            .when_some(self.task_menu_slot.get(), |bar, tasks| {
+                bar.child(div().flex_shrink_0().pr_3().child(tasks))
+            });
 
         div()
             .relative()

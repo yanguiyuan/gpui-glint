@@ -66,8 +66,16 @@ pub trait ItemHandle: 'static {
         None
     }
 
-    fn save(&self, _cx: &mut App) -> Task<Result<(), SaveError>> {
-        Task::ready(Ok(()))
+    fn save(&self, cx: &mut App) -> Task<Result<(), SaveError>> {
+        // A dirty view must opt in to persistence before Save can close it.
+        Task::ready(if self.is_dirty(cx) {
+            Err(SaveError::Rejected(format!(
+                "{} 尚未接入保存功能，修改仍保留在当前标签页",
+                self.title(cx)
+            )))
+        } else {
+            Ok(())
+        })
     }
 
     fn prepare_close(&self, cx: &mut App) -> Task<CloseDecision> {

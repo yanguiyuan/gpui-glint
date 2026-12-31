@@ -5,19 +5,34 @@
 //!   independently registered dockable tool windows.
 
 use glint_platform::dock::ToolWindowHandle;
-use glint_platform::item::{ItemHandle, ItemRegistry, SaveError};
+use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId};
-use glint_platform::snapshot::SnapshotItem;
+use glint_platform::snapshot::{DockSide, SnapshotItem};
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Task, Window, div, px, rgb,
+    ParentElement, Render, SharedString, Styled, Window, div, px, rgb,
 };
 use std::str::FromStr;
 
 pub const IDE_EDITOR_ITEM_TYPE: &str = "ide.editor";
 pub const TOOL_IDE_PROJECT_TREE: &str = "ide.project_tree";
 pub const TOOL_IDE_GIT: &str = "ide.git";
+
+/// Register the project tree and version control tools independently of editor items.
+pub fn register_tool_windows(
+    cx: &mut App,
+    mut register: impl FnMut(DockSide, Box<dyn ToolWindowHandle>),
+) {
+    register(
+        DockSide::Left,
+        Box::new(ProjectTreeToolWindow::new("当前工作区", cx)),
+    );
+    register(
+        DockSide::Left,
+        Box::new(GitToolWindow::new("Git 变更", cx)),
+    );
+}
 
 /// Registers IDE editor item factories and `glint://ide/...` resource openers with the platform.
 pub fn register_platform(items: &mut ItemRegistry, openers: &mut OpenerRegistry<OpenTarget>) {
@@ -59,6 +74,23 @@ pub struct IdeFileLocation {
     pub path: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+}
+
+impl IdeFileLocation {
+    /// Builds a file URI for extensions without exposing the IDE's editor model.
+    pub fn resource_at(
+        workspace: &str,
+        path: &str,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> Result<ResourceId, String> {
+        ResourceId::try_from(&Self {
+            workspace: workspace.parse()?,
+            path: path.to_owned(),
+            line,
+            column,
+        })
+    }
 }
 
 impl TryFrom<&IdeFileLocation> for ResourceId {
@@ -317,11 +349,6 @@ impl ItemHandle for EditorItem {
         Some(self.view.read(cx).focus_handle())
     }
 
-    fn save(&self, cx: &mut App) -> Task<Result<(), SaveError>> {
-        self.model.update(cx, |m, _| m.mark_saved());
-        Task::ready(Ok(()))
-    }
-
     fn snapshot(&self, cx: &App) -> Option<SnapshotItem> {
         let model = self.model.read(cx);
         Some(SnapshotItem {
@@ -441,8 +468,10 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn editor_item_supports_review_jump_location_and_dirty_save(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
+    async fn editor_item_supports_review_jump_and_preserves_unsaved_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let item = cx.update(|cx| {
             let loc = IdeFileLocation {
                 workspace: WorkspaceId::new("demo").unwrap(),
                 path: "crates/glint-api/src/http.rs".into(),
@@ -468,19 +497,29 @@ mod tests {
 
             model.update(cx, |m, _| m.mark_edited());
             assert!(item.is_dirty(cx));
-            let _ = item.save(cx);
-            assert!(!item.is_dirty(cx));
+
+            item
         });
+        let result = cx.update(|cx| item.save(cx)).await;
+        assert!(matches!(
+            result,
+            Err(glint_platform::item::SaveError::Rejected(_))
+        ));
+        cx.update(|cx| assert!(item.is_dirty(cx)));
     }
 
     #[gpui::test]
     fn ide_project_tree_and_git_tools_register_independently(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            let tree = ProjectTreeToolWindow::new("gpui-glint", cx);
-            let git = GitToolWindow::new("glint-platform-arch", cx);
-            assert_eq!(tree.id(), TOOL_IDE_PROJECT_TREE);
-            assert_eq!(git.id(), TOOL_IDE_GIT);
-            assert_ne!(tree.view().entity_id(), git.view().entity_id());
+            let mut tools = Vec::new();
+            register_tool_windows(cx, |side, tool| {
+                assert_eq!(side, DockSide::Left);
+                tools.push(tool);
+            });
+            assert_eq!(tools.len(), 2);
+            assert_eq!(tools[0].id(), TOOL_IDE_PROJECT_TREE);
+            assert_eq!(tools[1].id(), TOOL_IDE_GIT);
+            assert_ne!(tools[0].view().entity_id(), tools[1].view().entity_id());
         });
     }
 }

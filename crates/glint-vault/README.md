@@ -3,7 +3,7 @@
 本地加密密码箱，提供独立桌面程序、可嵌入 Glint API / Agent 的原生页面，以及 Chrome / Edge 浏览器扩展（兼容 macOS Ego Lite）。
 
 ```sh
-cargo run -p glint-vault
+cargo run -p glint-workbench --no-default-features --features edition-vault
 ```
 
 支持创建密码箱、主密码解锁、账号条目的增删改查、搜索、密码显隐与复制、生成 24 位随机密码，以及可选的环境变量标识。主密码至少 12 个字符，遗忘后无法恢复。复制的密码在 30 秒后清除，期间若用户复制了其他内容则不覆盖。条目删除需要确认。

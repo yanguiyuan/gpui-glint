@@ -37,7 +37,7 @@ pub(super) enum IndicatorEvent {
 pub(super) struct RouteIndicator {
     can_back: bool,
     can_forward: bool,
-    split_active: bool,
+    split_active: Option<bool>,
 }
 
 impl EventEmitter<IndicatorEvent> for RouteIndicator {}
@@ -47,7 +47,7 @@ impl RouteIndicator {
         Self {
             can_back: false,
             can_forward: false,
-            split_active: false,
+            split_active: Some(false),
         }
     }
 
@@ -55,7 +55,7 @@ impl RouteIndicator {
         &mut self,
         can_back: bool,
         can_forward: bool,
-        split_active: bool,
+        split_active: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         if self.can_back != can_back
@@ -75,7 +75,7 @@ impl Render for RouteIndicator {
         let p = gpui_glint::theme::active_theme(cx).palette();
         let can_back = self.can_back;
         let can_forward = self.can_forward;
-        let split_active = self.split_active;
+        let split_active = self.split_active.unwrap_or_default();
         let nav_btn = |id: &'static str, icon: Icon, enabled: bool| {
             let disabled_color = gpui::rgba((p.text_muted << 8) | 0x48);
             div()
@@ -109,7 +109,7 @@ impl Render for RouteIndicator {
                     b.on_click(cx.listener(|_, _, _, cx| cx.emit(IndicatorEvent::Forward)))
                 }),
             )
-            .child(
+            .when(self.split_active.is_some(), |bar| bar.child(
                 div()
                     .id("wb-toggle-split")
                     .h(px(22.))
@@ -135,7 +135,7 @@ impl Render for RouteIndicator {
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(IndicatorEvent::ToggleSplit);
                     })),
-            )
+            ))
     }
 }
 

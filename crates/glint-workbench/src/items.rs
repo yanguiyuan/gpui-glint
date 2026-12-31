@@ -7,8 +7,6 @@ use crate::resources;
 use crate::state;
 #[cfg(feature = "api")]
 use glint_api::request_item::{ApiRequestItem, RequestDraftModel, RequestExecutionSlot};
-#[cfg(feature = "ide")]
-use glint_ide::items::IdeFileLocation;
 use glint_platform::command::{CommandRule, CommandScope, FeatureCommandBus};
 use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId};
@@ -74,6 +72,7 @@ pub(crate) struct PlatformHostState {
     pub workspace_services: WorkspaceServiceRegistry,
     pub openers: OpenerRegistry<OpenTarget>,
     pub tabs: TabWorkspace,
+    pub history: crate::destination::NavigationHistory,
     pub split_tree: SplitTree,
     pub split_drag: Option<SplitDragState>,
     pub split_bounds: SplitBoundsMap,
@@ -101,6 +100,7 @@ impl PlatformHostState {
             workspace_services,
             openers,
             tabs,
+            history: crate::destination::NavigationHistory::new(crate::navigation::default_home_route()),
             split_tree,
             split_drag: None,
             split_bounds: std::rc::Rc::new(std::cell::RefCell::new(
@@ -135,13 +135,20 @@ impl PlatformHostState {
     where
         F: FnOnce(&mut Self),
     {
-        self.workspace_services
-            .finish_task(&epoch.workspace, task_id);
-        if !self.workspace_session.is_current(epoch) {
+        if !self.workspace_session.is_current(epoch)
+            || !self.workspace_services.finish_task(&epoch.workspace, task_id)
+        {
             return false;
         }
         apply(self);
         true
+    }
+
+    pub(crate) fn check_workspace_switch(&self, cx: &App) -> Result<(), String> {
+        if self.pending_close.is_some() || !self.tabs.dirty_items(cx).is_empty() {
+            return Err("请先处理工作台标签页中的未保存修改或关闭确认，再切换工作区".into());
+        }
+        Ok(())
     }
 
     /// Switch this window to `target` workspace, enforcing dirty-draft negotiation,
@@ -156,12 +163,12 @@ impl PlatformHostState {
     where
         P: FnOnce(&WorkspaceId) -> Result<(), String>,
     {
-        let has_dirty = !self.tabs.dirty_items(cx).is_empty();
+        let ready = self.check_workspace_switch(cx).is_ok();
         let outcome = self.workspace_session.switch_window(
             self.window_id,
             target,
             preflight,
-            |_| !has_dirty,
+            |_| ready,
         );
         if let SwitchOutcome::Switched {
             ref previous,
@@ -172,6 +179,14 @@ impl PlatformHostState {
             let _ = self
                 .workspace_services
                 .stop_workspace_services(&previous.workspace);
+        }
+        if matches!(outcome, SwitchOutcome::Switched { .. }) {
+            // Only clean views reach this point. Do not expose resources from the old store.
+            self.tabs = TabWorkspace::new();
+            self.history = crate::destination::NavigationHistory::new(crate::navigation::default_home_route());
+            self.split_tree = SplitTree::single(self.tabs.active_pane_id());
+            self.split_drag = None;
+            self.split_bounds.borrow_mut().clear();
         }
         outcome
     }
@@ -366,132 +381,24 @@ pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
         needs_confirmation: None,
     };
 
-    // glint-req commands
-    let _ = bus.register(
-        "req",
-        "req.open_item",
+    #[cfg(feature = "req")]
+    glint_req::commands::register(&mut bus, app_rule.clone()).expect("unique requirement commands");
+    #[cfg(feature = "review")]
+    glint_review::commands::register(&mut bus, app_rule.clone()).expect("unique review commands");
+    #[cfg(all(feature = "review", feature = "ide"))]
+    glint_review::commands::register_jump(
+        &mut bus,
         app_rule.clone(),
-        Box::new(|payload| {
-            let item_id = payload["item_id"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("missing item_id")?;
-            Ok(serde_json::json!({
-                "module": "req",
-                "action": "open_item",
-                "item_id": item_id,
-            }))
-        }),
-    );
-    let _ = bus.register(
-        "req",
-        "req.create_from_review",
-        app_rule.clone(),
-        Box::new(|payload| {
-            let title = payload["title"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("missing finding title")?;
-            Ok(serde_json::json!({
-                "module": "req",
-                "action": "create_from_review",
-                "title": title,
-                "finding_id": payload["finding_id"],
-            }))
-        }),
-    );
+        glint_ide::items::IdeFileLocation::resource_at,
+    )
+    .expect("unique review jump command");
+    #[cfg(feature = "apps")]
+    glint_app::commands::register(&mut bus, app_rule.clone()).expect("unique application commands");
+    #[cfg(feature = "vault")]
+    glint_vault::commands::register(&mut bus, app_rule.clone()).expect("unique vault commands");
 
-    // glint-review commands
-    let _ = bus.register(
-        "review",
-        "review.run_check",
-        app_rule.clone(),
-        Box::new(|payload| {
-            let target = payload["target"].as_str().unwrap_or("workspace");
-            Ok(serde_json::json!({
-                "module": "review",
-                "action": "run_check",
-                "target": target,
-            }))
-        }),
-    );
-    #[cfg(feature = "ide")]
-    let _ = bus.register(
-        "review",
-        "review.jump_to_finding",
-        app_rule.clone(),
-        Box::new(|payload| {
-            let ws = payload["workspace"].as_str().unwrap_or("default");
-            let path = payload["path"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("missing path")?;
-            let line = payload["line"].as_u64().map(|v| v as u32);
-            let col = payload["column"].as_u64().map(|v| v as u32);
-            let loc = IdeFileLocation {
-                workspace: ws.parse::<WorkspaceId>()?,
-                path: path.to_owned(),
-                line,
-                column: col,
-            };
-            let uri = ResourceId::try_from(&loc)?;
-            Ok(serde_json::json!({
-                "module": "review",
-                "resource_uri": uri.as_str(),
-            }))
-        }),
-    );
-
-    // glint-app commands
-    let _ = bus.register(
-        "app",
-        "app.open_manager",
-        app_rule.clone(),
-        Box::new(|payload| {
-            let filter = payload["query"].as_str().unwrap_or("");
-            Ok(serde_json::json!({
-                "module": "app",
-                "action": "open_manager",
-                "query": filter,
-            }))
-        }),
-    );
-    let _ = bus.register(
-        "app",
-        "app.check_tool",
-        app_rule.clone(),
-        Box::new(|payload| {
-            let tool = payload["tool"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("missing tool name")?;
-            Ok(serde_json::json!({
-                "module": "app",
-                "action": "check_tool",
-                "tool": tool,
-            }))
-        }),
-    );
-
-    // glint-vault, glint-plugin-host, and settings commands
-    let _ = bus.register(
-        "vault",
-        "vault.open",
-        app_rule.clone(),
-        Box::new(|payload| {
-            let ws = payload["workspace"].as_str().unwrap_or("default");
-            let entry = payload["entry_id"].as_str();
-            let uri = match entry.filter(|s| !s.trim().is_empty()) {
-                Some(id) => format!("glint://vault/workspaces/{ws}/entries/{id}"),
-                None => format!("glint://vault/workspaces/{ws}"),
-            };
-            Ok(serde_json::json!({
-                "module": "vault",
-                "resource_uri": uri,
-            }))
-        }),
-    );
-    let _ = bus.register(
+    // The plugin manager and settings are built into every host edition.
+    bus.register(
         "plugins",
         "plugins.open",
         app_rule.clone(),
@@ -506,8 +413,9 @@ pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
                 "resource_uri": uri,
             }))
         }),
-    );
-    let _ = bus.register(
+    )
+    .expect("unique plugin manager command");
+    bus.register(
         "settings",
         "settings.open",
         app_rule,
@@ -524,8 +432,40 @@ pub(crate) fn build_feature_command_bus() -> FeatureCommandBus {
                 "resource_uri": uri,
             }))
         }),
-    );
+    )
+    .expect("unique settings command");
     bus
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::build_feature_command_bus;
+    use glint_platform::command::{CommandBusError, CommandContext};
+
+    #[test]
+    fn command_registration_matches_the_compiled_features() {
+        let bus = build_feature_command_bus();
+        let ctx = CommandContext::default();
+        let payload = serde_json::json!({"item_id": "1", "title": "test", "path": "src/lib.rs", "tool": "git"});
+        for (id, enabled) in [
+            ("req.open_item", cfg!(feature = "req")),
+            ("req.create_from_review", cfg!(feature = "req")),
+            ("review.run_check", cfg!(feature = "review")),
+            ("review.jump_to_finding", cfg!(all(feature = "review", feature = "ide"))),
+            ("app.open_manager", cfg!(feature = "apps")),
+            ("app.check_tool", cfg!(feature = "apps")),
+            ("vault.open", cfg!(feature = "vault")),
+            ("plugins.open", true),
+            ("settings.open", true),
+        ] {
+            let result = bus.invoke(id, &ctx, &payload);
+            if enabled {
+                assert!(result.is_ok(), "{id}: {result:?}");
+            } else {
+                assert_eq!(result, Err(CommandBusError::CommandNotFound(id.to_owned())));
+            }
+        }
+    }
 }
 
 /// Bridges an existing mounted [`Route`] view into a [`glint_workbench_core::pane::Pane`].
@@ -734,6 +674,12 @@ mod tests {
 
             // Moving API request tab to the right pane preserves its ItemId.
             assert!(host.tabs.move_item(left, right, api_id, None));
+            assert!(host.tabs.activate_item(legacy_id));
+            assert_eq!(host.tabs.active_pane_id(), left);
+            assert!(host.tabs.activate_item(api_id));
+            assert_eq!(host.tabs.active_pane_id(), right);
+            assert!(!host.tabs.activate_item(ItemId(u64::MAX)));
+            assert_eq!(host.tabs.active_pane_id(), right);
             assert_eq!(host.tabs.pane(right).unwrap().active_id(), Some(api_id));
             assert_eq!(host.tabs.pane(left).unwrap().active_id(), Some(legacy_id));
 
@@ -1002,6 +948,8 @@ mod tests {
                 }
             ));
             assert!(cancel_a.is_cancelled());
+            assert!(host.tabs.panes().iter().all(|pane| pane.is_empty()));
+            assert!(!host.history.in_workspace());
             assert_eq!(host.workspace_services.active_counts(&ws_default), (0, 0, 0));
 
             // Late completion from workspace A is dropped by generation guard.
@@ -1019,6 +967,10 @@ mod tests {
                 applied_fresh = true;
             }));
             assert!(applied_fresh);
+            assert!(!host.complete_workspace_task(&epoch_b, task_b, |_| panic!("duplicate")));
+            let (epoch, task, _) = host.begin_workspace_task();
+            host.shutdown_window_services();
+            assert!(!host.complete_workspace_task(&epoch, task, |_| panic!("closed window")));
         });
     }
 
@@ -1122,6 +1074,7 @@ mod tests {
         });
     }
 
+    #[cfg(all(feature = "req", feature = "review", feature = "apps"))]
     #[gpui::test]
     fn m5_batch_c_req_review_app_interop_via_command_bus_and_isolate_disabled_module(
         cx: &mut gpui::TestAppContext,
@@ -1191,6 +1144,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "vault")]
     #[gpui::test]
     fn m5_batch_d_feature_openers_and_command_isolation_work_without_host_enum(
         cx: &mut gpui::TestAppContext,

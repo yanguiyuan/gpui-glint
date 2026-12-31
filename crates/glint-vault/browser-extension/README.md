@@ -18,7 +18,7 @@ cargo run -p glint-vault --bin glint-vault-host -- --install egolite EXTENSION_I
 
 注册器将主机可执行文件复制到 `Glint Vault/native-host/`，生成浏览器配置，Windows 额外注册当前用户 HKCU 键，不需要管理员权限。仅允许指定的精确扩展 ID。移动扩展目录可能改变开发版 ID，需要重新注册；生产发布后应使用商店分配的稳定 ID。
 
-4. 启动 `cargo run -p glint-vault`，或打开 Glint API / Agent 的密码箱并解锁。
+4. 启动 `cargo run -p glint-workbench --no-default-features --features edition-vault`，或打开 Glint API / Agent 的密码箱并解锁。
 5. 为账号条目填写完整网站地址，如 `https://example.com/login`。在该网站点击扩展，选择账号，再切到本机应用确认填充。
 
 也可点击账号旁的“复制密码”，在本机确认后手动粘贴。密码由本机应用直接写入系统剪贴板，不返回扩展；沿用密码箱的 30 秒清理和锁定清理机制（不会清除之后复制的其他内容）。此功能需要更新并重启 Glint Vault / API / Agent，再重新加载扩展。

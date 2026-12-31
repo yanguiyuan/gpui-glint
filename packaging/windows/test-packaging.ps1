@@ -14,7 +14,10 @@ if ($api.Stage -eq $workbench.Stage -or $api.Output -eq $workbench.Output -or $a
 if (($api.Defines -notcontains '/DAssociateMarkdown=0') -or ($workbench.Defines -notcontains '/DAssociateMarkdown=1')) {
     throw 'Only Glint Workbench should enable Markdown file association in the Windows installer.'
 }
+if ($api.BuildArgs -notmatch '--no-default-features --features edition-api' -or
+    $workbench.BuildArgs -match '--no-default-features|edition-api') { throw 'Wrong product feature set.' }
 foreach ($plan in @($api, $workbench)) {
+    if ($plan.BuildArgs -notmatch '-p glint-workbench --bin glint-workbench ') { throw 'Wrong Cargo binary.' }
     # Match the verbatim path used by agent terminal working directories on Windows.
     $extendedScript = if ($repo.StartsWith('\\')) {
         '\\?\UNC\' + $repo.Substring(2) + '\packaging\windows\build-windows.ps1'

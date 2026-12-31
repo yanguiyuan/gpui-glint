@@ -5,13 +5,13 @@
 //! resource URI never auto-executes SQL; execution happens strictly on explicit
 //! user action (`trigger_primary_action` / `Ctrl+Enter`).
 
-use glint_platform::item::{ItemHandle, ItemRegistry, SaveError};
+use glint_platform::item::{ItemHandle, ItemRegistry};
 use glint_platform::resource::{OpenTarget, OpenerRegistry, ResourceId, split_exact};
 use glint_platform::snapshot::SnapshotItem;
 use glint_platform::workspace::{ItemId, WorkspaceId};
 use gpui::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Task, Window, div, px, rgb,
+    ParentElement, Render, SharedString, Styled, Window, div, px, rgb,
 };
 
 pub const DB_QUERY_ITEM_TYPE: &str = "db.query";
@@ -337,11 +337,6 @@ impl ItemHandle for QueryItem {
         Some(self.view.read(cx).focus_handle())
     }
 
-    fn save(&self, cx: &mut App) -> Task<Result<(), SaveError>> {
-        self.draft.update(cx, |draft, _| draft.mark_saved());
-        Task::ready(Ok(()))
-    }
-
     fn snapshot(&self, cx: &App) -> Option<SnapshotItem> {
         let draft = self.draft.read(cx);
         Some(SnapshotItem {
@@ -526,11 +521,6 @@ impl ItemHandle for TableItem {
         Some(self.view.read(cx).focus_handle())
     }
 
-    fn save(&self, cx: &mut App) -> Task<Result<(), SaveError>> {
-        self.model.update(cx, |m, _| m.commit_edits());
-        Task::ready(Ok(()))
-    }
-
     fn snapshot(&self, cx: &App) -> Option<SnapshotItem> {
         let model = self.model.read(cx);
         Some(SnapshotItem {
@@ -602,8 +592,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn table_item_tracks_dirty_edits_save_and_snapshot(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
+    async fn table_item_retains_unsaved_edits_and_snapshot(cx: &mut gpui::TestAppContext) {
+        let item = cx.update(|cx| {
             let model = cx.new(|_| {
                 TableItemModel::new(WorkspaceId::new("demo").unwrap(), "pg-prod", "users")
             });
@@ -614,14 +604,18 @@ mod tests {
             model.update(cx, |m, _| m.record_pending_edit());
             assert!(item.is_dirty(cx));
 
-            let _ = item.save(cx);
-            assert!(!item.is_dirty(cx));
-
             let snapshot = item.snapshot(cx).expect("table snapshot");
             assert_eq!(
                 snapshot.uri,
                 "glint://db/workspaces/demo/connections/pg-prod/tables/users"
             );
+            item
         });
+        let result = cx.update(|cx| item.save(cx)).await;
+        assert!(matches!(
+            result,
+            Err(glint_platform::item::SaveError::Rejected(_))
+        ));
+        cx.update(|cx| assert!(item.is_dirty(cx)));
     }
 }

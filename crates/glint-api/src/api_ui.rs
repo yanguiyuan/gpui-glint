@@ -49,10 +49,19 @@ pub struct ApiHistorySummary {
     pub time: String,
 }
 
+type WorkspaceGuard = Box<dyn Fn(&App) -> Result<(), String>>;
+
+/// Host-owned lifecycle rules survive replacement of the API workspace.
+pub(super) struct HostPolicy {
+    pub(super) workspace_guard: Option<WorkspaceGuard>,
+    owns_vault: bool,
+}
+
 /// API feature shared by the desktop host and standalone client.
 pub struct ApiView {
     pub(super) workspace: crate::workspace_service::ApiWorkspace,
     pub(super) page: crate::Page,
+    pub(super) host_policy: HostPolicy,
     pub(super) host_shell: Option<gpui_glint::components::ShellRenderer>,
     pub(super) plugin_host: Entity<glint_plugin_host::PluginHost>,
     pub(super) plugin_workspace: Entity<glint_plugin_host::PluginWorkspace>,
@@ -73,7 +82,6 @@ pub struct ApiView {
     pub(super) preferred_dark_theme: ThemePreset,
 
     pub(super) vault: glint_platform::vault::VaultHandle,
-    pub(super) host_owns_vault: bool,
     pub(super) current_collection: usize,
     pub(super) current_directory: String,
     pub(super) sidebar_width: f32,
@@ -591,6 +599,10 @@ impl ApiView {
             request_editors: Default::default(),
             request_binding: None,
             toasts: cx.new(|_| ToastHost::new()),
+            host_policy: HostPolicy {
+                workspace_guard: None,
+                owns_vault: host_owns_vault,
+            },
             host_shell: None,
             plugin_host,
             plugin_workspace,
@@ -605,7 +617,6 @@ impl ApiView {
             preferred_light_theme: ThemePreset::DEFAULT_LIGHT,
             preferred_dark_theme: ThemePreset::DEFAULT_DARK,
 
-            host_owns_vault,
             vault,
             current_collection: 0,
             directory_settings: None,
@@ -933,7 +944,7 @@ impl ApiView {
                 this.sync_theme_state(cx);
             }));
         this.subscriptions.push(cx.observe_self(|this, cx| {
-            if !this.host_owns_vault {
+            if !this.host_policy.owns_vault {
                 this.vault.set_visible(this.page == crate::Page::Vault, cx);
             }
         }));
@@ -941,7 +952,7 @@ impl ApiView {
             let weak_self = cx.weak_entity();
             if let Some(sub) = this.vault.subscribe_navigation(cx, move |cx| {
                 let _ = weak_self.update(cx, |this, cx| {
-                    if !this.host_owns_vault {
+                    if !this.host_policy.owns_vault {
                         this.page = crate::Page::Vault;
                         cx.notify();
                     }
