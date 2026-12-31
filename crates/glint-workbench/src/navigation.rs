@@ -1,3 +1,5 @@
+pub(crate) use crate::application::MODULES;
+use crate::application::ModuleDescriptor;
 use gpui::{Context, EventEmitter, ScrollHandle, Window, prelude::*};
 use gpui_glint::components::Icon;
 use std::collections::HashSet;
@@ -7,6 +9,7 @@ pub enum ModuleKind {
     Agent,
     Api,
     Db,
+    #[cfg(feature = "markdown")]
     Markdown,
     Requirements,
     Review,
@@ -15,91 +18,6 @@ pub enum ModuleKind {
     Plugins,
     Settings,
 }
-
-/// One entry per independently mountable workspace. Agent/API have multiple
-/// navigation pages but each shares a single entity and popout window.
-#[derive(Clone, Copy, Debug)]
-pub struct ModuleDescriptor {
-    pub home: Route,
-    pub split_fallback: Route,
-    window_title: Option<&'static str>,
-    register: fn(&mut glint_platform::FeatureRegistry<Route>),
-    pub(super) mount: fn(&mut crate::Workbench, &mut Context<crate::Workbench>) -> gpui::AnyView,
-}
-
-// Also defines the fallback order after moving a module to a separate window.
-pub const MODULES: &[ModuleDescriptor] = &[
-    ModuleDescriptor {
-        home: Route::Agent(glint_agent::Page::Chat),
-        split_fallback: Route::Db,
-        window_title: Some("Agent"),
-        register: |registry| registry.register(glint_agent::NAVIGATION, Route::Agent),
-        mount: |host, _cx| host.agent.clone().into(),
-    },
-    ModuleDescriptor {
-        home: Route::Api(glint_api::Page::Requests),
-        split_fallback: Route::Agent(glint_agent::Page::Projects),
-        window_title: Some("API 工作台"),
-        register: |registry| registry.register(glint_api::NAVIGATION, Route::Api),
-        mount: |host, _cx| host.api.clone().into(),
-    },
-    ModuleDescriptor {
-        home: Route::Db,
-        split_fallback: Route::Agent(glint_agent::Page::Projects),
-        window_title: None,
-        register: |registry| registry.register(glint_db::NAVIGATION, |_| Route::Db),
-        mount: |host, cx| host.ensure_db(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Markdown,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(glint_mdeditor::NAVIGATION, |_| Route::Markdown),
-        mount: |host, cx| host.ensure_markdown(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Requirements,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(glint_req::NAVIGATION, |_| Route::Requirements),
-        mount: |host, cx| host.ensure_req(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Review,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(glint_review::NAVIGATION, |_| Route::Review),
-        mount: |host, cx| host.ensure_review(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Web,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(glint_web::NAVIGATION, |_| Route::Web),
-        mount: |host, cx| host.ensure_web(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Apps,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(glint_app::NAVIGATION, |_| Route::Apps),
-        mount: |host, cx| host.ensure_apps(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Plugins,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(&[PLUGINS], std::convert::identity),
-        mount: |host, cx| host.ensure_plugins(cx).into(),
-    },
-    ModuleDescriptor {
-        home: Route::Settings,
-        split_fallback: Route::Agent(glint_agent::Page::Chat),
-        window_title: None,
-        register: |registry| registry.register(&[SETTINGS], std::convert::identity),
-        mount: |host, cx| host.ensure_settings(cx).into(),
-    },
-];
 
 impl ModuleKind {
     pub fn descriptor(self) -> &'static ModuleDescriptor {
@@ -129,6 +47,7 @@ pub enum Route {
     Api(glint_api::Page),
     Agent(glint_agent::Page),
     Db,
+    #[cfg(feature = "markdown")]
     Markdown,
     Requirements,
     Review,
@@ -158,6 +77,7 @@ impl Route {
             Self::Agent(_) => ModuleKind::Agent,
             Self::Api(_) => ModuleKind::Api,
             Self::Db => ModuleKind::Db,
+            #[cfg(feature = "markdown")]
             Self::Markdown => ModuleKind::Markdown,
             Self::Requirements => ModuleKind::Requirements,
             Self::Review => ModuleKind::Review,
@@ -190,38 +110,9 @@ impl std::ops::Deref for NavEntry {
     }
 }
 
-const PLUGINS: glint_platform::NavEntry<Route> = glint_platform::NavEntry {
-    id: "nav-plugins",
-    icon: Icon::Puzzle,
-    title: "插件管理",
-    keywords: "plugins extensions registry marketplace 插件 扩展",
-    shortcut_slot: Some(9),
-    route: Route::Plugins,
-    saved_id: "plugins",
-    order: 190,
-    toggleable: true,
-};
-
-const SETTINGS: glint_platform::NavEntry<Route> = glint_platform::NavEntry {
-    id: "nav-settings",
-    icon: Icon::Settings,
-    title: "设置",
-    keywords: "settings preferences config provider theme code review 审查 设置 偏好 模型 主题",
-    shortcut_slot: None,
-    route: Route::Settings,
-    saved_id: "settings",
-    order: 200,
-    toggleable: false,
-};
-
 pub fn nav_entries() -> &'static [NavEntry] {
     static ENTRIES: std::sync::LazyLock<Vec<NavEntry>> = std::sync::LazyLock::new(|| {
-        let mut registry = glint_platform::FeatureRegistry::new();
-        for module in MODULES {
-            (module.register)(&mut registry);
-        }
-        registry
-            .finish()
+        glint_platform::collect_navigation(MODULES, Route::module)
             .expect("invalid built-in navigation")
             .into_iter()
             .map(|page| {
@@ -504,6 +395,7 @@ mod tests {
                 "api:history",
                 "api:mcp",
                 "db",
+                #[cfg(feature = "markdown")]
                 "markdown",
                 "requirements",
                 "review",
@@ -525,6 +417,7 @@ mod tests {
                 (2, "agent:projects"),
                 (3, "api:requests"),
                 (4, "db"),
+                #[cfg(feature = "markdown")]
                 (5, "markdown"),
                 (6, "requirements"),
                 (7, "web"),
@@ -677,6 +570,7 @@ mod tests {
                 Action::Navigate(Route::Api(glint_api::Page::Mcp)),
             ),
             ("nav-db", Action::Navigate(Route::Db)),
+            #[cfg(feature = "markdown")]
             ("nav-markdown", Action::Navigate(Route::Markdown)),
             ("nav-req", Action::Navigate(Route::Requirements)),
             ("nav-review", Action::Navigate(Route::Review)),
@@ -747,11 +641,15 @@ mod tests {
     }
 
     #[test]
-    fn git_log_and_mcp_use_distinct_icons_and_slots_cover_one_through_nine() {
+    fn git_log_and_mcp_use_distinct_icons_and_enabled_slots_are_stable() {
         let mcp = nav_entries().iter().find(|e| e.id == "nav-mcp").unwrap();
         assert_ne!(mcp.icon, Icon::GitBranch);
         for slot in 1..=9 {
-            assert!(route_for_slot(slot).is_some(), "missing slot {slot}");
+            assert_eq!(
+                route_for_slot(slot).is_some(),
+                slot != 5 || cfg!(feature = "markdown"),
+                "slot {slot}"
+            );
         }
         assert!(route_for_slot(10).is_none());
         assert!(!is_toggleable_nav_id("nav-agent"));

@@ -28,25 +28,12 @@ pub(super) struct WorkbenchHost {
 
 impl WorkbenchHost {
     fn spawn_boot(window: &mut Window, cx: &mut Context<Self>) -> gpui::Task<()> {
-        let api_task = cx
-            .background_executor()
-            .spawn(async { glint_api::preload_workbench() });
-        let agent_task = cx
-            .background_executor()
-            .spawn(async { glint_agent::preload_workspace() });
-        let plugin_task = cx.background_executor().spawn(async {
-            glint_plugin_host::preload(
-                glint_api::bundled_plugins(),
-                std::sync::Arc::new(glint_api::validate_plugin_manifest),
-            )
-        });
+        let preload = application::preload(cx);
         let weak = cx.entity().downgrade();
         window.spawn(cx, async move |cx| {
-            let preloaded_api = api_task.await;
-            let preloaded_agent = agent_task.await;
-            let preloaded_plugins = plugin_task.await;
+            let result = preload.await;
             let _ = weak.update_in(cx, |host, window, cx| {
-                host.finish_boot(preloaded_api, preloaded_agent, preloaded_plugins, window, cx);
+                host.finish_boot(result, window, cx);
             });
         })
     }
@@ -84,9 +71,7 @@ impl WorkbenchHost {
 
     fn finish_boot(
         &mut self,
-        preloaded_api: Result<glint_api::PreloadedWorkbench, String>,
-        preloaded_agent: glint_agent::PreloadedAgent,
-        preloaded_plugins: Result<glint_plugin_host::PreloadedPluginHost, String>,
+        result: Result<application::Preloaded, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -97,47 +82,18 @@ impl WorkbenchHost {
             } => (*theme, std::mem::take(pending_md_files)),
             _ => return,
         };
-        let preloaded_api = match preloaded_api {
-            Ok(api) => api,
+        let preloaded = match result {
+            Ok(preloaded) => preloaded,
             Err(message) => {
                 self.state = WorkbenchState::Failed { theme, message };
                 cx.notify();
                 return;
             }
         };
-        let preloaded_plugins = match preloaded_plugins {
-            Ok(plugins) => plugins,
-            Err(message) => {
-                self.state = WorkbenchState::Failed { theme, message };
-                cx.notify();
-                return;
-            }
-        };
-        let initial_route = self
-            .saved_state
-            .last_route
-            .as_deref()
-            .and_then(state::route_from_id)
-            .unwrap_or(Route::Agent(glint_agent::Page::Chat));
-        let initial_secondary = self
-            .saved_state
-            .secondary_route
-            .as_deref()
-            .and_then(state::route_from_id)
-            .filter(|sec| sec.module() != initial_route.module());
-        let saved_state = self.saved_state.clone();
-        let app = cx.new(|cx| {
-            Workbench::from_preloaded(
-                preloaded_api,
-                preloaded_agent,
-                preloaded_plugins,
-                saved_state,
-                window,
-                cx,
-            )
-        });
+        let (initial_route, initial_secondary) = self.saved_state.restore_routes();
+        let app = preloaded.mount(self.saved_state.clone(), window, cx);
         app.update(cx, |app, cx| {
-            if !pending_md_files.is_empty() {
+            if cfg!(feature = "markdown") && !pending_md_files.is_empty() {
                 app.open_markdown_files(pending_md_files, window, cx);
             } else {
                 app.dispatch(Action::Navigate(initial_route), window, cx);
@@ -187,10 +143,13 @@ impl WorkbenchHost {
         });
         let api = app.read(cx).api.clone();
         api.update(cx, |api, cx| api.flush(cx));
-        let markdown = app.read(cx).markdown.clone();
-        markdown
-            .as_ref()
-            .is_none_or(|md| md.update(cx, |md, cx| md.flush(cx)))
+        #[cfg(feature = "markdown")]
+        {
+            let markdown = app.read(cx).markdown.clone();
+            markdown.as_ref().is_none_or(|md| md.update(cx, |md, cx| md.flush(cx)))
+        }
+        #[cfg(not(feature = "markdown"))]
+        true
     }
 
     #[cfg(target_os = "macos")]

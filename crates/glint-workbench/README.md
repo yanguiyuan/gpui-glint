@@ -12,7 +12,18 @@ make dev
 
 Windows 会先加载 Visual Studio x64 C++ 工具链，再运行 `cargo run -p glint-workbench`。
 
-默认启用 API 的原生 HTML 预览；不需要时可用 `--no-default-features` 构建。
+## 可选功能
+
+默认启用 WebView 与 Markdown 编辑器。Windows 下先加载 `. .\packaging\windows\msvc.ps1`。
+
+| 构建 | 命令 |
+| --- | --- |
+| 完整版 | `cargo build --locked -p glint-workbench` |
+| 仅关闭 Markdown 编辑器 | `cargo build --locked -p glint-workbench --no-default-features --features webview` |
+| 仅关闭原生 WebView | `cargo build --locked -p glint-workbench --no-default-features --features markdown` |
+| 同时关闭两项 | `cargo build --locked -p glint-workbench --no-default-features` |
+
+关闭 Markdown 编辑器后，快捷键 5 留空，其他页面编号不变。命令行拒绝文件参数和关联操作，空参数仍可唤醒已有窗口。精简版首次读取完整版布局，之后保存到 `workbench-state-no-markdown.json`，不会覆盖完整版的 `workbench-state.json`。此开关只裁剪独立编辑器，其他功能中的 Markdown 渲染仍可用。
 
 ## macOS 安装包
 

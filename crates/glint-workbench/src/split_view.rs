@@ -201,8 +201,9 @@ impl Workbench {
             Route::Db => {
                 self.ensure_db(cx);
             }
+            #[cfg(feature = "markdown")]
             Route::Markdown => {
-                let focus = self.ensure_markdown(cx).read(cx).focus.clone();
+                let focus = application::markdown::ensure(self, cx).read(cx).focus.clone();
                 window.focus(&focus, cx);
             }
             Route::Requirements => {

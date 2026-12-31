@@ -2,7 +2,7 @@
 
 [架构全景](glint-platform.md) · [工程规范](architecture.md) · [模块内部重构清单](refactoring-todo.md) · [配置与服务生命周期](architecture-modularization.md)
 
-**基线**　2026-12-31，`glint-platform-arch` 工作区。M0 已迁入代码，M1 是下一批开发任务。以下按验收结果推进，尚未排定发布日期。勾选表示已有代码或验证记录。表内的接口名和包名是目标设计，允许在开发时调整。
+**基线**　2026-12-31，`glint-platform-arch` 工作区。M0 已迁入代码，M1 正在进行。以下按验收结果推进，尚未排定发布日期。勾选表示已有代码或验证记录。表内的接口名和包名是目标设计，允许在开发时调整。
 
 **首版交付目标**　用户在同一工作区打开 Markdown 和 API 请求，把请求移到右栏，在左侧访问集合并在底部使用终端。重启恢复布局，关闭未保存请求时可以取消。开发者可以通过装配层关闭一个可选模块，旧工作区仍能打开。
 
@@ -28,7 +28,7 @@ flowchart TD
 | 阶段 | 状态 | 阶段结束时可以演示的行为 |
 | --- | --- | --- |
 | M0 | 已迁入，原生窗口待手验 | 原有 20 个页面可导航，双栏和旧布局仍可用 |
-| M1 | 下一步 | 关闭 Markdown 模块后宿主可编译启动，旧布局可打开 |
+| M1 | 进行中 | 关闭 Markdown 模块后宿主可编译启动，旧布局可打开 |
 | M2 | 待开发 | 通过资源标识定位文件和请求，切换工作区不串写结果 |
 | M3 | 待开发 | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
 | H | M1 后可并行 | 同一请求经 GUI 与无界面入口得到等价结果 |
@@ -39,7 +39,7 @@ flowchart TD
 ## 2. M0 已有基础与缺口
 
 - [x] [平台导航契约](../crates/glint-platform/src/lib.rs) 校验路由、导航 ID、保存 ID 和快捷键冲突。
-- [x] [模块描述表](../crates/glint-workbench/src/navigation.rs) 统一 8 个业务模块及插件、设置的导航注册和挂载工厂。
+- [x] [模块描述表](../crates/glint-workbench/src/application.rs) 统一 8 个业务模块及插件、设置的导航注册和挂载工厂。
 - [x] [命令注册表](../crates/glint-platform/src/command.rs) 与[命令面板](../crates/glint-workbench/src/switcher.rs) 共享动作，覆盖导航和 11 条宿主命令。
 - [x] [双栏模型](../crates/glint-platform/src/panes.rs) 管理历史、比例与交换，保留[旧状态文件](../crates/glint-workbench/src/state.rs)。
 - [x] [ApiView](../crates/glint-api/src/api_ui.rs) 保留旧类型别名。[WebHostState](../crates/glint-web/src/hosting.rs) 统一主窗、独立窗口及遮挡语义。
@@ -50,7 +50,7 @@ flowchart TD
 
 **尚存耦合**　工作台的 Cargo 依赖仍列出业务包。`Route`、`ModuleKind`、`ModuleDescriptor::mount` 仍引用具体实现。`ApiView` 集中持有部分请求、工作区和插件状态。当前 PaneGroup 仅有主副栏，导航历史也不能替代 Tab 模型。以上分别由 M1、M2、M3 和 M4 收敛。
 
-## 3. M1 下一批可独立评审的变更
+## 3. M1 装配与契约分离
 
 | 顺序 | 代码入口 | 交付物 | 验收与回退 |
 | --- | --- | --- | --- |
@@ -59,6 +59,15 @@ flowchart TD
 | 1.3 统一贡献类型 | [glint-platform](../crates/glint-platform/src/lib.rs) | FeatureId、工厂上下文、命令作用域、撤销句柄和注册错误 | 工厂签名不包含具体 Workbench。重复 ID 在创建窗口前报错。旧导航经适配器接入 |
 | 1.4 Markdown 试点 | [glint-mdeditor](../crates/glint-mdeditor/src/lib.rs)、[cli_open.rs](../crates/glint-workbench/src/cli_open.rs) | 将导航、外部打开和挂载放入 Markdown 贡献，增加可选编译开关 | 启用时双击文件可打开。禁用时不编译 Markdown，旧布局有可恢复提示。可切回旧工厂 |
 | 1.5 收紧依赖检查 | [xtask](../xtask/src/main.rs) 与 CI | 分别检查宿主核心、应用入口和可选模块依赖，覆盖完整与精简构建 | 新增示例模块仅改装配清单与自身 crate。禁止通过扩大豁免消除失败 |
+
+### 本阶段交付记录
+
+- [x] 旧布局样本覆盖别名、同模块双栏、缺失页面、隐藏项和快捷键空位。禁用模块后，启动优先恢复可用副栏，精简版独立保存布局。
+- [x] [应用装配入口](../crates/glint-workbench/src/application.rs) 统一启动、模块清单、预加载与窗口创建，保留二进制名称。启动视图只处理加载结果、重试和恢复。
+- [x] [平台描述符](../crates/glint-platform/src/lib.rs) 在挂载前校验功能 ID、页面归属、首页、分屏回退目标和导航冲突。
+- [x] [Markdown 适配器](../crates/glint-workbench/src/application/markdown.rs) 集中声明入口、挂载编辑器和打开外部文件。CI 对关闭 Markdown 的构建执行测试并检查依赖树。
+- [ ] 实机验证默认版文件关联与精简版恢复提示。现有安装包仍面向默认版。
+- [ ] 将挂载回调收窄为服务与事件接口，解除工作台核心对具体业务实体的依赖。补充空工作台挂载、贡献撤销和独立核心依赖检查。
 
 具体业务模块完全移出核心要等 M5。M1 先把新核心和兼容适配层分开。Cargo 依赖按包生效，若核心和二进制仍同包，必须先把核心提取成独立包，才能用依赖图证明隔离。
 
@@ -139,5 +148,5 @@ flowchart TD
 - [ ] 比较冷启动到首个可交互窗口、首次打开工具、恢复工作区、空闲内存和关闭后残留任务数。使用相同机器、构建配置与示例数据，先记录基线，再决定性能阈值。
 - [ ] 更新本页勾选状态、变更提交、兼容样本和回退入口。模块内部拆分记入[现有清单](refactoring-todo.md)，避免重复统计。
 
-下一次评审从 **1.1 兼容性样本** 和 **1.2 装配边界** 开始。H 可先准备本地模拟测试，等待 M1 的服务注入边界确定后再迁移执行代码。
+下一次评审重点是 **1.2 的可注入宿主** 与 **1.3 的窄工厂接口**。H 可先准备本地模拟测试，等待 M1 的服务注入边界确定后再迁移执行代码。
 

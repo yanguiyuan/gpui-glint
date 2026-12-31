@@ -24,10 +24,23 @@ pub struct WorkbenchStateFile {
     pub hidden_nav_ids: Vec<String>,
 }
 
-pub fn state_path() -> PathBuf {
-    crate::cli_open::app_data_dir().join("workbench-state.json")
+fn state_path(dir: &Path) -> PathBuf {
+    let name = if cfg!(feature = "markdown") {
+        "workbench-state.json"
+    } else {
+        "workbench-state-no-markdown.json"
+    };
+    dir.join(name)
 }
 
+// Seed a reduced build from the full layout once. Never overwrite the full layout.
+fn load_layout(dir: &Path) -> WorkbenchStateFile {
+    let path = state_path(dir);
+    if !cfg!(feature = "markdown") && !path.exists() {
+        return load_from(&dir.join("workbench-state.json"));
+    }
+    load_from(&path)
+}
 pub fn load_from(path: &Path) -> WorkbenchStateFile {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
@@ -49,7 +62,7 @@ pub fn load_from(path: &Path) -> WorkbenchStateFile {
 }
 
 pub fn load() -> WorkbenchStateFile {
-    load_from(&state_path())
+    load_layout(&crate::cli_open::app_data_dir())
 }
 
 pub fn save_to(path: &Path, state: &WorkbenchStateFile) {
@@ -63,7 +76,7 @@ pub fn save_to(path: &Path, state: &WorkbenchStateFile) {
         tracing::warn!(path = %parent.display(), error = %err, "failed to create workbench state directory");
         return;
     }
-    let tmp = path.with_file_name("workbench-state.json.tmp");
+    let tmp = path.with_extension("json.tmp");
     if let Err(err) = std::fs::write(&tmp, encoded.as_bytes()) {
         tracing::warn!(path = %tmp.display(), error = %err, "failed to write temp workbench state");
         return;
@@ -77,10 +90,22 @@ pub fn save_to(path: &Path, state: &WorkbenchStateFile) {
 }
 
 pub fn save(state: &WorkbenchStateFile) {
-    save_to(&state_path(), state);
+    save_to(&state_path(&crate::cli_open::app_data_dir()), state);
 }
 
 impl WorkbenchStateFile {
+    pub fn restore_routes(&self) -> (Route, Option<Route>) {
+        let primary = self.last_route.as_deref().and_then(route_from_id);
+        let secondary = self.secondary_route.as_deref().and_then(route_from_id);
+        let active = primary
+            .or(secondary)
+            .unwrap_or(Route::Agent(glint_agent::Page::Chat));
+        (
+            active,
+            secondary.filter(|other| other.module() != active.module()),
+        )
+    }
+
     pub fn clamped_size(&self) -> (f32, f32) {
         let width = self
             .window_width
@@ -170,6 +195,60 @@ mod tests {
     }
 
     #[test]
+    fn old_layout_resolves_aliases_and_never_mounts_a_module_twice() {
+        let layout = |primary: &str, secondary: &str| {
+            WorkbenchStateFile {
+                last_route: Some(primary.into()),
+                secondary_route: Some(secondary.into()),
+                ..Default::default()
+            }
+            .restore_routes()
+        };
+        let chat = Route::Agent(glint_agent::Page::Chat);
+        let requests = Route::Api(glint_api::Page::Requests);
+        assert_eq!(
+            layout("agent:settings", "api:plugins"),
+            (Route::Settings, Some(Route::Plugins))
+        );
+        assert_eq!(layout("api:requests", "api:history"), (requests, None));
+        assert_eq!(layout("missing", "db"), (Route::Db, None));
+        assert_eq!(layout("db", "missing"), (Route::Db, None));
+        assert_eq!(layout("missing", "other"), (chat, None));
+    }
+
+    #[test]
+    fn full_layout_survives_a_reduced_build() {
+        let full = temp_state_path("optional-module");
+        let dir = full.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let original = r#"{"last_route":"markdown","secondary_route":"db","split_ratio":0.61,"hidden_nav_ids":["nav-markdown","nav-req"]}"#;
+        std::fs::write(&full, original).unwrap();
+        let saved = load_layout(dir);
+        assert_eq!(saved.split_ratio, Some(0.61));
+        assert_eq!(saved.hidden_nav_ids, ["nav-markdown", "nav-req"]);
+        #[cfg(feature = "markdown")]
+        {
+            assert_eq!(state_path(dir), full);
+            assert_eq!(saved.restore_routes(), (Route::Markdown, Some(Route::Db)));
+        }
+        #[cfg(not(feature = "markdown"))]
+        {
+            assert_eq!(saved.restore_routes(), (Route::Db, None));
+            assert_eq!(route_from_id("markdown"), None);
+            let compact = WorkbenchStateFile {
+                last_route: Some("review".into()),
+                ..Default::default()
+            };
+            save_to(&state_path(dir), &compact);
+            assert_eq!(load_layout(dir), compact);
+            assert_eq!(std::fs::read_to_string(&full).unwrap(), original);
+            std::fs::remove_file(state_path(dir)).unwrap();
+        }
+        std::fs::remove_file(&full).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn round_trips_state_file_and_handles_corrupted_json() {
         let path = temp_state_path("roundtrip");
         let original = WorkbenchStateFile {
@@ -231,6 +310,7 @@ mod tests {
             (Route::Api(Api::Vault), "api:vault"),
             (Route::Plugins, "plugins"),
             (Route::Db, "db"),
+            #[cfg(feature = "markdown")]
             (Route::Markdown, "markdown"),
             (Route::Requirements, "requirements"),
             (Route::Review, "review"),

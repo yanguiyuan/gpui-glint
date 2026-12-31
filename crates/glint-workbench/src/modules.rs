@@ -172,64 +172,6 @@ impl Workbench {
         db
     }
 
-    pub(super) fn ensure_markdown(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<glint_mdeditor::MarkdownWorkspace> {
-        if let Some(markdown) = &self.markdown {
-            return markdown.clone();
-        }
-        let workbench = cx.entity().downgrade();
-        let agent_handle = self.agent.clone();
-        let toc_style = self.toc_style;
-        let content_width = self.content_width;
-        let shell = self.make_module_shell(ModuleKind::Markdown, cx);
-        let markdown = cx.new(|cx| {
-            let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(shell, cx);
-            markdown.set_host_toc_style(toc_style, cx);
-            markdown.set_host_content_width(content_width, cx);
-            markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
-                let _ = workbench.update(cx, |this, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                        window,
-                        cx,
-                    );
-                });
-                agent_handle.update(cx, |agent, cx| {
-                    agent.attach_document_context(&title, &content, window, cx);
-                });
-            }));
-            #[cfg(target_os = "windows")]
-            markdown.set_register_default_app(std::rc::Rc::new(|_, _| {
-                match md_association::register_current_exe(true)? {
-                    md_association::RegisterOutcome::Registered => {
-                        Ok("已将 Glint Workbench 绑定为 .md / .markdown 默认打开方式".to_owned())
-                    }
-                    md_association::RegisterOutcome::RegisteredNeedsUserChoice => Ok(
-                        "已注册 .md 文件关联，请在打开的 Windows 默认应用设置中确认设为默认"
-                            .to_owned(),
-                    ),
-                }
-            }));
-            markdown
-        });
-        let sub = cx.observe(&markdown, |this, _, cx| {
-            if let Some(markdown) = &this.markdown {
-                let content_width = markdown.read(cx).host_content_width();
-                if content_width != this.content_width {
-                    this.content_width = content_width;
-                    this.agent
-                        .update(cx, |agent, cx| agent.set_host_content_width(content_width, cx));
-                    cx.notify();
-                }
-            }
-        });
-        self._subscriptions.push(sub);
-        self.markdown = Some(markdown.clone());
-        markdown
-    }
-
     pub(super) fn ensure_req(&mut self, cx: &mut Context<Self>) -> Entity<glint_req::ReqWorkspace> {
         if let Some(req) = &self.req {
             return req.clone();
@@ -967,17 +909,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(not(feature = "markdown"))]
         if !paths.is_empty() {
-            self.deactivate_leaving_route(Route::Markdown, window, cx);
-            self.set_route_and_persist(Route::Markdown, true, cx);
-            let markdown = self.ensure_markdown(cx);
-            for path in paths {
-                glint_mdeditor::open_external(&markdown, path, cx);
-            }
-            let focus = markdown.read(cx).focus.clone();
-            window.focus(&focus, cx);
-            self.sync_navigation(cx);
-            cx.notify();
+            tracing::warn!("Markdown editor unavailable in this build");
+        }
+        #[cfg(feature = "markdown")]
+        if !paths.is_empty() {
+            application::markdown::open(self, paths, window, cx);
         }
         window.activate_window();
         cx.activate(true);

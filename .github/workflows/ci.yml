@@ -27,6 +27,15 @@ jobs:
       - run: cargo check -p gpui-glint --no-default-features --locked
       - run: cargo check -p gpui-glint --no-default-features --features markdown --locked
       - run: cargo check -p gpui-glint --no-default-features --features diff,html,temporal --locked
+      - name: Check workbench without Markdown
+        run: |
+          set -eo pipefail
+          cargo test --locked -p glint-workbench --no-default-features --features webview
+          deps=$(cargo tree --locked -p glint-workbench --no-default-features --features webview --edges normal --prefix none)
+          if grep -q '^glint-mdeditor ' <<< "$deps"; then
+            echo "Reduced workbench unexpectedly depends on glint-mdeditor"
+            exit 1
+          fi
       - run: cargo test --workspace --all-targets --all-features --locked
       - run: cargo doc --no-deps --all-features --locked
 

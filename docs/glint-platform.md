@@ -4,7 +4,7 @@
 
 **目标体验**　在同一个工作区中，从项目树打开源码，在右侧对照 HTTP 请求，在底部运行终端，从响应头跳转浏览器。切换焦点时快捷键跟随当前工具，重新打开工作区后恢复布局和草稿。新增一种工具时，开发者只需提供资源打开器、视图、命令和服务，复用现有窗口与布局能力。
 
-**当前进度**　`glint-platform-arch` 已接入静态导航注册、命令注册、双栏状态和 Web 宿主状态同步。工作台仍直接依赖内置模块。跨模块 Tab、可移动工具窗口、独立 HTTP 引擎和远程工作区是目标设计。下文的 Rust 片段均为接口草案，现有实现见[当前实现](#当前实现)与[路线图中的源码索引](glint-platform-roadmap.md)。
+**当前进度**　`glint-platform-arch` 已接入静态导航注册、命令注册、双栏状态和 Web 宿主状态同步。应用装配已独立到模块，Markdown 支持按需编译。工作台仍直接依赖内置模块。跨模块 Tab、可移动工具窗口、独立 HTTP 引擎和远程工作区是目标设计。下文的 Rust 片段均为接口草案，现有实现见[当前实现](#当前实现)与[路线图中的源码索引](glint-platform-roadmap.md)。
 
 ## 一、整体架构
 
@@ -130,7 +130,7 @@ flowchart TD
 
 ## 四、模块注册与启动
 
-当前 [FeatureRegistry](../crates/glint-platform/src/lib.rs) 收集导航页，[ModuleDescriptor](../crates/glint-workbench/src/navigation.rs) 负责注册与挂载。下一步将页面、Item、工具窗口、命令、资源打开器、设置与服务描述统一装配。注册阶段只收集元数据与工厂，首次使用时再建立重型实体、连接和进程。
+当前 [FeatureDescriptor 与 FeatureRegistry](../crates/glint-platform/src/lib.rs) 收集导航页，[ModuleDescriptor](../crates/glint-workbench/src/application.rs) 负责注册与挂载。下一步将页面、Item、工具窗口、命令、资源打开器、设置与服务描述统一装配。注册阶段只收集元数据与工厂，首次使用时再建立重型实体、连接和进程。
 
 ```rust
 // 目标接口草案，统一处理重复 ID、缺失依赖和不支持的版本。
@@ -409,7 +409,7 @@ pub enum ResourceLocation {
 
 ## 当前实现
 
-源码入口包括 [FeatureRegistry](../crates/glint-platform/src/lib.rs)、[CommandRegistry](../crates/glint-platform/src/command.rs)、[PaneGroup](../crates/glint-platform/src/panes.rs)、[宿主装配表](../crates/glint-workbench/src/navigation.rs) 和 [WebHostState](../crates/glint-web/src/hosting.rs)。
+源码入口包括 [FeatureRegistry](../crates/glint-platform/src/lib.rs)、[CommandRegistry](../crates/glint-platform/src/command.rs)、[PaneGroup](../crates/glint-platform/src/panes.rs)、[宿主装配表](../crates/glint-workbench/src/application.rs) 和 [WebHostState](../crates/glint-web/src/hosting.rs)。
 
 下图的箭头表示编译依赖。工作台二进制仍承担内置模块装配职责。
 
@@ -426,7 +426,7 @@ flowchart TD
 
 | 边界 | 本次落地 | 仍由宿主负责 |
 | --- | --- | --- |
-| 功能注册 | 8 个业务 crate 声明 18 个页面，宿主提供插件和设置页。FeatureRegistry 合并并校验 | Route、ModuleKind、模块工厂和导航分组 |
+| 功能注册 | 默认版的 8 个业务 crate 声明 18 个页面，宿主提供插件和设置页。FeatureRegistry 合并并校验 | Route、ModuleKind、模块工厂和导航分组 |
 | 命令 | CommandRegistry 关联命令元数据与动作，面板展示、查找共用同一份数据 | GPUI Action、快捷键上下文、执行及授权 |
 | 布局 | PaneGroup 管理主副栏、比例、交换和最多 40 步导航历史 | 模块能否同屏、窗口弹出、原生视图重挂载和持久化 |
 | API | ApiView 是可挂载根实体，保留 Workbench 兼容导出和独立启动入口 | 共享密码箱、插件页面和跨模块事件 |
@@ -438,14 +438,14 @@ flowchart TD
 
 1. 在所属 crate 的 feature.rs 或 navigation.rs 声明 `NavEntry<Page>`。单页模块使用 `NavEntry<()>`。参考 glint-api/src/navigation.rs 和 glint-db/src/feature.rs。
 2. 分配稳定 id 和 saved_id。前者用于侧栏隐藏状态和命令查找，后者用于窗口恢复。标题和关键词可本地化。order 决定排序，快捷键槽位仅允许 1 到 9 或空。注册表拒绝重复页面、标识或快捷键。
-3. 在 glint-workbench/src/navigation.rs 的 MODULES 中声明 ModuleDescriptor。register 将本地页面映射到 Route，mount 返回可挂载的 AnyView。新增整个模块时，还要注册模块首页、分屏回退页和激活逻辑。已有模块新增页面可复用原工厂。
+3. 在 glint-workbench/src/application.rs 的 MODULES 中声明 ModuleDescriptor。register 将本地页面映射到 Route，mount 返回可挂载的 AnyView。新增整个模块时，还要注册模块首页、分屏回退页和激活逻辑。已有模块新增页面可复用原工厂。
 4. 需要独立命令时，在 switcher.rs 注册命令和对应动作。可用性与权限由执行端根据焦点、工作区和调用者检查。面板能搜索到某条命令不意味着 MCP 可以执行它。
 5. 在模块和宿主两侧测试注册、页面恢复、命令分派以及同模块重复打开行为。避免在子视图 render 中读取宿主，状态用 setter 下发，事件通过 EventEmitter 上报。
 
 ### 布局与兼容性
 
-- state.rs 仍读写 workbench-state.json。保留 last_route、secondary_route、split_ratio、hidden_nav_ids 和旧页面 ID。agent:settings 与 api:plugins 解析到共享页，agent:vault 保留历史路由并共享密码箱导航项。
-- 未知主页面回退到 Agent 会话。启动时丢弃无法恢复或与主栏共用实体的副栏。比例缺省为 0.52，有效区间为 0.28 到 0.72。
+- 默认版仍读写 `workbench-state.json`。关闭 Markdown 时，首次从默认版布局恢复，随后独立读写 `workbench-state-no-markdown.json`。保留 last_route、secondary_route、split_ratio、hidden_nav_ids 和旧页面 ID。agent:settings 与 api:plugins 解析到共享页，agent:vault 保留历史路由并共享密码箱导航项。
+- 主页面不可用时优先提升可用副栏，两栏都不可用时回退到 Agent 会话。启动时丢弃无法恢复或与主栏共用实体的副栏。比例缺省为 0.52，有效区间为 0.28 到 0.72。
 - 当前按模块挂载单个 Entity，API 的请求和历史共享实例。Project 与 Agent 会话有专用组合模式。只有资源模型和视图身份拆开后，才能安全地让同一资源出现在多个 Pane。
 - WebView2 拥有独立子窗口。移交原生窗口前取消旧窗口待创建任务并隐藏子窗口，新窗口布局后再显示。主窗口菜单不遮挡已弹出的 Web 会话。Web 内部对话框仍需遮挡所在窗口的 WebView。
 

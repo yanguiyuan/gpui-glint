@@ -47,6 +47,11 @@ where
 }
 
 pub fn print_help() {
+    if !cfg!(feature = "markdown") {
+        println!("用法：glint-workbench [--help | --version]");
+        println!("此版本未启用 Markdown 编辑器。");
+        return;
+    }
     println!("用法：glint-workbench [选项] [Markdown 文件路径...]");
     println!("  不带参数时打开工作台；传入 .md / .markdown 路径时直接打开 Markdown 编辑器。");
     println!("  若工作台已在运行，会自动将文件转发到当前窗口并置前显示。");
@@ -238,7 +243,13 @@ pub fn start_ipc_listener(
                             .collect()
                     })
                     .unwrap_or_default();
-                let _ = thread_tx.send_blocking(paths);
+                if !cfg!(feature = "markdown") && !paths.is_empty() {
+                    let _ = (&stream).write_all(b"unsupported\n");
+                    continue;
+                }
+                if thread_tx.send_blocking(paths).is_err() {
+                    break;
+                }
                 let mut writer = stream;
                 let _ = writer.write_all(b"ok\n");
                 let _ = writer.flush();
@@ -357,9 +368,14 @@ mod tests {
         let endpoint = dir.join("ipc.json");
         let (guard, _tx, rx) = start_ipc_listener(endpoint.clone()).expect("start ipc");
         let target = PathBuf::from("/tmp/example.md");
-        assert!(try_forward_to_running(&endpoint, std::slice::from_ref(&target)));
-        let received = rx.recv_blocking().expect("receive forwarded paths");
-        assert_eq!(received, vec![target]);
+        let accepted = try_forward_to_running(&endpoint, std::slice::from_ref(&target));
+        assert_eq!(accepted, cfg!(feature = "markdown"));
+        if accepted {
+            assert_eq!(rx.recv_blocking().unwrap(), vec![target]);
+        }
+        // A second launch without files should still focus the existing window.
+        assert!(try_forward_to_running(&endpoint, &[]));
+        assert!(rx.recv_blocking().unwrap().is_empty());
         drop(guard);
         assert!(!endpoint.exists());
         let _ = std::fs::remove_dir_all(dir);

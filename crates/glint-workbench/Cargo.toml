@@ -8,7 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["webview"]
+default = ["webview", "markdown"]
+markdown = ["dep:glint-mdeditor"]
 webview = ["glint-api/webview", "glint-web/webview", "gpui-glint/webview"]
 
 [dependencies]
@@ -21,7 +22,7 @@ glint-api = { workspace = true, default-features = false }
 glint-plugin-host.workspace = true
 glint-agent.workspace = true
 glint-db.workspace = true
-glint-mdeditor.workspace = true
+glint-mdeditor = { workspace = true, optional = true }
 glint-req.workspace = true
 glint-review.workspace = true
 glint-web = { workspace = true, default-features = false }

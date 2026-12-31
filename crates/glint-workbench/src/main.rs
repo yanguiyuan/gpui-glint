@@ -5,11 +5,13 @@
 
 mod api_tools;
 mod app_icon;
+mod application;
 mod background_tasks_ui;
 mod boot;
 mod cli_open;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod desktop_adapter;
+#[cfg(feature = "markdown")]
 mod md_association;
 mod modules;
 mod navigation;
@@ -81,6 +83,7 @@ fn bind_workbench_keys(cx: &mut App) {
         KeyBinding::new(&format!("{slot_mod}-2"), SwitchSlot2, None),
         KeyBinding::new(&format!("{slot_mod}-3"), SwitchSlot3, None),
         KeyBinding::new(&format!("{slot_mod}-4"), SwitchSlot4, None),
+        #[cfg(feature = "markdown")]
         KeyBinding::new(&format!("{slot_mod}-5"), SwitchSlot5, None),
         KeyBinding::new(&format!("{slot_mod}-6"), SwitchSlot6, None),
         KeyBinding::new(&format!("{slot_mod}-7"), SwitchSlot7, None),
@@ -98,7 +101,8 @@ pub(crate) struct Workbench {
     api: Entity<glint_api::ApiView>,
     agent: Entity<glint_agent::AgentWorkspace>,
     db: Option<Entity<glint_db::DbWorkspace>>,
-    markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
+    #[cfg(feature = "markdown")]
+    markdown: Option<Entity<application::markdown::MarkdownWorkspace>>,
     req: Option<Entity<glint_req::ReqWorkspace>>,
     review: Option<Entity<glint_review::ReviewWorkspace>>,
     review_settings: Option<Entity<glint_review::ReviewSettingsView>>,
@@ -378,12 +382,14 @@ impl Workbench {
                     this.terminal_running = terminal_running;
                     if toc_style != this.toc_style {
                         this.toc_style = toc_style;
+                        #[cfg(feature = "markdown")]
                         if let Some(markdown) = &this.markdown {
                             markdown.update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
                         }
                     }
                     if content_width != this.content_width {
                         this.content_width = content_width;
+                        #[cfg(feature = "markdown")]
                         if let Some(markdown) = &this.markdown {
                             markdown
                                 .update(cx, |md, cx| md.set_host_content_width(content_width, cx));
@@ -400,6 +406,7 @@ impl Workbench {
             api,
             agent,
             db: None,
+            #[cfg(feature = "markdown")]
             markdown: None,
             req: None,
             review: None,
@@ -592,181 +599,7 @@ impl Render for Workbench {
 
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--glint-code-mode-worker") {
-        glint_agent::run_code_mode_worker();
-        return;
-    }
-    if glint_api::handle_background_command() {
-        return;
-    }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let initial_md_files = match cli_open::parse_cli_args(std::env::args(), &cwd) {
-        cli_open::CliAction::Help => {
-            cli_open::print_help();
-            return;
-        }
-        cli_open::CliAction::Version => {
-            println!("Glint Workbench {}", env!("CARGO_PKG_VERSION"));
-            return;
-        }
-        cli_open::CliAction::RegisterMd => {
-            match md_association::register_current_exe(true) {
-                Ok(md_association::RegisterOutcome::Registered) => {
-                    println!("已将 Glint Workbench 注册为 .md / .markdown 默认打开方式。");
-                }
-                Ok(md_association::RegisterOutcome::RegisteredNeedsUserChoice) => {
-                    println!(
-                        "已注册 Glint Workbench 文件关联，已打开 Windows 默认应用设置以便确认 .md 默认程序。"
-                    );
-                }
-                Err(err) => {
-                    eprintln!("{err}");
-                    std::process::exit(1);
-                }
-            }
-            return;
-        }
-        cli_open::CliAction::UnregisterMd => {
-            if let Err(err) = md_association::unregister_current_exe() {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-            println!("已取消 Glint Workbench 的 .md / .markdown 文件关联。");
-            return;
-        }
-        cli_open::CliAction::Launch { markdown_files } => markdown_files,
-    };
-
-    #[cfg(all(target_os = "windows", feature = "webview"))]
-    if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
-        unsafe {
-            std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
-        }
-    }
-
-    glint_runtime::logging::init("glint-workbench");
-    let ipc_endpoint = cli_open::ipc_endpoint_path();
-    let _instance = match glint_api::workbench_guard() {
-        Ok(Some(guard)) => guard,
-        Ok(None) => {
-            if cli_open::try_forward_to_running(&ipc_endpoint, &initial_md_files) {
-                return;
-            }
-            tracing::warn!("api workspace lock already held by another instance");
-            eprintln!("API 工作区已由 Glint API 或 Glint Workbench 打开。");
-            return;
-        }
-        Err(error) => {
-            tracing::error!(error = %error, "failed to acquire api workspace lock");
-            eprintln!("无法锁定工作区：{error}");
-            std::process::exit(1);
-        }
-    };
-    let (_ipc_guard, ipc_tx, ipc_rx) = match cli_open::start_ipc_listener(ipc_endpoint) {
-        Ok((guard, tx, rx)) => (Some(guard), Some(tx), Some(rx)),
-        Err(error) => {
-            tracing::warn!(error = %error, "failed to start single-instance open IPC");
-            (None, None, None)
-        }
-    };
-    let app = gpui_platform::application().with_assets(GlintAssets);
-    #[cfg(target_os = "macos")]
-    app.on_reopen(glint_agent::macos_desktop::reopen);
-    if let Some(tx) = ipc_tx {
-        app.on_open_urls(move |urls| {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-            let paths: Vec<std::path::PathBuf> = urls
-                .iter()
-                .filter_map(|url| cli_open::normalize_cli_path(url, &cwd))
-                .filter(|path| cli_open::is_markdown_path(path))
-                .collect();
-            if !paths.is_empty() {
-                let _ = tx.send_blocking(paths);
-            }
-        });
-    }
-    app.run(move |cx: &mut App| {
-        app_icon::install();
-        cx.set_global(LaunchMarkdownQueue {
-            initial: initial_md_files,
-            rx: ipc_rx,
-        });
-        gpui_glint::desktop::install_appearance_preferences(cx);
-        glint_api::initialize(cx);
-        glint_agent::initialize(cx);
-        glint_mdeditor::bind_workspace_keys(cx);
-        bind_workbench_keys(cx);
-        #[cfg(not(target_os = "macos"))]
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        #[cfg(target_os = "macos")]
-        glint_agent::macos_desktop::install(
-            cx,
-            "Glint Workbench",
-            open_workbench_window,
-            |host, window, cx| host.ensure_ready_agent(window, cx),
-            |host, cx| host.flush_before_close(None, cx),
-        );
-        #[cfg(not(target_os = "macos"))]
-        open_workbench_window(cx);
-        cx.activate(true);
-    });
-}
-
-fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<WorkbenchHost> {
-    let initial_theme = glint_agent::peek_active_theme();
-    gpui_glint::desktop::set_active_theme(cx, initial_theme);
-    let saved_state = state::load();
-    let window_bounds = saved_state.resolve_window_bounds(cx);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(window_bounds),
-            window_min_size: Some(size(px(1100.), px(700.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Glint Workbench".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(14.))),
-            }),
-            ..Default::default()
-        },
-        |window, cx| {
-            let (initial_md_files, ipc_rx) = if cx.has_global::<LaunchMarkdownQueue>() {
-                let queue = cx.global_mut::<LaunchMarkdownQueue>();
-                (std::mem::take(&mut queue.initial), queue.rx.clone())
-            } else {
-                (Vec::new(), None)
-            };
-            let host = cx.new(|cx| {
-                WorkbenchHost::new(initial_theme, initial_md_files, saved_state, window, cx)
-            });
-            let weak_close = host.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                weak_close
-                    .update(cx, |host, cx| host.flush_before_close(Some(window), cx))
-                    .unwrap_or(true)
-            });
-            if let Some(rx) = ipc_rx {
-                let weak_host = host.downgrade();
-                window
-                    .spawn(cx, async move |cx| {
-                        while let Ok(paths) = rx.recv().await {
-                            let _ = cx.update(|window, cx| {
-                                let _ = weak_host.update(cx, |host, cx| {
-                                    host.open_markdown_files(paths, window, cx);
-                                });
-                            });
-                        }
-                    })
-                    .detach();
-            }
-            host
-        },
-    )
-    .expect("无法打开 Glint Workbench 窗口")
+    application::run();
 }
 
 #[cfg(test)]
@@ -788,6 +621,7 @@ mod tests {
             Some(Route::Api(glint_api::Page::Requests))
         );
         assert_eq!(navigation::route_for_slot(4), Some(Route::Db));
+        #[cfg(feature = "markdown")]
         assert_eq!(navigation::route_for_slot(5), Some(Route::Markdown));
         assert_eq!(navigation::route_for_slot(6), Some(Route::Requirements));
         assert_eq!(navigation::route_for_slot(7), Some(Route::Web));
