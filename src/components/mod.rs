@@ -61,6 +61,21 @@ mod json_folding;
 mod kanban_card;
 mod kv_card;
 mod layout;
+mod island_layout;
+pub use island_layout::{
+    ActionDispatcher, ActivatePanel, CloseCommandPalette, CloseOverlay, ClosePanel,
+    CloseTopOverlay, CommandHandler, DatabaseService, DbQueryResult, DbRow, DbValue, DrawerEdge,
+    HttpMethod, IconSidebarGroup, IconSidebarItem, ISLAND_LAYOUT_KEY_CONTEXT,
+    IslandAnimationConfig, IslandLayout, IslandLayoutConfig, IslandLayoutEvent,
+    IslandLayoutSnapshot, IslandRegistrar, IslandViewContext, IslandViewContributor,
+    KeyValueService, LayoutCommand, MainBottomPanel, MainCenterPanel, MainLeftPanel,
+    MainRightPanel, NetworkFetch, NetworkResponse, NetworkService, OpenCommandPalette,
+    OpenOverlay, OverlayKind, OverlayPanel, OverlayPlacement, PanelDescriptor, PanelEasing,
+    PanelSlot, ResetLayoutSizes, ResizePanelSlot, RunCommand, SelectSidebarItem, ServiceError,
+    ServiceFuture, ServiceRegistry, SetAnimationsEnabled, SetPanelSlotVisible, Shortcut,
+    SlotContent, StatusBarAlign, StatusBarItem, ToggleCommandPalette, ToggleOverlay,
+    TogglePanelSlot, TopBarAlign, TopBarItem,
+};
 mod log_card;
 mod math;
 mod metric_grid;
@@ -335,4 +350,14 @@ pub use settings_ui::{
     SettingsCard, SettingsChoiceCard, SettingsDisclosureRow, SettingsEmptyCard, SettingsFooter,
     SettingsFormRow, SettingsNotice, SettingsPage, SettingsPageHeader, SettingsRow,
     SettingsSection,
+};
+
+#[cfg(feature = "terminal")]
+mod terminal;
+#[cfg(feature = "terminal")]
+pub use terminal::{
+    TERMINAL_KEY_CONTEXT, TerminalClear, TerminalColors, TerminalCopy, TerminalCopyOrInterrupt,
+    TerminalLaunchConfig, TerminalPanel, TerminalPanelConfig, TerminalPanelEvent, TerminalPaste,
+    TerminalShellConfig, TerminalStatus, TerminalToolbarContent, TerminalToolbarItem,
+    TerminalView, TerminalViewEvent, bind_terminal_keys, terminal_output_color,
 };

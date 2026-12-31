@@ -138,7 +138,7 @@ impl FilePreview {
         source: crate::apple::raster::Source,
         cx: &mut Context<Self>,
     ) {
-        let photo = cx.new(|cx| super::apple_preview::PhotoPreview::new(source, self.theme, cx));
+        let photo = cx.new(|cx| crate::components::apple_preview::PhotoPreview::new(source, self.theme, cx));
         self.set_media_page(path, parent, Page::Photo(photo), cx);
     }
 
@@ -181,7 +181,7 @@ impl FilePreview {
         source: crate::apple::raster::Source,
         cx: &mut Context<Self>,
     ) {
-        let pdf = cx.new(|cx| super::apple_preview::PdfPreview::new(source, self.theme, cx));
+        let pdf = cx.new(|cx| crate::components::apple_preview::PdfPreview::new(source, self.theme, cx));
         self.set_media_page(path, parent, Page::Pdf(pdf), cx);
     }
 

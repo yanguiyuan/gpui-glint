@@ -24,7 +24,7 @@ pub fn window_drag_region() -> gpui::Div {
 }
 
 #[derive(IntoElement)]
-struct WindowControls(ThemePreset);
+pub(super) struct WindowControls(pub(super) ThemePreset);
 
 impl RenderOnce for WindowControls {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {

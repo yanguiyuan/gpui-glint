@@ -3871,6 +3871,7 @@ dependencies = [
 name = "gpui-glint"
 version = "0.1.3"
 dependencies = [
+ "alacritty_terminal",
  "anyhow",
  "async-channel",
  "block2 0.6.2",
