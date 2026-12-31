@@ -29,9 +29,9 @@ flowchart TD
 | --- | --- | --- |
 | M0 | 已迁入，原生窗口待手验 | 原有 20 个页面可导航，双栏和旧布局仍可用 |
 | M1 | 代码已完成，实机待手验 | 关闭 Markdown 模块后宿主可编译启动，旧布局可打开；独立核心无业务依赖 |
-| M2 | 待开发 | 通过资源标识定位文件和请求，切换工作区不串写结果 |
+| M2 | 进行中（契约、命令鉴权与资源打开已接线） | 通过资源标识定位文件和请求，切换工作区不串写结果 |
 | M3 | 待开发 | 一个 Pane 内混排文件与请求 Tab，能移动、保存和取消关闭 |
-| H | M1 后可并行 | 同一请求经 GUI 与无界面入口得到等价结果 |
+| H | 进行中（无 UI 引擎已接管非流式执行） | 同一请求经 GUI 与无界面入口得到等价结果 |
 | M4 | 待开发 | 左右、上下嵌套分屏，工具窗口可移动，重启可恢复 |
 | M5 | 首版后 | 数据库、Web、Agent、Git 等通过统一贡献接入 |
 | M6 | 后续评估 | 外部扩展可独立启停和失败隔离，发行版可裁剪 |
@@ -73,10 +73,10 @@ flowchart TD
 
 ## 4. M2 工作区、资源与任务
 
-- [ ] 定义 WorkspaceId、WindowId、ResourceId、ItemId 和工作区代次。建立本地文件与 API 请求打开器，旧 Route 转为兼容入口。
-- [ ] 配置按用户、工作区、窗口作用域读取。版本化快照先做内存校验，未知模块保留原始引用，避免裁剪发行版重写掉用户数据。
-- [ ] 资源服务按工作区持有连接、订阅、任务和取消句柄。切换前预检目标、协商草稿、保存快照，最后一个窗口离开后停止独占服务。
-- [ ] 统一命令上下文、焦点优先级与权限检查。将搜索、快捷键和跨模块跳转接到同一套执行逻辑。
+- [x] 在 [glint-platform/src/workspace.rs](../crates/glint-platform/src/workspace.rs) 与 [resource.rs](../crates/glint-platform/src/resource.rs) 定义 `WorkspaceId`、`WindowId`、`ResourceId`、`ResourceLocation`、`ItemId`、`WorkspaceGeneration`、`WorkspaceSession` 与 `OpenerRegistry`（含外部调用策略与前缀路由），并已在 [resources.rs](../crates/glint-workbench/src/resources.rs)、[main.rs](../crates/glint-workbench/src/main.rs) 与 [modules.rs](../crates/glint-workbench/src/modules.rs) 接入工作台运行期（`open_resource` 与外部 Markdown 打开统一走 `OpenerRegistry`）。
+- [x] 在 [workspace.rs](../crates/glint-platform/src/workspace.rs) 定义 `LayeredConfig`（Window > Workspace > User），在 [snapshot.rs](../crates/glint-platform/src/snapshot.rs) 落地版本化 `LayoutSnapshot` v2（内存迁移 v1、校验后原子写入、保留未知模块与未来版本），并在 [state.rs](../crates/glint-workbench/src/state.rs) 补齐 v1→v2 转换。
+- [ ] 资源服务按工作区持有连接、订阅、任务和取消句柄，将 `Workbench` 已持有的 `WorkspaceSession` 接到多工作区切换与运行期任务代次校验。
+- [x] 在 [command.rs](../crates/glint-platform/src/command.rs) 落地 `CommandScope`、`CommandCaller`、`CommandContext`、`CommandRule` 与 `authorize` 权限检查，并已将 [switcher.rs](../crates/glint-workbench/src/switcher.rs) 命令面板执行路径统一接入 `authorize_command`。
 
 **验收**　两个工作区存在同名请求时互不覆盖。A 的慢请求在切换到 B 后完成，不会改写 B。取消切换保留 A，加载 B 失败可重试。恢复旧版、损坏、缺失模块和未来版本快照均有测试。
 
@@ -95,9 +95,9 @@ flowchart TD
 
 ## 6. H 无界面执行引擎
 
-1. 从 [request_execution.rs](../crates/glint-api/src/request_execution.rs) 与 [http.rs](../crates/glint-api/src/http.rs) 列出变量、脚本、代理、凭据、取消、历史与 UI 回调。先用本地模拟服务录制行为断言。
-2. 提取 RequestSpec、ExecutionContext 和 ExecutionResult。传输、变量与凭据均通过窄接口注入，领域包不依赖 GPUI。脚本先复用已有实现。
-3. 先迁移 GUI，再接 CLI 与 MCP。调用入口负责身份与确认，执行引擎校验资源范围。历史只写一次，敏感字段不进轨迹。
+1. [x] 盘点 [request_execution.rs](../crates/glint-api/src/request_execution.rs) 与 [http.rs](../crates/glint-api/src/http.rs)，在 [glint-http](../crates/glint-http/src/lib.rs) 建立零 GPUI 依赖的无界面执行引擎（`RequestSpec`、`ExecutionContext`、`ExecutionResult`、`CancelToken`、变量/凭据窄接口、重定向追踪、敏感头脱敏、断言），并由 `xtask` 强制约束不得依赖 UI 包。
+2. [x] 在 [glint-api/src/http.rs](../crates/glint-api/src/http.rs) 提供 `PreparedRequest::to_http_spec()` / `to_http_proxy()` 桥接与 `HttpErrorKind` 错误映射，已将 `execute_stream(request, None)` 非流式执行（含触发器、代理、内置域名映射、编码解码与无界面调用）直接切换至 `glint-http`，17 项 `glint-api` HTTP 测试全部通过。
+3. [ ] 继续迁移 GUI SSE 流式路径（`execute_stream(..., Some(progress))`）、前置脚本/OAuth、CLI 与 MCP 统一走 `glint-http`，确保线上请求只走一条路径且历史只写一次。
 
 **验收**　用同一套样例核对请求方法、请求体、重复响应头、代理、重定向、断言、取消和超时。无 UI 测试直接运行。对比两条路径使用模拟服务，线上请求只走一条路径。
 

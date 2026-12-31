@@ -84,11 +84,18 @@ impl Audit {
         if from == "glint-workbench" || to == "glint-runtime" {
             return;
         }
+        if from == "glint-api" && to == "glint-http" {
+            return;
+        }
         // UI features contribute to the platform. Foundation crates stay below it.
         if to == "glint-platform"
             && !matches!(
                 from,
-                "gpui-glint" | "glint-runtime" | "glint-plugin" | "glint-plugin-registry"
+                "gpui-glint"
+                    | "glint-runtime"
+                    | "glint-http"
+                    | "glint-plugin"
+                    | "glint-plugin-registry"
             )
         {
             return;
@@ -96,7 +103,7 @@ impl Audit {
         if to == "gpui-glint"
             && !matches!(
                 from,
-                "glint-runtime" | "glint-plugin" | "glint-plugin-registry"
+                "glint-runtime" | "glint-http" | "glint-plugin" | "glint-plugin-registry"
             )
         {
             return;
@@ -116,7 +123,7 @@ impl Audit {
         let ui = module.split('/').any(|s| s.ends_with("_ui"));
         let domain = matches!(
             package,
-            "glint-runtime" | "glint-plugin" | "glint-plugin-registry"
+            "glint-runtime" | "glint-http" | "glint-plugin" | "glint-plugin-registry"
         ) || (!toolkit
             && !ui
             && module.split('/').any(|s| {
@@ -312,6 +319,24 @@ mod tests {
                 "dependency glint-workbench-core -> glint-agent",
                 "dependency glint-workbench-core -> glint-api",
                 "dependency glint-workbench-core -> glint-mdeditor"
+            ]
+        );
+    }
+
+    #[test]
+    fn http_engine_is_headless_and_only_consumes_runtime() {
+        let mut audit = Audit::default();
+        audit.dependency("glint-api", "glint-http");
+        audit.dependency("glint-http", "glint-runtime");
+        audit.dependency("glint-http", "gpui-glint");
+        audit.dependency("glint-http", "glint-platform");
+        audit.dependency("glint-http", "glint-api");
+        assert_eq!(
+            audit.regressions(""),
+            [
+                "dependency glint-http -> glint-api",
+                "dependency glint-http -> glint-platform",
+                "dependency glint-http -> gpui-glint"
             ]
         );
     }

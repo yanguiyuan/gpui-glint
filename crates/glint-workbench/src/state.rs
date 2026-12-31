@@ -94,6 +94,19 @@ pub fn save(state: &WorkbenchStateFile) {
 }
 
 impl WorkbenchStateFile {
+    /// Converts the flat v1 state file into a validated v2 `LayoutSnapshot` in memory.
+    #[allow(dead_code)]
+    pub fn to_layout_snapshot(&self) -> glint_platform::snapshot::LayoutSnapshot {
+        glint_platform::snapshot::LayoutSnapshot::from_legacy_v1(
+            glint_platform::snapshot::LegacyLayoutV1 {
+                last_route: self.last_route.clone(),
+                secondary_route: self.secondary_route.clone(),
+                split_ratio: self.split_ratio,
+                hidden_nav_ids: self.hidden_nav_ids.clone(),
+            },
+        )
+    }
+
     pub fn restore_routes(&self) -> (Route, Option<Route>) {
         let primary = self.last_route.as_deref().and_then(route_from_id);
         let secondary = self.secondary_route.as_deref().and_then(route_from_id);
@@ -349,5 +362,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(invalid.clamped_size(), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+    }
+
+    #[test]
+    fn converts_legacy_state_to_validated_v2_layout_snapshot() {
+        let state = WorkbenchStateFile {
+            last_route: Some("api:requests".into()),
+            secondary_route: Some("db".into()),
+            split_ratio: Some(0.55),
+            hidden_nav_ids: vec!["nav-req".into()],
+            ..Default::default()
+        };
+        let snapshot = state.to_layout_snapshot();
+        assert!(snapshot.validate().is_ok());
+        let encoded = serde_json::to_string(&snapshot).unwrap();
+        assert!(matches!(
+            glint_platform::snapshot::parse_snapshot_str(&encoded),
+            glint_platform::snapshot::SnapshotLoadResult::Loaded(_)
+        ));
     }
 }

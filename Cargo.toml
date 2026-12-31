@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "xtask", "crates/glint-platform", "crates/glint-runtime", "crates/glint-ide", "crates/glint-api", "crates/glint-agent", "crates/glint-db", "crates/glint-mdeditor", "crates/glint-req", "crates/glint-review", "crates/glint-web", "crates/glint-app", "crates/glint-workbench-core", "crates/glint-workbench", "crates/glint-vault", "crates/glint-plugin", "crates/glint-plugin-host", "crates/glint-plugin-registry", "crates/glint-plugin-server", "crates/glint-plugin-cli"]
+members = [".", "xtask", "crates/glint-platform", "crates/glint-runtime", "crates/glint-http", "crates/glint-ide", "crates/glint-api", "crates/glint-agent", "crates/glint-db", "crates/glint-mdeditor", "crates/glint-req", "crates/glint-review", "crates/glint-web", "crates/glint-app", "crates/glint-workbench-core", "crates/glint-workbench", "crates/glint-vault", "crates/glint-plugin", "crates/glint-plugin-host", "crates/glint-plugin-registry", "crates/glint-plugin-server", "crates/glint-plugin-cli"]
 default-members = ["."]
 resolver = "3"
 
@@ -11,6 +11,7 @@ license = "MIT"
 [workspace.dependencies]
 glint-workbench-core = { path = "crates/glint-workbench-core" }
 glint-platform = { path = "crates/glint-platform" }
+glint-http = { path = "crates/glint-http" }
 gpui-glint = { path = "." }
 glint-runtime = { path = "crates/glint-runtime" }
 glint-ide = { path = "crates/glint-ide" }

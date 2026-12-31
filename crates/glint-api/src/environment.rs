@@ -96,7 +96,7 @@ impl HostMapping {
         Ok(text)
     }
 
-    fn address(&self) -> Result<(String, std::net::SocketAddr), String> {
+    pub(crate) fn address(&self) -> Result<(String, std::net::SocketAddr), String> {
         let domain = self
             .domain
             .trim()

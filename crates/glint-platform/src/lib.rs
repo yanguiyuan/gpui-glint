@@ -1,6 +1,9 @@
 //! Shared contracts for built-in Glint features.
 pub mod command;
 pub mod panes;
+pub mod resource;
+pub mod snapshot;
+pub mod workspace;
 
 use gpui_glint::components::Icon;
 

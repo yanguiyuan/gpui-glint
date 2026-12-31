@@ -659,19 +659,55 @@ impl Workbench {
             _ => {}
         }
     }
+    pub(super) fn open_resource(
+        &mut self,
+        resource: &glint_platform::resource::ResourceId,
+        options: &glint_platform::resource::OpenOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), glint_platform::resource::OpenError> {
+        let resolved = self.openers.resolve(resource, options)?;
+        match resolved.target {
+            resources::OpenRouteAction::Navigate(route) => {
+                self.dispatch(Action::Navigate(route), window, cx);
+            }
+            #[cfg(feature = "markdown")]
+            resources::OpenRouteAction::OpenMarkdownFile(path) => {
+                application::markdown::open(self, vec![path], window, cx);
+            }
+            resources::OpenRouteAction::OpenApiRequest { .. } => {
+                self.dispatch(
+                    Action::Navigate(Route::Api(glint_api::Page::Requests)),
+                    window,
+                    cx,
+                );
+            }
+            resources::OpenRouteAction::OpenApiEnvironment { .. } => {
+                self.dispatch(
+                    Action::Navigate(Route::Api(glint_api::Page::Environments)),
+                    window,
+                    cx,
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn open_markdown_files(
         &mut self,
         paths: Vec<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(feature = "markdown"))]
-        if !paths.is_empty() {
-            tracing::warn!("Markdown editor unavailable in this build");
-        }
-        #[cfg(feature = "markdown")]
-        if !paths.is_empty() {
-            application::markdown::open(self, paths, window, cx);
+        let options = glint_platform::resource::OpenOptions {
+            external_caller: true,
+            ..Default::default()
+        };
+        for path in paths {
+            let resource = glint_platform::resource::ResourceId::local_file(&path);
+            if let Err(err) = self.open_resource(&resource, &options, window, cx) {
+                tracing::warn!(uri = %resource.as_str(), error = ?err, "failed to open external file");
+            }
         }
         window.activate_window();
         cx.activate(true);

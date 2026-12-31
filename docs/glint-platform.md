@@ -71,7 +71,7 @@ gpui-glint/
 │   ├── glint-keymap/               规划，按键映射与冲突诊断
 │   ├── glint-command/              规划，先复用 glint-platform/command
 │   ├── glint-api/                  API 调试与请求集合
-│   ├── glint-http/                 规划，无 UI 的 HTTP 执行引擎
+│   ├── glint-http/                 无 UI 的 HTTP 执行引擎（零 GPUI 依赖）
 │   ├── glint-script/               规划，脚本运行与资源限制
 │   ├── glint-web/                  浏览器与原生 WebView
 │   ├── glint-db/                   数据库与查询
@@ -410,7 +410,7 @@ pub enum ResourceLocation {
 
 ## 当前实现
 
-源码入口包括 [FeatureRegistry](../crates/glint-platform/src/lib.rs)、[CommandRegistry](../crates/glint-platform/src/command.rs)、[PaneGroup](../crates/glint-platform/src/panes.rs)、[WindowViews](../crates/glint-workbench-core/src/lib.rs)、[宿主装配表](../crates/glint-workbench/src/application.rs)、[窄服务工厂](../crates/glint-workbench/src/application/factories.rs) 和 [WebHostState](../crates/glint-web/src/hosting.rs)。
+源码入口包括 [FeatureRegistry](../crates/glint-platform/src/lib.rs)、[CommandRegistry](../crates/glint-platform/src/command.rs)、[WorkspaceSession](../crates/glint-platform/src/workspace.rs)、[OpenerRegistry](../crates/glint-platform/src/resource.rs)、[LayoutSnapshot](../crates/glint-platform/src/snapshot.rs)、[PaneGroup](../crates/glint-platform/src/panes.rs)、[WindowViews](../crates/glint-workbench-core/src/lib.rs)、[HttpEngine](../crates/glint-http/src/lib.rs)、[宿主装配表](../crates/glint-workbench/src/application.rs)、[窄服务工厂](../crates/glint-workbench/src/application/factories.rs) 和 [WebHostState](../crates/glint-web/src/hosting.rs)。
 
 下图的箭头表示编译依赖。工作台二进制仍承担内置模块装配职责。
 

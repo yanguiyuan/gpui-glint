@@ -1,5 +1,7 @@
 use crate::navigation::{NavGroup, Route, entry_for_route, nav_entries};
-use glint_platform::command::{CommandRegistry, DuplicateCommandId};
+use glint_platform::command::{
+    CommandContext, CommandDecision, CommandRegistry, CommandRule, CommandScope, DuplicateCommandId,
+};
 use gpui::{AnyElement, Context, Entity, MouseButton, deferred, div, prelude::*, px, rgb, rgba};
 use gpui_glint::{
     components::{CommandItem, CommandPalette, Icon},
@@ -79,7 +81,16 @@ fn build_commands() -> Result<CommandRegistry<SwitcherCommand>, DuplicateCommand
         if let Some(slot) = entry.shortcut_slot {
             item = item.shortcut(platform_shortcut_label(slot));
         }
-        commands.register(item, SwitcherCommand::Navigate(entry.route))?;
+        commands.register_with_rule(
+            item,
+            CommandRule {
+                scope: CommandScope::Application,
+                allow_agent: true,
+                allow_mcp: false,
+                needs_confirmation: None,
+            },
+            SwitcherCommand::Navigate(entry.route),
+        )?;
     }
 
     commands.register(
@@ -194,8 +205,16 @@ pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalet
     })
 }
 
+#[cfg(test)]
 pub fn resolve_command(id: &str) -> Option<SwitcherCommand> {
     COMMANDS.resolve(id).copied()
+}
+
+pub fn authorize_command(
+    id: &str,
+    ctx: &CommandContext,
+) -> CommandDecision<'static, SwitcherCommand> {
+    COMMANDS.authorize(id, ctx)
 }
 
 pub fn render_secondary_picker_menu(
@@ -243,7 +262,9 @@ pub fn render_secondary_picker_menu(
                     let active = entry.route == current_secondary;
                     let target = entry.route;
                     div()
-                        .id(gpui::ElementId::Name(format!("sec-pick-{}", entry.id).into()))
+                        .id(gpui::ElementId::Name(
+                            format!("sec-pick-{}", entry.id).into(),
+                        ))
                         .px(px(8.))
                         .py(px(5.))
                         .rounded(px(6.))
@@ -260,12 +281,11 @@ pub fn render_secondary_picker_menu(
                                 .items_center()
                                 .gap_2()
                                 .min_w_0()
-                                .child(
-                                    entry
-                                        .icon
-                                        .render(13.)
-                                        .text_color(rgb(if active { p.accent } else { p.text_muted })),
-                                )
+                                .child(entry.icon.render(13.).text_color(rgb(if active {
+                                    p.accent
+                                } else {
+                                    p.text_muted
+                                })))
                                 .child(
                                     div()
                                         .text_size(px(12.))
@@ -295,35 +315,41 @@ pub fn render_rail_context_menu(
 ) -> AnyElement {
     let p = theme.palette();
     let entry = entry_for_route(route);
-    let menu_item = |id: &'static str, icon: Icon, label: &'static str, hint: Option<&'static str>| {
-        div()
-            .id(id)
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(p.surface_subtle)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icon.render(13.).text_color(rgb(p.text_muted)))
-                    .child(div().text_size(px(12.)).text_color(rgb(p.text)).child(label)),
-            )
-            .when_some(hint, |row, hint| {
-                row.child(
+    let menu_item =
+        |id: &'static str, icon: Icon, label: &'static str, hint: Option<&'static str>| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .child(
                     div()
-                        .text_size(px(10.))
-                        .text_color(rgb(p.text_muted))
-                        .child(hint),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon.render(13.).text_color(rgb(p.text_muted)))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .child(label),
+                        ),
                 )
-            })
-    };
+                .when_some(hint, |row, hint| {
+                    row.child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(p.text_muted))
+                            .child(hint),
+                    )
+                })
+        };
 
     let weak_dismiss = cx.entity().downgrade();
     let header = div()
@@ -389,12 +415,16 @@ pub fn render_rail_context_menu(
     } else {
         menu = menu
             .child(
-                menu_item("rail-ctx-focus-popout", Icon::External, "置前独立窗口", None).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.close_rail_menu(cx);
-                        this.focus_popout(route.module(), cx);
-                    }),
-                ),
+                menu_item(
+                    "rail-ctx-focus-popout",
+                    Icon::External,
+                    "置前独立窗口",
+                    None,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_rail_menu(cx);
+                    this.focus_popout(route.module(), cx);
+                })),
             )
             .child(
                 menu_item("rail-ctx-recall-popout", Icon::Collapse, "收回主窗口", None).on_click(
@@ -458,48 +488,51 @@ pub fn render_rail_customizer(
     .on_mouse_down(MouseButton::Left, |_, _, cx| {
         cx.stop_propagation();
     })
-        .child(
-            div()
-                .px(px(12.))
-                .py(px(10.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(rgb(p.border))
-                .child(
+    .child(
+        div()
+            .px(px(12.))
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .child("自定义侧栏模块"),
+            )
+            .when(has_hidden, |header| {
+                header.child(
                     div()
-                        .text_size(px(12.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child("自定义侧栏模块"),
+                        .id("rail-customizer-reset")
+                        .text_size(px(11.))
+                        .text_color(rgb(p.accent))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.8))
+                        .child("恢复全部")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_rail_visibility(cx);
+                        })),
                 )
-                .when(has_hidden, |header| {
-                    header.child(
-                        div()
-                            .id("rail-customizer-reset")
-                            .text_size(px(11.))
-                            .text_color(rgb(p.accent))
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.8))
-                            .child("恢复全部")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reset_rail_visibility(cx);
-                            })),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .id("rail-customizer-list")
-                .max_h(px(380.))
-                .overflow_y_scroll()
-                .p(px(6.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(sections.into_iter().filter(|(_, list)| !list.is_empty()).map(
-                    |(section_title, entries)| {
+            }),
+    )
+    .child(
+        div()
+            .id("rail-customizer-list")
+            .max_h(px(380.))
+            .overflow_y_scroll()
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(
+                sections
+                    .into_iter()
+                    .filter(|(_, list)| !list.is_empty())
+                    .map(|(section_title, entries)| {
                         div()
                             .flex()
                             .flex_col()
@@ -534,16 +567,9 @@ pub fn render_rail_customizer(
                                             .items_center()
                                             .gap_2()
                                             .min_w_0()
-                                            .child(
-                                                entry
-                                                    .icon
-                                                    .render(14.)
-                                                    .text_color(rgb(if visible {
-                                                        p.text
-                                                    } else {
-                                                        p.text_muted
-                                                    })),
-                                            )
+                                            .child(entry.icon.render(14.).text_color(rgb(
+                                                if visible { p.text } else { p.text_muted },
+                                            )))
                                             .child(
                                                 div()
                                                     .text_size(px(12.))
@@ -581,22 +607,22 @@ pub fn render_rail_customizer(
                                         this.toggle_nav_visibility(id, cx);
                                     }))
                             }))
-                    },
-                )),
-        )
-        .child(
-            div()
-                .px(px(12.))
-                .py(px(8.))
-                .border_t_1()
-                .border_color(rgb(p.border))
-                .text_size(px(10.5))
-                .text_color(rgb(p.text_muted))
-                .child(format!(
-                    "隐藏后的模块仍可通过 {} 快速直达",
-                    switcher_shortcut_hint()
-                )),
-        );
+                    }),
+            ),
+    )
+    .child(
+        div()
+            .px(px(12.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .text_size(px(10.5))
+            .text_color(rgb(p.text_muted))
+            .child(format!(
+                "隐藏后的模块仍可通过 {} 快速直达",
+                switcher_shortcut_hint()
+            )),
+    );
 
     let panel_el: AnyElement = if cx.reduce_motion() {
         panel.into_any_element()
@@ -710,5 +736,43 @@ mod tests {
             Some(SwitcherCommand::ResetRailVisibility)
         );
         assert_eq!(resolve_command("cmd:nonexistent"), None);
+    }
+
+    #[test]
+    fn authorize_command_enforces_caller_and_scope_rules() {
+        use glint_platform::command::CommandCaller;
+
+        let first_nav = nav_entries()[0].id;
+        let user_ctx = CommandContext::default();
+        assert!(matches!(
+            authorize_command(first_nav, &user_ctx),
+            CommandDecision::Allowed(SwitcherCommand::Navigate(_))
+        ));
+        assert!(matches!(
+            authorize_command(CMD_TOGGLE_SPLIT, &user_ctx),
+            CommandDecision::Allowed(SwitcherCommand::ToggleSplit)
+        ));
+
+        let agent_ctx = CommandContext {
+            caller: CommandCaller::Agent,
+            ..CommandContext::default()
+        };
+        assert!(matches!(
+            authorize_command(first_nav, &agent_ctx),
+            CommandDecision::Allowed(SwitcherCommand::Navigate(_))
+        ));
+        assert!(matches!(
+            authorize_command(CMD_TOGGLE_SPLIT, &agent_ctx),
+            CommandDecision::Denied(_)
+        ));
+
+        let mcp_ctx = CommandContext {
+            caller: CommandCaller::Mcp,
+            ..CommandContext::default()
+        };
+        assert!(matches!(
+            authorize_command(first_nav, &mcp_ctx),
+            CommandDecision::Denied(_)
+        ));
     }
 }

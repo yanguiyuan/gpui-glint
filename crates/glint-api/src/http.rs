@@ -288,6 +288,62 @@ impl PreparedRequest {
         }
         Ok(self)
     }
+
+    /// Projects a resolved `PreparedRequest` into the UI-free `glint-http` engine spec.
+    pub fn to_http_spec(&self) -> glint_http::RequestSpec {
+        let headers = self
+            .headers
+            .iter()
+            .filter_map(|(k, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|val| (k.as_str().to_owned(), val.to_owned()))
+            })
+            .collect();
+        let body = match &self.binary {
+            Some((_, bytes)) => glint_http::RequestBody::Bytes(bytes.clone()),
+            None if !self.body.is_empty() => glint_http::RequestBody::Text(self.body.clone()),
+            None => glint_http::RequestBody::None,
+        };
+        glint_http::RequestSpec {
+            method: self.method.as_str().to_owned(),
+            url: self.url.as_str().to_owned(),
+            headers,
+            body,
+            credential_ref: None,
+            skip_tls_verification: self.skip_tls_verification,
+            max_redirects: 0,
+            ..Default::default()
+        }
+    }
+
+    pub fn to_http_proxy(&self) -> Result<Option<glint_http::ProxyConfig>, String> {
+        let Some(proxy) = &self.proxy else {
+            return Ok(None);
+        };
+        proxy.validate()?;
+        if !proxy.enabled {
+            return Ok(None);
+        }
+        if proxy.built_in {
+            let mut mappings = Vec::with_capacity(proxy.mappings.len());
+            for mapping in &proxy.mappings {
+                let (domain, address) = mapping.address()?;
+                mappings.push(glint_http::ProxyMapping { domain, address });
+            }
+            Ok(Some(glint_http::ProxyConfig {
+                url: String::new(),
+                built_in_mappings: mappings,
+                skip_tls_verification: proxy.skip_tls_verification,
+            }))
+        } else {
+            Ok(Some(glint_http::ProxyConfig {
+                url: proxy.url.trim().to_owned(),
+                built_in_mappings: Vec::new(),
+                skip_tls_verification: proxy.skip_tls_verification,
+            }))
+        }
+    }
     pub fn new(draft: &Draft, environment: &EnvironmentValues) -> Result<Self, String> {
         let method = Method::from_bytes(if draft.method == "WS" {
             b"GET"
@@ -529,6 +585,31 @@ pub async fn execute_stream(
         format!("无法启动 HTTP 执行器：{e}")
     })?;
     let client = shared_client(request.skip_tls_verification)?;
+    // Non-streaming requests (triggers, headless/MCP/CLI calls, and tests) run directly on `glint-http`.
+    if progress.is_none() {
+        let spec = request.to_http_spec();
+        let proxy = request.to_http_proxy()?;
+        let task = runtime.spawn(async move {
+            let ctx = glint_http::ExecutionContext {
+                proxy,
+                ..Default::default()
+            };
+            let outcome = glint_http::HttpEngine::execute_with_client(client, spec, &ctx).await;
+            if let Some(resp) = outcome.response {
+                Ok(HttpResponse {
+                    status: resp.status,
+                    headers: resp.headers,
+                    text: resp.body,
+                    bytes: resp.bytes,
+                    json: resp.json,
+                })
+            } else {
+                Err(map_engine_error(outcome.error_kind, outcome.error))
+            }
+        });
+        let _abort = AbortOnDrop(task.abort_handle());
+        return task.await.map_err(|_| "HTTP 请求已终止".to_string())?;
+    }
     let task = runtime.spawn(async move {
         let client = if let Some(proxy) = &request.proxy {
             proxy.apply(streaming_client_builder(request.skip_tls_verification))?
@@ -740,6 +821,24 @@ pub async fn execute_file_upload(
     let _abort = AbortOnDrop(task.abort_handle());
     task.await.map_err(|_| "文件上传已终止".to_string())?
 }
+fn map_engine_error(
+    kind: Option<glint_http::HttpErrorKind>,
+    detail: Option<String>,
+) -> String {
+    match kind {
+        Some(glint_http::HttpErrorKind::Timeout) => {
+            "请求超时（连接最多 10 秒，总耗时最多 30 秒）".into()
+        }
+        Some(glint_http::HttpErrorKind::Connect) => "连接失败，请检查地址、网络和 TLS 证书".into(),
+        Some(glint_http::HttpErrorKind::BodyDecode) => "读取响应内容失败".into(),
+        Some(glint_http::HttpErrorKind::ResponseTooLarge) => {
+            "响应内容超过 16 MiB，请使用下载工具获取".into()
+        }
+        Some(glint_http::HttpErrorKind::Cancelled) => "HTTP 请求已终止".into(),
+        _ => detail.unwrap_or_else(|| "HTTP 请求失败，请检查请求配置和网络".into()),
+    }
+}
+
 fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "请求超时（连接最多 10 秒，总耗时最多 30 秒）"
@@ -755,6 +854,44 @@ fn network_error(error: reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn headless_glint_http_matches_legacy_execute_on_mock_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/echo", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf);
+                let _ = socket.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                );
+                let _ = socket.flush();
+            }
+        });
+        let draft = Draft {
+            method: "POST".into(),
+            url,
+            body: r#"{"hello":"world"}"#.into(),
+            ..Draft::default()
+        };
+        let prepared = PreparedRequest::new(&draft, &variables("")).unwrap();
+        let spec = prepared.to_http_spec();
+        let rt = runtime();
+        let legacy = rt.block_on(execute(prepared)).unwrap();
+        let headless = rt.block_on(glint_http::HttpEngine::execute(
+            spec,
+            &glint_http::ExecutionContext::default(),
+        ));
+        server.join().unwrap();
+        assert!(headless.is_ok());
+        let headless_resp = headless.response.unwrap();
+        assert_eq!(legacy.status, headless_resp.status);
+        assert_eq!(legacy.text, headless_resp.body);
+        assert_eq!(legacy.json, headless_resp.json);
+        assert_eq!(legacy.headers, headless_resp.headers);
+    }
+
     #[test]
     fn response_language_uses_case_insensitive_mime_and_html_fallback() {
         let mut response = super::HttpResponse {
