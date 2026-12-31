@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod apple_preview;
 mod background_tasks;
+mod task_slot;
+pub use task_slot::TaskSlot;
 mod badge;
 mod blueprint;
 pub use blueprint::{
@@ -114,8 +116,10 @@ mod scrollbar;
 mod search_highlight;
 mod select;
 mod separator;
+mod web_link_icons;
 pub use scroll_fade::ScrollFade;
 pub use scrollbar::{Scrollbar, ScrollbarState};
+pub use web_link_icons::{WebLinkIconResolver, set_web_link_icon_resolver};
 mod progress_bar;
 pub use progress_bar::IndeterminateProgressBar;
 mod skeleton;

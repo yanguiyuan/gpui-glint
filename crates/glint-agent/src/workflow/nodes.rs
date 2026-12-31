@@ -384,8 +384,7 @@ impl WorkflowNode for CodeReviewNode {
             );
             let fp = glint_review::fingerprint::resolve_repo_fingerprint(&repo_root);
             let binding = store.load_binding(&fp).unwrap_or_default();
-            let builtins = glint_review::rule_parser::builtin_rules();
-            let rules = store.resolve_rules(&fp, &binding, &builtins);
+            let rules = store.resolve_rules(&fp, &binding, &[]);
             let filter_mode = binding.rules.diff_filter_mode;
             let extra_ignores = binding.ignore.paths.clone();
             let read_agent_docs = binding.rules.read_repo_agent_docs;
@@ -416,25 +415,28 @@ impl WorkflowNode for CodeReviewNode {
                 Vec<glint_review::ReviewRule>,
             )> = Vec::new();
 
+            let compiled_rules = glint_review::engine::CompiledRuleSet::new(&rules);
             for file in &files {
-                let (pat_rules, ast_rules, ai_rules) =
-                    glint_review::engine::dispatch_rules_for_file(file, &rules);
-                applied_pattern = applied_pattern.max(pat_rules.len());
-                if !pat_rules.is_empty() {
-                    findings.extend(glint_review::engine::run_pattern_rules(
+                let dispatched = compiled_rules.dispatch_for_file(file);
+                applied_pattern = applied_pattern.max(dispatched.pattern_rules.len());
+                if !dispatched.pattern_rules.is_empty() {
+                    findings.extend(compiled_rules.run_pattern_rules(
                         file,
-                        &pat_rules,
+                        &dispatched.pattern_rules,
                         filter_mode,
                     ));
                 }
-                for r in ast_rules {
+                for r in dispatched.ast_rules {
                     if seen_ast_ids.insert(r.id.clone()) {
                         all_ast_rules.push(r.clone());
                     }
                 }
-                if !ai_rules.is_empty() {
-                    applied_ai = applied_ai.max(ai_rules.len());
-                    ai_jobs.push((file.clone(), ai_rules.into_iter().cloned().collect()));
+                if !dispatched.ai_rules.is_empty() {
+                    applied_ai = applied_ai.max(dispatched.ai_rules.len());
+                    ai_jobs.push((
+                        file.clone(),
+                        dispatched.ai_rules.into_iter().cloned().collect(),
+                    ));
                 }
             }
 

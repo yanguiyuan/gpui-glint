@@ -1,14 +1,15 @@
 use super::*;
+use background_tasks_ui::BackgroundTasksView;
 
 #[derive(Clone, Default)]
-pub(super) struct ShellTasksSlot(std::rc::Rc<std::cell::RefCell<Option<Entity<background_tasks::Tasks>>>>);
+pub(super) struct ShellTasksSlot(std::rc::Rc<std::cell::RefCell<Option<Entity<BackgroundTasksView>>>>);
 
 impl ShellTasksSlot {
-    pub(super) fn set(&self, tasks: Entity<background_tasks::Tasks>) {
+    pub(super) fn set(&self, tasks: Entity<BackgroundTasksView>) {
         *self.0.borrow_mut() = Some(tasks);
     }
 
-    pub(super) fn get(&self) -> Option<Entity<background_tasks::Tasks>> {
+    pub(super) fn get(&self) -> Option<Entity<BackgroundTasksView>> {
         self.0.borrow().clone()
     }
 }

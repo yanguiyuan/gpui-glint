@@ -269,11 +269,25 @@ impl ProjectFiles {
                 "editor-tool-symbol-outline",
                 "符号大纲",
                 cx,
+                |this, _, cx| {
+                    this.toggle_symbol_outline(cx);
+                },
+            )
+            .checked(self.symbol_outline_open)
+            .into(),
+            PopupMenuAction::in_context(
+                "editor-tool-symbol-picker",
+                "快速跳转符号",
+                cx,
                 |this, window, cx| {
                     this.open_symbol_outline_picker(window, cx);
                 },
             )
-            .detail("Ctrl+F12")
+            .detail(if cfg!(target_os = "macos") {
+                "⌘⇧O"
+            } else {
+                "Ctrl+F12"
+            })
             .into(),
             PopupMenuAction::in_context(
                 "editor-tool-problems",

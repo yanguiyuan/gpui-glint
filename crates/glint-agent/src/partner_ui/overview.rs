@@ -1,7 +1,7 @@
 //! Native companion overview view and interactions.
 use super::*;
 
-impl AgentWorkspace {
+impl PartnerView {
     pub(super) fn partner_overview(
         &self,
         partner: &partners::Partner,
@@ -193,7 +193,11 @@ impl AgentWorkspace {
                                         .text_color(rgb(p.text_muted))
                                         .child(goal.summary.clone()),
                                 )
-                                .child(div().child(self.partner_badge(entry_status(goal), true, cx))),
+                                .child(div().child(self.partner_badge(
+                                    entry_status(goal),
+                                    true,
+                                    cx,
+                                ))),
                         )
                         .child(
                             IconButton::new(Icon::ChevronRight, "查看目标")
@@ -491,16 +495,8 @@ impl AgentWorkspace {
                         .checked(enabled)
                         .theme(self.theme(cx))
                         .on_change(move |on, _, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.partners_ui.notice = this
-                                    .partner_repo()
-                                    .set_proactive(
-                                        id,
-                                        on,
-                                        this.history.active().project.as_deref(),
-                                        &this.provider,
-                                    )
-                                    .err();
+                            let _ = weak.update(cx, |_, cx| {
+                                cx.emit(PartnerEvent::SetProactive(id, on));
                                 cx.notify();
                             });
                         })

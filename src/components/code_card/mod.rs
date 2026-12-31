@@ -13,7 +13,7 @@ use analysis::{
 pub use settings::EditorFeatureSettings;
 use settings::active_editor_settings;
 #[cfg(feature = "markdown")]
-use super::rich_text::{Format, RichText, file_link_color};
+use super::rich_text::{Format, RichText, file_link_color, is_web_link};
 use super::text_completion::{CompletionKey, CompletionState, TextCompletion, completion_menu};
 use super::text_reference::{TextReference, TextReferenceResolver, reference_colors, references};
 use crate::theme::ThemePreset;
@@ -282,6 +282,8 @@ pub struct CodeCard {
     #[cfg(feature = "markdown")]
     rich: Option<RichText>,
     #[cfg(feature = "markdown")]
+    web_link_icons: bool,
+    #[cfg(feature = "markdown")]
     link_editor: Option<Entity<CodeCard>>,
     /// Project root used to expand relative link destinations in tooltips.
     #[cfg(feature = "markdown")]
@@ -290,6 +292,7 @@ pub struct CodeCard {
     link_fallback_roots: Vec<std::path::PathBuf>,
     #[cfg(feature = "markdown")]
     link_tooltip_cache: std::cell::RefCell<std::collections::HashMap<String, String>>,
+    json_valid_cache: std::cell::RefCell<Option<(SharedString, bool)>>,
     wrap_width: Pixels,
     document_managed: bool,
     command_mode: bool,
@@ -413,6 +416,8 @@ impl CodeCard {
             #[cfg(feature = "markdown")]
             rich: None,
             #[cfg(feature = "markdown")]
+            web_link_icons: false,
+            #[cfg(feature = "markdown")]
             link_editor: None,
             #[cfg(feature = "markdown")]
             link_root: None,
@@ -420,6 +425,7 @@ impl CodeCard {
             link_fallback_roots: Vec::new(),
             #[cfg(feature = "markdown")]
             link_tooltip_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            json_valid_cache: std::cell::RefCell::new(None),
             wrap_width: px(0.),
             document_managed: false,
             command_mode: false,

@@ -304,19 +304,24 @@ impl ResponsePanel {
             let node = node.clone();
             let theme = gpui_glint::theme::active_theme(cx);
             let p = theme.palette();
-            let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            let weak_dismiss = cx.entity().downgrade();
+            let menu = gpui_glint::components::ContextMenu::new(
                 "json-path-context-menu",
-                theme,
-                260.,
-                cx,
+                *position,
             )
-            .p_2()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.json_menu = None;
-                cx.notify();
-            }))
+            .width(260.)
+            .theme(theme)
+            .priority(40)
+            .on_dismiss(move |_, cx| {
+                let _ = weak_dismiss.update(cx, |this, cx| {
+                    this.json_menu = None;
+                    cx.notify();
+                });
+            })
             .child(
                 div()
+                    .px(px(6.))
+                    .pt(px(2.))
                     .text_size(px(10.))
                     .text_color(rgb(p.text_muted))
                     .truncate()
@@ -339,16 +344,9 @@ impl ResponsePanel {
                         });
                         cx.notify();
                     })),
-            );
-            view = view.child(
-                gpui::deferred(
-                    gpui::anchored()
-                        .position(*position)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(menu),
-                )
-                .with_priority(40),
-            );
+            )
+            .render(cx);
+            view = view.child(menu);
         }
         view
     }

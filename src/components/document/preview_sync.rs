@@ -150,6 +150,7 @@ impl DocumentEditor {
                         let text = format!("{}\n\n{}", leaf.source, references);
                         let editor = cx.new(|cx| {
                             let mut editor = crate::components::document::with_opt_theme(CodeCard::new(cx, "text", ""), self.theme)
+                                .web_link_icons(self.web_link_icons)
                                 .rich_text(&text)
                                 .link_root(self.link_root.clone())
                                 .link_fallback_roots(self.link_fallback_roots.clone())
@@ -218,6 +219,7 @@ impl DocumentEditor {
                                 for (col, value) in cells.iter().enumerate() {
                                     let cell = cx.new(|cx| {
                                         let mut editor = crate::components::document::with_opt_theme(CodeCard::new(cx, "text", ""), self.theme)
+                                            .web_link_icons(self.web_link_icons)
                                             .rich_text(value)
                                             .link_root(self.link_root.clone())
                                             .link_fallback_roots(self.link_fallback_roots.clone())

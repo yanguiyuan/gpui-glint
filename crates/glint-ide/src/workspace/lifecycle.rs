@@ -23,6 +23,8 @@ impl ManagedFeature<ProjectFiles> for LspFeature {
         host.definition_hover = None;
         host.definition_error = None;
         host.symbol_outline_task = None;
+        host.symbol_outline_lsp_task = None;
+        host.symbol_outline_debounce = None;
         host.lsp_host.clear_all();
         host.lsp_view.update(cx, |view, cx| view.clear_all(cx));
         host.push_diagnostics_to_active_editor(cx);

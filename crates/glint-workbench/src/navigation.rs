@@ -16,34 +16,71 @@ pub enum ModuleKind {
     Settings,
 }
 
-impl ModuleKind {
-    pub const ALL: [Self; 10] = [
-        Self::Agent,
-        Self::Api,
-        Self::Db,
-        Self::Markdown,
-        Self::Requirements,
-        Self::Review,
-        Self::Web,
-        Self::Apps,
-        Self::Plugins,
-        Self::Settings,
-    ];
+/// One entry per independently mountable workspace. Agent/API have multiple
+/// navigation pages but each shares a single entity and popout window.
+#[derive(Clone, Copy, Debug)]
+pub struct ModuleDescriptor {
+    pub home: Route,
+    pub split_fallback: Route,
+    window_title: Option<&'static str>,
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Agent => "Agent",
-            Self::Api => "API 工作台",
-            Self::Db => "数据库管理",
-            Self::Markdown => "Markdown 文档",
-            Self::Requirements => "需求管理",
-            Self::Review => "代码审查",
-            Self::Web => "AI 网页",
-            Self::Apps => "应用管理",
-            Self::Plugins => "插件管理",
-            Self::Settings => "设置",
+impl ModuleDescriptor {
+    const fn new(home: Route) -> Self {
+        Self {
+            home,
+            split_fallback: Route::Agent(glint_agent::Page::Chat),
+            window_title: None,
         }
     }
+}
+
+// Also defines the fallback order after moving a module to a separate window.
+pub const MODULES: &[ModuleDescriptor] = &[
+    ModuleDescriptor {
+        home: Route::Agent(glint_agent::Page::Chat),
+        split_fallback: Route::Db,
+        window_title: Some("Agent"),
+    },
+    ModuleDescriptor {
+        home: Route::Api(glint_api::Page::Requests),
+        split_fallback: Route::Agent(glint_agent::Page::Projects),
+        window_title: Some("API 工作台"),
+    },
+    ModuleDescriptor {
+        split_fallback: Route::Agent(glint_agent::Page::Projects),
+        ..ModuleDescriptor::new(Route::Db)
+    },
+    ModuleDescriptor::new(Route::Markdown),
+    ModuleDescriptor::new(Route::Requirements),
+    ModuleDescriptor::new(Route::Review),
+    ModuleDescriptor::new(Route::Web),
+    ModuleDescriptor::new(Route::Apps),
+    ModuleDescriptor::new(Route::Plugins),
+    ModuleDescriptor::new(Route::Settings),
+];
+
+impl ModuleKind {
+    pub fn descriptor(self) -> &'static ModuleDescriptor {
+        MODULES
+            .iter()
+            .find(|entry| entry.home.module() == self)
+            .expect("module must have a registered home page")
+    }
+
+    pub fn label(self) -> &'static str {
+        let entry = self.descriptor();
+        entry
+            .window_title
+            .unwrap_or_else(|| entry_for_route(entry.home).title)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitTarget {
+    SeparatePane,
+    ProjectAgent,
+    Navigate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +98,20 @@ pub enum Route {
 }
 
 impl Route {
+    pub fn split_with(self, target: Self) -> SplitTarget {
+        use glint_agent::Page::{Chat, Projects};
+        if self.module() != target.module() {
+            SplitTarget::SeparatePane
+        } else if matches!(
+            (self, target),
+            (Self::Agent(Chat), Self::Agent(Projects)) | (Self::Agent(Projects), Self::Agent(Chat))
+        ) {
+            SplitTarget::ProjectAgent
+        } else {
+            SplitTarget::Navigate
+        }
+    }
+
     pub fn module(self) -> ModuleKind {
         match self {
             Self::Agent(_) => ModuleKind::Agent,
@@ -88,6 +139,7 @@ pub enum NavGroup {
 #[derive(Clone, Copy, Debug)]
 pub struct NavEntry {
     pub id: &'static str,
+    pub saved_id: &'static str,
     pub icon: Icon,
     pub title: &'static str,
     pub keywords: &'static str,
@@ -105,6 +157,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "agent chat session conversation ai 对话 聊天 会话",
         shortcut_slot: Some(1),
         route: Route::Agent(glint_agent::Page::Chat),
+        saved_id: "agent:chat",
         group: NavGroup::Agent,
         toggleable: false,
     },
@@ -115,6 +168,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "projects ide code files editor repo git 项目 代码 文件",
         shortcut_slot: Some(2),
         route: Route::Agent(glint_agent::Page::Projects),
+        saved_id: "agent:projects",
         group: NavGroup::Agent,
         toggleable: true,
     },
@@ -125,6 +179,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "partners personas agents 伙伴 角色 助手",
         shortcut_slot: None,
         route: Route::Agent(glint_agent::Page::Partners),
+        saved_id: "agent:partners",
         group: NavGroup::Agent,
         toggleable: true,
     },
@@ -135,6 +190,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "channels wps im messaging 频道 消息 通知",
         shortcut_slot: None,
         route: Route::Agent(glint_agent::Page::Channels),
+        saved_id: "agent:channels",
         group: NavGroup::Agent,
         toggleable: true,
     },
@@ -145,6 +201,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "calendar schedule cron timer 日程 定时 任务 计划",
         shortcut_slot: None,
         route: Route::Agent(glint_agent::Page::Calendar),
+        saved_id: "agent:calendar",
         group: NavGroup::Agent,
         toggleable: true,
     },
@@ -155,6 +212,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "workflows automation pipeline 工作流 自动化 编排",
         shortcut_slot: None,
         route: Route::Agent(glint_agent::Page::Workflows),
+        saved_id: "agent:workflows",
         group: NavGroup::Agent,
         toggleable: true,
     },
@@ -165,6 +223,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "api http rest request websocket postman 接口 请求 调试",
         shortcut_slot: Some(3),
         route: Route::Api(glint_api::Page::Requests),
+        saved_id: "api:requests",
         group: NavGroup::Api,
         toggleable: true,
     },
@@ -175,6 +234,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "env environment variables 环境变量 变量 配置",
         shortcut_slot: None,
         route: Route::Api(glint_api::Page::Environments),
+        saved_id: "api:environments",
         group: NavGroup::Api,
         toggleable: true,
     },
@@ -185,6 +245,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "proxy mock capture network 代理 抓包 网络",
         shortcut_slot: None,
         route: Route::Api(glint_api::Page::Proxies),
+        saved_id: "api:proxies",
         group: NavGroup::Api,
         toggleable: true,
     },
@@ -195,6 +256,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "history log requests 历史 请求记录",
         shortcut_slot: None,
         route: Route::Api(glint_api::Page::History),
+        saved_id: "api:history",
         group: NavGroup::Api,
         toggleable: true,
     },
@@ -205,6 +267,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "mcp tools audit history 调用 历史 工具",
         shortcut_slot: None,
         route: Route::Api(glint_api::Page::Mcp),
+        saved_id: "api:mcp",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -215,6 +278,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "database db sql sqlite postgres mysql 数据库 查询 表",
         shortcut_slot: Some(4),
         route: Route::Db,
+        saved_id: "db",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -225,6 +289,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "markdown md docs notes editor 文档 笔记 编辑器",
         shortcut_slot: Some(5),
         route: Route::Markdown,
+        saved_id: "markdown",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -235,6 +300,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "requirements issues tasks specs 需求 任务 工单",
         shortcut_slot: Some(6),
         route: Route::Requirements,
+        saved_id: "requirements",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -245,6 +311,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "code review cr lint rules diff audit 代码审查 规则 检视",
         shortcut_slot: None,
         route: Route::Review,
+        saved_id: "review",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -255,6 +322,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "web browser webview sites 网页 浏览器",
         shortcut_slot: Some(7),
         route: Route::Web,
+        saved_id: "web",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -265,6 +333,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "apps tools xcode 命令行工具 mise winget homebrew python go rust nodejs bun java dotnet zig uv pnpm yarn git gh git-lfs lazygit jq yq ripgrep fd fzf bat eza zoxide starship neovim cmake ninja just shellcheck sqlite kubectl helm k9s terraform 应用 工具 安装 更新 卸载",
         shortcut_slot: None,
         route: Route::Apps,
+        saved_id: "apps",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -275,6 +344,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "vault password secrets credentials 密码箱 密钥 凭据",
         shortcut_slot: Some(8),
         route: Route::Api(glint_api::Page::Vault),
+        saved_id: "api:vault",
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -285,6 +355,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "plugins extensions registry marketplace 插件 扩展",
         shortcut_slot: Some(9),
         route: Route::Plugins,
+        saved_id: "plugins",
         group: NavGroup::Footer,
         toggleable: true,
     },
@@ -295,28 +366,41 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "settings preferences config provider theme code review 审查 设置 偏好 模型 主题",
         shortcut_slot: None,
         route: Route::Settings,
+        saved_id: "settings",
         group: NavGroup::Footer,
         toggleable: false,
     },
 ];
 
 pub fn entry_for_route(route: Route) -> &'static NavEntry {
-    if route == Route::Agent(glint_agent::Page::Vault) {
-        return NAV_ENTRIES
-            .iter()
-            .find(|entry| entry.id == "nav-vault")
-            .expect("nav-vault entry must exist");
-    }
-    if route == Route::Agent(glint_agent::Page::Settings) {
-        return NAV_ENTRIES
-            .iter()
-            .find(|entry| entry.id == "nav-settings")
-            .expect("nav-settings entry must exist");
-    }
+    let canonical = match route {
+        Route::Agent(glint_agent::Page::Vault) => Route::Api(glint_api::Page::Vault),
+        Route::Agent(glint_agent::Page::Settings) => Route::Settings,
+        Route::Api(glint_api::Page::Plugins) => Route::Plugins,
+        other => other,
+    };
     NAV_ENTRIES
         .iter()
-        .find(|entry| entry.route == route)
-        .unwrap_or(&NAV_ENTRIES[0])
+        .find(|entry| entry.route == canonical)
+        .expect("route must have a registered navigation entry")
+}
+
+/// Keep the secondary entity mounted only once. Promote it if every other
+/// module already has a separate window.
+pub fn popout_fallback(
+    history: &[Route],
+    secondary: Option<Route>,
+    popped: impl Fn(ModuleKind) -> bool,
+) -> Option<Route> {
+    history
+        .iter()
+        .rev()
+        .copied()
+        .chain(MODULES.iter().map(|entry| entry.home))
+        .find(|route| {
+            Some(route.module()) != secondary.map(Route::module) && !popped(route.module())
+        })
+        .or_else(|| secondary.filter(|route| !popped(route.module())))
 }
 
 pub fn route_for_slot(slot: u8) -> Option<Route> {
@@ -532,6 +616,78 @@ impl Render for Navigation {
 mod tests {
     use super::*;
     use gpui::{AppContext, Entity, Subscription, div, px};
+
+    #[test]
+    fn registry_homes_and_navigation_ids_are_unique() {
+        let mut modules = HashSet::new();
+        for descriptor in MODULES {
+            let kind = descriptor.home.module();
+            assert!(modules.insert(kind));
+            assert_eq!(entry_for_route(descriptor.home).route, descriptor.home);
+            assert_ne!(kind, descriptor.split_fallback.module());
+            assert!(!kind.label().is_empty());
+        }
+        let mut nav_ids = HashSet::new();
+        let mut saved_ids = HashSet::new();
+        let mut slots = HashSet::new();
+        for entry in NAV_ENTRIES {
+            assert!(modules.contains(&entry.route.module()));
+            assert!(nav_ids.insert(entry.id));
+            assert!(saved_ids.insert(entry.saved_id));
+            assert_eq!(entry_for_route(entry.route).id, entry.id);
+            if let Some(slot) = entry.shortcut_slot {
+                assert!(slots.insert(slot));
+            }
+        }
+        assert_eq!(ModuleKind::Agent.label(), "Agent");
+        assert_eq!(ModuleKind::Api.label(), "API 工作台");
+        assert_eq!(ModuleKind::Db.label(), "数据库管理");
+    }
+
+    #[test]
+    fn split_selection_preserves_shared_entity_constraints() {
+        use glint_agent::Page::{Chat, Projects};
+        let chat = Route::Agent(Chat);
+        let projects = Route::Agent(Projects);
+        let requests = Route::Api(glint_api::Page::Requests);
+        let history = Route::Api(glint_api::Page::History);
+        assert_eq!(chat.split_with(projects), SplitTarget::ProjectAgent);
+        assert_eq!(projects.split_with(chat), SplitTarget::ProjectAgent);
+        assert_eq!(requests.split_with(history), SplitTarget::Navigate);
+        assert_eq!(chat.split_with(chat), SplitTarget::Navigate);
+        assert_eq!(projects.split_with(requests), SplitTarget::SeparatePane);
+        assert_eq!(ModuleKind::Agent.descriptor().split_fallback, Route::Db);
+        assert_eq!(ModuleKind::Db.descriptor().split_fallback, projects);
+        assert_eq!(ModuleKind::Api.descriptor().split_fallback, projects);
+        assert_eq!(ModuleKind::Web.descriptor().split_fallback, chat);
+    }
+
+    #[test]
+    fn popout_prefers_recent_routes_then_available_module_homes() {
+        let chat = Route::Agent(glint_agent::Page::Chat);
+        let api = Route::Api(glint_api::Page::Requests);
+        let popped = |m| matches!(m, ModuleKind::Agent | ModuleKind::Api);
+        let history = [Route::Db, Route::Web, chat, api];
+        assert_eq!(popout_fallback(&history, None, popped), Some(Route::Web));
+        assert_eq!(
+            popout_fallback(&[], None, |m| m == ModuleKind::Agent),
+            Some(api)
+        );
+        assert_eq!(
+            popout_fallback(&[], None, |m| m == ModuleKind::Api),
+            Some(chat)
+        );
+        assert_eq!(popout_fallback(&[], None, popped), Some(Route::Db));
+        assert_eq!(popout_fallback(&history, None, |_| true), None);
+        assert_eq!(
+            popout_fallback(&history, Some(Route::Web), popped),
+            Some(Route::Db)
+        );
+        assert_eq!(
+            popout_fallback(&history, Some(api), |m| m != ModuleKind::Api),
+            Some(api)
+        );
+    }
 
     struct Harness {
         navigation: Entity<Navigation>,

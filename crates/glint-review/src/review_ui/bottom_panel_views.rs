@@ -1,8 +1,8 @@
 //! Findings and Rules body renderers for `ReviewBottomPanel`.
 
-use super::ReportValidity;
+use super::{ReportValidity, ReviewWorkspace};
 use super::bottom_panel::ReviewBottomPanel;
-use crate::model::{ReviewFinding, Severity};
+use crate::model::{ReviewFinding, RuleScope, Severity};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, div, px, rgb};
 use gpui_glint::components::{
@@ -794,6 +794,14 @@ impl ReviewBottomPanel {
                                     .theme(theme)
                                     .render(),
                             )
+                            .when(rule.scope == RuleScope::Repository, |el| {
+                                el.child(
+                                    ToneBadge::new(rule.scope.label())
+                                        .tone(ReviewWorkspace::scope_tone(&rule.scope))
+                                        .theme(theme)
+                                        .render(),
+                                )
+                            })
                             .child(
                                 ToneBadge::new(rule.severity.label())
                                     .tone(Self::severity_tone(rule.severity))

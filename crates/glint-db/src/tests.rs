@@ -696,3 +696,27 @@ async fn workspace_follows_global_active_theme(cx: &mut gpui::TestAppContext) {
         assert_eq!(ws.theme(cx), ThemePreset::Moonstone);
     });
 }
+
+#[gpui::test]
+fn deleting_last_connection_cancels_pending_schema_load(cx: &mut gpui::TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("connections.json");
+    let cfg = ConnectionConfig::sqlite("sample", ":memory:");
+    let id = cfg.id;
+    let (workspace, window) =
+        cx.add_window_view(|_, cx| DbWorkbench::new_with_storage(path, None, cx));
+    workspace.update(window, |ws, cx| {
+        ws.connections.push(cfg);
+        ws.connect_and_load(id, cx);
+        assert!(ws.is_any_loading(cx));
+        ws.delete_connection(id, cx);
+        assert!(!ws.is_any_loading(cx));
+    });
+    window.run_until_parked();
+    workspace.read_with(window, |ws, cx| {
+        assert!(!ws.is_any_loading(cx));
+        assert!(ws.active_connection.is_none());
+        assert!(ws.tables.is_empty());
+        assert!(ws.error.is_none());
+    });
+}

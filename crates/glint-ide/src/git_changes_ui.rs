@@ -5,14 +5,11 @@
 use crate::{async_job as provider, git_project, ssh_project, workspace_diff};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle,
-    KeyDownEvent, MouseButton, Pixels, Point, Task, Window, div,
+    Pixels, Point, Task, Window, div,
     prelude::*, px, rgb,
 };
 use gpui_glint::{
-    components::{
-        Checkbox, Icon, PopupMenuAction, PopupMenuEntry, PromptEditor,
-        Tooltip, context_menu_surface_with_preferences,
-    },
+    components::{Checkbox, Icon, PopupMenuAction, PopupMenuEntry, PromptEditor, Tooltip},
     theme::ThemePreset,
 };
 use std::{
@@ -912,36 +909,20 @@ pub fn render_change_context_menu<V: 'static>(
     on_close: impl Fn(&mut V) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let close_out = on_close.clone();
-    let close_esc = on_close;
-    let menu = context_menu_surface_with_preferences(menu_id, theme, 200., cx)
-        .track_focus(focus)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-            close_out(this);
-            cx.notify();
-        }))
-        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                close_esc(this);
-                cx.stop_propagation();
+    let weak = cx.entity().downgrade();
+    gpui_glint::components::ContextMenu::new(menu_id, position)
+        .width(200.)
+        .theme(theme)
+        .priority(80)
+        .focus_handle(focus.clone())
+        .on_dismiss(move |_, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                on_close(this);
                 cx.notify();
-            }
-        }))
-        .children(items.into_iter().map(|entry| entry.render(theme)));
-    gpui::deferred(
-        gpui::anchored()
-            .position(position)
-            .snap_to_window_with_margin(px(8.))
-            .child(menu.with_animation(
-                gpui::SharedString::from(format!("{menu_id}-enter")),
-                Animation::new(Duration::from_millis(110)).with_easing(gpui::ease_out_quint()),
-                |view, t| view.opacity(0.65 + 0.35 * t).mt(px(3. * (1. - t))),
-            )),
-    )
-    .with_priority(80)
-    .into_any_element()
+            });
+        })
+        .children(items.into_iter().map(|entry| entry.render(theme)))
+        .render(cx)
 }
 
 /// Renders the shared confirmation dialog for discarding changes or deleting untracked files.

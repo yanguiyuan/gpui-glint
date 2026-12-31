@@ -11,10 +11,9 @@ use crate::sql_tab_ui::{SqlTabEvent, SqlTabView};
 use crate::storage::{self, Field, FieldLink};
 use crate::table_tab_ui::{BrowseLocation, TableTabEvent, TableTabView, TableViewMode};
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, Pixels, Point, SharedString, Subscription, Task,
-    Window,
+    AppContext, ClipboardItem, Context, Entity, Pixels, Point, SharedString, Subscription, Window,
 };
-use gpui_glint::components::{ShellRenderer, Toast, ToastHost, ToastKind};
+use gpui_glint::components::{ShellRenderer, TaskSlot, Toast, ToastHost, ToastKind};
 use gpui_glint::theme::{ThemePreset, active_theme};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -54,7 +53,6 @@ pub struct DbWorkbench {
     pub(super) sidebar_width: f32,
     pub(super) sidebar_visible: bool,
     pub(super) sidebar_resize: Option<(Pixels, f32)>,
-    pub(super) loading: bool,
     pub(super) error: Option<String>,
     pub(super) connection_dialog: Option<Entity<ConnectionDialog>>,
     pub(super) cell_editor: Option<Entity<CellEditorDialog>>,
@@ -63,7 +61,7 @@ pub struct DbWorkbench {
     pub(super) connection_menu: Option<Point<Pixels>>,
     pub(super) cell_menu: Option<CellContextMenuRequest>,
     pub(super) toasts: Entity<ToastHost>,
-    _load_task: Option<Task<()>>,
+    load: TaskSlot,
     _dialog_sub: Option<Subscription>,
     _cell_editor_sub: Option<Subscription>,
     _cell_detail_sub: Option<Subscription>,
@@ -142,7 +140,6 @@ impl DbWorkbench {
             sidebar_width,
             sidebar_visible: true,
             sidebar_resize: None,
-            loading: false,
             error: None,
             connection_dialog: None,
             cell_editor: None,
@@ -151,7 +148,7 @@ impl DbWorkbench {
             connection_menu: None,
             cell_menu: None,
             toasts,
-            _load_task: None,
+            load: TaskSlot::default(),
             _dialog_sub: None,
             _cell_editor_sub: None,
             _cell_detail_sub: None,
@@ -245,7 +242,7 @@ impl DbWorkbench {
     }
 
     pub(super) fn is_any_loading(&self, cx: &gpui::App) -> bool {
-        self.loading
+        self.load.is_loading()
             || self.open_tabs.iter().any(|open| match &open.kind {
                 OpenDbTabKind::Table(tab) => tab.read(cx).is_loading(),
                 OpenDbTabKind::Sql(tab) => tab.read(cx).is_loading(),
@@ -301,7 +298,7 @@ impl DbWorkbench {
                 self.databases.clone(),
                 self.selected_database.clone(),
                 self.tables.clone(),
-                self.loading,
+                self.load.is_loading(),
                 cx,
             );
         });
@@ -455,7 +452,8 @@ impl DbWorkbench {
         link_graph::remove_connection_links(&mut self.links, id);
         self.connections.retain(|c| c.id != id);
         if self.active_connection == Some(id) {
-            self._load_task = None;
+            self.load.cancel();
+            self.error = None;
             self.active_connection = self.connections.first().map(|c| c.id);
             self.databases.clear();
             self.selected_database = None;
@@ -480,7 +478,7 @@ impl DbWorkbench {
         let Some(config) = self.active_config().cloned() else {
             return;
         };
-        self.loading = true;
+        let generation = self.load.begin();
         self.error = None;
         self.databases.clear();
         self.tables.clear();
@@ -491,7 +489,7 @@ impl DbWorkbench {
         cx.notify();
 
         let default_db = self.selected_database.clone();
-        self._load_task = Some(cx.spawn(async move |weak, cx| {
+        let task = cx.spawn(async move |weak, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
@@ -509,7 +507,9 @@ impl DbWorkbench {
                 .await;
 
             let _ = weak.update(cx, |this, cx| {
-                this.loading = false;
+                if !this.load.finish(generation) {
+                    return;
+                }
                 match outcome {
                     Ok((dbs, chosen_db, tables)) => {
                         this.databases = dbs;
@@ -530,7 +530,8 @@ impl DbWorkbench {
                     }
                 }
             });
-        }));
+        });
+        self.load.attach(generation, task);
     }
 
     pub fn select_database(&mut self, database: String, cx: &mut Context<Self>) {
@@ -541,20 +542,22 @@ impl DbWorkbench {
         let Some(config) = self.active_config().cloned() else {
             return;
         };
-        self.loading = true;
+        let generation = self.load.begin();
         self.error = None;
         self.tables.clear();
         self.clear_workspace_tabs_and_overlays(cx);
         self.sync_sidebar_schema(cx);
         cx.notify();
 
-        self._load_task = Some(cx.spawn(async move |weak, cx| {
+        let task = cx.spawn(async move |weak, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move { driver::list_tables(&config, Some(&database)) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.loading = false;
+                if !this.load.finish(generation) {
+                    return;
+                }
                 match outcome {
                     Ok(tables) => {
                         this.tables = tables;
@@ -573,7 +576,8 @@ impl DbWorkbench {
                     }
                 }
             });
-        }));
+        });
+        self.load.attach(generation, task);
     }
 
     fn ensure_table_tab(&mut self, table: String, cx: &mut Context<Self>) -> Entity<TableTabView> {

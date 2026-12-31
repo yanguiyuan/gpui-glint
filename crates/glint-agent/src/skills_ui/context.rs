@@ -53,7 +53,7 @@ impl AgentWorkspace {
             crate::partner_chat::selector_chip(&partners, self.history.active().partner_id);
         for partner in partners.iter() {
             partner_chip = partner_chip
-                .option_avatar(partner.id.to_string(), self.partner_avatar_model(partner));
+                .option_avatar(partner.id.to_string(), self.partners_ui.view.read(cx).partner_avatar_model(partner));
         }
         let color = self.theme(cx).palette().accent;
         let tokens: Vec<_> = catalog

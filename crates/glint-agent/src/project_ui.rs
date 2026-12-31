@@ -154,6 +154,14 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn open_ssh_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_picker = None;
+        let focus = self.composer.focus_handle(cx);
+        self.ssh_dialog
+            .update(cx, |dialog, cx| dialog.open(focus, window, cx));
+        cx.notify();
+    }
+
     pub fn choose_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.page == crate::Page::Projects {
             let restored = self.history.removed_projects.remove(&path);

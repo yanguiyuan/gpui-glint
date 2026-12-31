@@ -67,6 +67,7 @@ impl AgentWorkspace {
                     .link_root(root.clone())
                     .link_fallback_roots(fallback_roots.clone())
                     .activate_preview_links(true)
+                    .web_link_icons(true)
                     .on_card_action(move |action, cx| {
                         use gpui_glint::components::DocumentCardAction;
                         match action {

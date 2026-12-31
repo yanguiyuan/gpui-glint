@@ -21,6 +21,7 @@
 //!       "model_context_windows": {"模型": 1000000},
 //!       "context_window_overrides": {"模型": 131072},
 //!       "response_timeout_seconds": 180,
+//!       "max_output_tokens": 16384,
 //!       "enabled": true
 //!     }
 //!   ]
@@ -96,6 +97,8 @@ struct Entry {
     context_window_overrides: HashMap<String, u64>,
     #[serde(default)]
     response_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
     #[serde(default)]
     enabled: Option<bool>,
 }
@@ -182,6 +185,7 @@ fn build(anchor: &Path, entry: &Entry, fallback_model: &str) -> Option<Config> {
     };
     let mut config = Config::default();
     config.response_timeout_seconds = entry.response_timeout_seconds.unwrap_or(180);
+    config.max_output_tokens = entry.max_output_tokens;
     config.credential_store = Some(anchor.to_path_buf());
     config.models_url = entry
         .models_url

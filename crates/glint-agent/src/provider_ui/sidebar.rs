@@ -169,7 +169,7 @@ impl AgentWorkspace {
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
                             .child(format!(
-                                "{} 个模型{}",
+                                "{} 个模型{}{}",
                                 profile.models.len(),
                                 if self.provider_file_state.is_injected(profile.id) {
                                     " · 配置文件"
@@ -177,7 +177,14 @@ impl AgentWorkspace {
                                     " · 自动发现"
                                 } else {
                                     ""
-                                }
+                                },
+                                self.provider_settings
+                                    .deepseek_balances
+                                    .get(&profile.id)
+                                    .and_then(|res| res.as_ref().ok())
+                                    .and_then(|b| b.compact_total())
+                                    .map(|total| format!(" · {total}"))
+                                    .unwrap_or_default(),
                             )),
                     )
                     .on_click(

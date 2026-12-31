@@ -1,6 +1,47 @@
 use super::*;
 
 impl Workbench {
+    pub(super) fn handle_background_tasks_event(
+        &mut self,
+        _: &Entity<background_tasks_ui::BackgroundTasksView>,
+        event: &background_tasks_ui::BackgroundTasksEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use background_tasks_ui::BackgroundTasksEvent;
+        match event {
+            BackgroundTasksEvent::OpenChanged(open) => self.set_tasks_menu_open(*open, cx),
+            BackgroundTasksEvent::Selected(id) => {
+                if let Some(id) = id.strip_prefix("api/") {
+                    self.dispatch(
+                        Action::Navigate(Route::Api(glint_api::Page::Requests)),
+                        window,
+                        cx,
+                    );
+                    self.api
+                        .update(cx, |api, cx| api.focus_background_task(id, window, cx));
+                    self.set_route_and_persist(Route::Api(self.api.read(cx).page()), false, cx);
+                } else if let Some(id) = id.strip_prefix("apps/") {
+                    self.dispatch(Action::Navigate(Route::Apps), window, cx);
+                    if let Some(apps) = &self.apps {
+                        apps.update(cx, |page, cx| page.focus_background_task(id, cx));
+                    }
+                } else if let Some(id) = id.strip_prefix("agent/") {
+                    self.deactivate_leaving_route(
+                        Route::Agent(glint_agent::Page::Chat),
+                        window,
+                        cx,
+                    );
+                    self.agent
+                        .update(cx, |agent, cx| agent.focus_background_task(id, window, cx));
+                    self.set_route_and_persist(Route::Agent(self.agent.read(cx).page()), false, cx);
+                }
+                self.sync_navigation(cx);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.customizer_open {
             self.customizer_open = false;

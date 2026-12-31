@@ -251,6 +251,41 @@ impl ProjectFiles {
                             .child(
                                 gpui_glint::components::Tooltip::new(
                                     div()
+                                        .id("project-symbol-outline-toggle")
+                                        .debug_selector(|| "project-symbol-outline-toggle".into())
+                                        .size(px(24.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(rgb(if self.symbol_outline_open {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .when(self.symbol_outline_open, |b| {
+                                            b.bg(rgb(p.accent_tint))
+                                        })
+                                        .hover(|s| {
+                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_symbol_outline(cx);
+                                        }))
+                                        .child(Icon::List.render(14.)),
+                                    if cfg!(target_os = "macos") {
+                                        "符号大纲 (⌘⇧O)"
+                                    } else {
+                                        "符号大纲 (Ctrl+F12)"
+                                    },
+                                )
+                                .theme(self.theme(cx))
+                                .render(cx),
+                            )
+                            .child(
+                                gpui_glint::components::Tooltip::new(
+                                    div()
                                         .id("project-editor-tools-menu")
                                         .size(px(24.))
                                         .rounded(px(5.))

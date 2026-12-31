@@ -301,6 +301,7 @@ impl ReviewBottomPanel {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sub_tab = ActiveTab::Rules;
+                        this.workspace.update(cx, |w, cx| w.sync_active_project(cx));
                         cx.notify();
                     }))
                     .child(format!("规则 ({enabled_rules}/{total_rules})")),

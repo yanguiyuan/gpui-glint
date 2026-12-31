@@ -337,9 +337,19 @@ pub(super) struct CodeLine {
 
 /// A glyph-sized icon drawn over the spaces reserved before an inline link.
 #[cfg(feature = "markdown")]
+#[cfg(feature = "markdown")]
+enum LinkGlyph {
+    Svg {
+        icon: crate::components::Icon,
+        color: gpui::Hsla,
+    },
+    Image(std::sync::Arc<gpui::RenderImage>),
+}
+
+#[cfg(feature = "markdown")]
 pub(super) struct LinkIcon {
     bounds: Bounds<Pixels>,
-    icon: crate::components::Icon,
+    glyph: LinkGlyph,
 }
 
 #[cfg(feature = "markdown")]
@@ -376,6 +386,45 @@ pub(crate) fn link_icon_size(font_size: Pixels, slot: Pixels) -> Pixels {
         .min(px(14.))
         .min(slot - px(4.))
         .max(px(0.))
+}
+
+/// Size of an inline website favicon inside its wider reserved slot, matching
+/// body text height for crisp rounded-square legibility.
+#[cfg(feature = "markdown")]
+pub(crate) fn web_link_icon_size(font_size: Pixels, slot: Pixels) -> Pixels {
+    (font_size * 1.0)
+        .min(px(15.))
+        .min(slot - px(2.))
+        .max(px(0.))
+}
+
+/// Bounds of an inline website favicon drawn inside the reserved slot before a
+/// web link. Mirrors [`link_icon_bounds`] with body-height sizing.
+#[cfg(feature = "markdown")]
+pub(crate) fn web_link_icon_bounds(
+    line: &EditorLine,
+    offset: usize,
+    slot: usize,
+    origin: gpui::Point<Pixels>,
+    line_height: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let reserved = slot.min(offset);
+    let left = line.x_for_index(offset - reserved);
+    let right = line.x_for_index(offset);
+    if right <= left {
+        return None;
+    }
+    let band = right - left;
+    let size = web_link_icon_size(line.font_size, band);
+    if size <= px(0.) {
+        return None;
+    }
+    let baseline = origin.y + (line_height - line.ascent - line.descent) / 2. + line.ascent;
+    let center_y = baseline - line.font_size * 0.34;
+    Some(Bounds::new(
+        point(origin.x + left + (band - size) / 2., center_y - size / 2.),
+        gpui::size(size, size),
+    ))
 }
 
 /// Bounds of the link glyph drawn inside the slot reserved before a link.
@@ -653,6 +702,8 @@ impl Element for CodeLine {
         #[cfg(feature = "markdown")]
         let mut link_icons = Vec::new();
         #[cfg(feature = "markdown")]
+        let mut pending_web_icons: Vec<(Bounds<Pixels>, String)> = Vec::new();
+        #[cfg(feature = "markdown")]
         let mut file_link_underlines = Vec::new();
         #[cfg(feature = "markdown")]
         if let Some(rich) = &input.rich {
@@ -660,6 +711,7 @@ impl Element for CodeLine {
                 + (self.line_height - self.line.ascent - self.line.descent) / 2.
                 + self.line.ascent;
             let underline_y = baseline + self.line.descent * 0.618;
+            let file_color = gpui::rgb_to_hsla(rgb(file_link_color(dark)));
             for (range, url) in rich.file_links() {
                 let start = range.start.max(self.start);
                 let stop = range.end.min(end);
@@ -690,8 +742,27 @@ impl Element for CodeLine {
                 {
                     link_icons.push(LinkIcon {
                         bounds,
-                        icon: file_link_icon(url),
+                        glyph: LinkGlyph::Svg {
+                            icon: file_link_icon(url),
+                            color: file_color,
+                        },
                     });
+                }
+            }
+            if rich.has_web_link_icons() {
+                for (range, url) in rich.web_links() {
+                    if range.start < self.start || range.start >= end {
+                        continue;
+                    }
+                    if let Some(bounds) = web_link_icon_bounds(
+                        &self.line,
+                        range.start - self.start,
+                        rich.icon_slot(range.start),
+                        bounds.origin,
+                        self.line_height,
+                    ) {
+                        pending_web_icons.push((bounds, url.to_owned()));
+                    }
                 }
             }
         }
@@ -889,6 +960,28 @@ impl Element for CodeLine {
                 quads
             })
             .unwrap_or_default();
+        #[cfg(feature = "markdown")]
+        if !pending_web_icons.is_empty() {
+            let fallback_color = gpui::rgb_to_hsla(rgb(0x007aff));
+            let card_weak = self.input.downgrade();
+            for (icon_bounds, url) in pending_web_icons {
+                let glyph = match crate::components::web_link_icons::resolve_web_link_icon(
+                    &url,
+                    card_weak.clone(),
+                    cx,
+                ) {
+                    Some(image) => LinkGlyph::Image(image),
+                    None => LinkGlyph::Svg {
+                        icon: crate::components::Icon::Globe,
+                        color: fallback_color,
+                    },
+                };
+                link_icons.push(LinkIcon {
+                    bounds: icon_bounds,
+                    glyph,
+                });
+            }
+        }
         LinePaint {
             inline_code_backgrounds,
             #[cfg(feature = "markdown")]
@@ -945,16 +1038,43 @@ impl Element for CodeLine {
         }
         #[cfg(feature = "markdown")]
         {
-            let link_color = gpui::rgb_to_hsla(rgb(file_link_color(self.input.read(cx).effective_dark(cx))));
+            let ring_color = gpui::rgba(if self.input.read(cx).effective_dark(cx) {
+                0xffffff24
+            } else {
+                0x00000018
+            });
             for icon in paint.link_icons.drain(..) {
-                let _ = window.paint_svg(
-                    icon.bounds,
-                    format!("glint-ui/icons/{}.svg", icon.icon.name()).into(),
-                    None,
-                    gpui::TransformationMatrix::unit(),
-                    link_color,
-                    cx,
-                );
+                match icon.glyph {
+                    LinkGlyph::Svg { icon: svg_icon, color } => {
+                        let _ = window.paint_svg(
+                            icon.bounds,
+                            format!("glint-ui/icons/{}.svg", svg_icon.name()).into(),
+                            None,
+                            gpui::TransformationMatrix::unit(),
+                            color,
+                            cx,
+                        );
+                    }
+                    LinkGlyph::Image(image) => {
+                        let radius = (icon.bounds.size.width * 0.25).min(px(4.));
+                        let _ = window.paint_image(
+                            icon.bounds,
+                            icon.bounds,
+                            gpui::Corners::all(radius),
+                            image,
+                            0,
+                            false,
+                        );
+                        window.paint_quad(gpui::quad(
+                            icon.bounds,
+                            radius,
+                            gpui::transparent_black(),
+                            gpui::Edges::all(px(0.5)),
+                            ring_color,
+                            gpui::BorderStyle::Solid,
+                        ));
+                    }
+                }
             }
         }
         self.line.paint(bounds.origin, self.line_height, window, cx);

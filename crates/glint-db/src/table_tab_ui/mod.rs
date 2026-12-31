@@ -7,11 +7,10 @@ use crate::storage::Field;
 use crate::table_format::{column_to_json, compute_column_layout, format_result_csv, row_to_json};
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, SharedString, Subscription,
-    Task,
 };
 use gpui_glint::components::{
     DataTable, SearchInput, Select, SelectEvent, SelectOption, TableCell, TableColumn, TableEvent,
-    TableRow, TextEntry, ToastKind,
+    TableRow, TaskSlot, TextEntry, ToastKind,
 };
 use gpui_glint::theme::ThemePreset;
 
@@ -161,9 +160,8 @@ pub struct TableTabView {
     link_columns: Vec<String>,
     link_start: Option<Field>,
     prev_table: Option<String>,
-    loading: bool,
     error: Option<String>,
-    _load_task: Option<Task<()>>,
+    load: TaskSlot,
     _table_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -234,9 +232,8 @@ impl TableTabView {
             link_columns,
             link_start,
             prev_table,
-            loading: false,
             error: None,
-            _load_task: None,
+            load: TaskSlot::default(),
             _table_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -255,7 +252,7 @@ impl TableTabView {
     }
 
     pub(crate) fn is_loading(&self) -> bool {
-        self.loading
+        self.load.is_loading()
     }
 
     pub(crate) fn error(&self) -> Option<&str> {
@@ -317,7 +314,7 @@ impl TableTabView {
     }
 
     pub(crate) fn reload_if_empty(&mut self, cx: &mut Context<Self>) {
-        if self.browse_result.is_none() && !self.loading {
+        if self.browse_result.is_none() && !self.load.is_loading() {
             self.reload(cx);
         }
     }
@@ -433,12 +430,12 @@ impl TableTabView {
         let page = self.browse_page;
         let page_size = self.browse_page_size;
         let link_fields = (!self.is_view).then(|| self.link_columns.clone());
-        self.loading = true;
+        let generation = self.load.begin();
         self.error = None;
         cx.emit(TableTabEvent::StatusChanged);
         cx.notify();
 
-        self._load_task = Some(cx.spawn(async move |weak, cx| {
+        let task = cx.spawn(async move |weak, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
@@ -456,7 +453,9 @@ impl TableTabView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.loading = false;
+                if !this.load.finish(generation) {
+                    return;
+                }
                 match outcome {
                     Ok((rows, cols, edits)) => {
                         this.browse_edits = edits;
@@ -501,7 +500,8 @@ impl TableTabView {
                 cx.emit(TableTabEvent::StatusChanged);
                 cx.notify();
             });
-        }));
+        });
+        self.load.attach(generation, task);
     }
 
     fn subscribe_table(

@@ -425,6 +425,7 @@ impl ContextMenu {
     }
 
     pub fn render(self, cx: &App) -> gpui::AnyElement {
+        let anim_id = ElementId::from((self.id.clone(), "enter"));
         let mut surface =
             context_menu_surface_with_preferences(self.id, self.theme, self.width, cx)
                 .flex()
@@ -468,11 +469,25 @@ impl ContextMenu {
 
         surface = surface.children(self.children);
 
+        let content: gpui::AnyElement = if cx.reduce_motion() {
+            surface.into_any_element()
+        } else {
+            use gpui::AnimationExt as _;
+            surface
+                .with_animation(
+                    anim_id,
+                    gpui::Animation::new(std::time::Duration::from_millis(110))
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, t| el.opacity(0.65 + 0.35 * t).mt(px(3. * (1. - t))),
+                )
+                .into_any_element()
+        };
+
         gpui::deferred(
             gpui::anchored()
                 .position(self.position)
                 .snap_to_window_with_margin(px(8.))
-                .child(surface),
+                .child(content),
         )
         .with_priority(self.priority)
         .into_any_element()
@@ -634,5 +649,112 @@ impl TabContextMenu {
             menu = menu.on_dismiss(move |window, cx| on_dismiss(window, cx));
         }
         menu.render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Focusable, Render, point};
+
+    struct MenuHost {
+        open: bool,
+        clicked: usize,
+        dismissed: usize,
+        focus: gpui::FocusHandle,
+    }
+
+    impl Focusable for MenuHost {
+        fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl Render for MenuHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div().size_full();
+            if self.open {
+                let weak_click = cx.entity().downgrade();
+                let weak_dismiss = cx.entity().downgrade();
+                let item = MenuItem::new("ctx-item-1", "复制")
+                    .render()
+                    .debug_selector(|| "ctx-item-1".into())
+                    .on_click(move |_, _, cx| {
+                        let _ = weak_click.update(cx, |this, cx| {
+                            this.clicked += 1;
+                            this.open = false;
+                            cx.notify();
+                        });
+                    });
+                root = root.child(
+                    ContextMenu::new("test-ctx-menu", point(px(40.), px(40.)))
+                        .debug_selector("test-ctx-menu-root")
+                        .focus_handle(self.focus.clone())
+                        .on_dismiss(move |_, cx| {
+                            let _ = weak_dismiss.update(cx, |this, cx| {
+                                this.dismissed += 1;
+                                this.open = false;
+                                cx.notify();
+                            });
+                        })
+                        .child(item)
+                        .render(cx),
+                );
+            }
+            root
+        }
+    }
+
+    #[gpui::test]
+    fn context_menu_clicks_items_and_dismisses_on_outside_click_and_escape(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (host, window) = cx.add_window_view(|_, cx| MenuHost {
+            open: true,
+            clicked: 0,
+            dismissed: 0,
+            focus: cx.focus_handle(),
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("test-ctx-menu-root").is_some());
+
+        // Clicking an item dispatches handler and closes menu.
+        let item_bounds = window.debug_bounds("ctx-item-1").unwrap();
+        window.simulate_click(item_bounds.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.clicked, 1);
+            assert!(!h.open);
+        });
+
+        // Reopen and dismiss via outside click.
+        host.update(window, |h, cx| {
+            h.open = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+        window.simulate_click(point(px(600.), px(500.)), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.dismissed, 1);
+            assert!(!h.open);
+        });
+
+        // Reopen, focus menu, and dismiss via Escape.
+        host.update(window, |h, cx| {
+            h.open = true;
+            cx.notify();
+        });
+        window.update(|window, cx| {
+            let focus = host.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.dismissed, 2);
+            assert!(!h.open);
+        });
     }
 }

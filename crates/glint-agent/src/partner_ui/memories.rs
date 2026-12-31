@@ -1,14 +1,12 @@
 //! Native companion memories view and interactions.
 use super::*;
 
-impl AgentWorkspace {
+impl PartnerView {
     pub(super) fn open_partner_memory(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.partner_tab(Tab::Memories, cx);
-        self.partners_ui.filter = MemoryFilter::All;
-        self.partners_ui
-            .search
-            .update(cx, |e, cx| e.set_value("", cx));
-        self.partners_ui.expanded = Some(id);
+        self.filter = MemoryFilter::All;
+        self.search.update(cx, |e, cx| e.set_value("", cx));
+        self.expanded = Some(id);
     }
     pub(super) fn partner_memories(
         &self,
@@ -26,7 +24,7 @@ impl AgentWorkspace {
         ];
         let selected = filters
             .iter()
-            .position(|filter| *filter == self.partners_ui.filter)
+            .position(|filter| *filter == self.filter)
             .unwrap_or(0);
         let weak = cx.entity().downgrade();
         let filters = div().flex().child(
@@ -41,8 +39,8 @@ impl AgentWorkspace {
             .theme(self.theme(cx))
             .on_change(move |index, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.partners_ui.filter = filters[index];
-                    this.partners_ui.confirming_delete = None;
+                    this.filter = filters[index];
+                    this.confirming_delete = None;
                     cx.notify();
                 });
             })
@@ -65,7 +63,7 @@ impl AgentWorkspace {
                         div().h(px(32.)).w(px(300.)).max_w_full().child(
                             InputField::new("搜索记忆，包括沉睡的经历")
                                 .width(300.)
-                                .control(self.partners_ui.search.clone())
+                                .control(self.search.clone())
                                 .theme(self.theme(cx))
                                 .render(),
                         ),
@@ -78,26 +76,21 @@ impl AgentWorkspace {
                     .text_color(rgb(p.text_muted))
                     .child("当前项目与跨项目记忆。沉睡的记忆仍可搜索，固定的记忆会进入常驻窗口。"),
             );
-        let query = self.partners_ui.search.read(cx).value().trim();
+        let query = self.search.read(cx).value().trim();
         let found = if query.is_empty() {
             Ok(entries.to_vec())
         } else {
-            self.partner_repo().search(
-                id,
-                self.history.active().project.as_deref(),
-                query,
-                true,
-                40,
-            )
+            self.partner_repo()
+                .search(id, self.project.as_deref(), query, true, 40)
         };
         match found {
             Err(error) => body = body.child(self.partner_notice(error, cx)),
             Ok(found) => {
                 let mut visible: Vec<_> = found
                     .into_iter()
-                    .filter(|e| self.partners_ui.filter.matches(e))
+                    .filter(|e| self.filter.matches(e))
                     .collect();
-                visible.sort_by_key(|e| self.partners_ui.expanded != Some(e.id));
+                visible.sort_by_key(|e| self.expanded != Some(e.id));
                 if visible.is_empty() {
                     body = body.child(
                         div()
@@ -126,84 +119,83 @@ impl AgentWorkspace {
     ) -> gpui::AnyElement {
         let p = self.theme(cx).palette();
         let mid = entry.id;
-        let expanded = self.partners_ui.expanded == Some(mid);
+        let expanded = self.expanded == Some(mid);
         let pinned = entry.pinned;
         let group_shared = entry.group_shared;
         let selector = format!("partner-memory-{mid}");
-        let mut card =
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
-                .pb_5()
-                .border_b_1()
-                .border_color(rgb(p.border))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("partner-memory-open-{mid}")))
-                        .cursor_pointer()
-                        .flex()
-                        .items_start()
-                        .gap_3()
-                        .child(
-                            div()
-                                .pt_1()
-                                .text_color(rgb(p.text_muted))
-                                .child(entry_icon(&entry.kind).render(16.)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(entry.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(p.text_muted))
-                                        .child(entry.summary.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(rgb(p.text_muted))
-                                        .child(format!(
-                                            "{} · {}{}",
-                                            entry_scope(entry),
-                                            local_date(entry.occurred_at, "%Y-%m-%d %H:%M"),
-                                            if group_shared { " · 群聊可用" } else { "" }
-                                        )),
-                                ),
-                        )
-                        .child(self.partner_badge(
-                            entry_status(entry),
-                            pinned || entry.kind == "goal_running",
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .text_color(rgb(p.text_muted))
-                                .child(Icon::disclosure(14., expanded)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.partners_ui.expanded = if this.partners_ui.expanded == Some(mid) {
-                                None
-                            } else {
-                                Some(mid)
-                            };
-                            this.partners_ui.confirming_delete = None;
-                            cx.notify();
-                        })),
-                );
+        let mut card = div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .pb_5()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .id(SharedString::from(format!("partner-memory-open-{mid}")))
+                    .cursor_pointer()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .pt_1()
+                            .text_color(rgb(p.text_muted))
+                            .child(entry_icon(&entry.kind).render(16.)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(entry.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(entry.summary.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!(
+                                        "{} · {}{}",
+                                        entry_scope(entry),
+                                        local_date(entry.occurred_at, "%Y-%m-%d %H:%M"),
+                                        if group_shared { " · 群聊可用" } else { "" }
+                                    )),
+                            ),
+                    )
+                    .child(self.partner_badge(
+                        entry_status(entry),
+                        pinned || entry.kind == "goal_running",
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(p.text_muted))
+                            .child(Icon::disclosure(14., expanded)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded = if this.expanded == Some(mid) {
+                            None
+                        } else {
+                            Some(mid)
+                        };
+                        this.confirming_delete = None;
+                        cx.notify();
+                    })),
+            );
         if expanded {
             card = card.child(
                 div()
@@ -230,7 +222,7 @@ impl AgentWorkspace {
                 .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.partners_ui.notice = this
+                    this.notice = this
                         .partner_repo()
                         .set_group_shared(partner, mid, !group_shared)
                         .err();
@@ -254,10 +246,11 @@ impl AgentWorkspace {
                                     .ok_or("伙伴不存在")?;
                                 repo.update(partner, &name, &p.avatar, &p.description)
                             });
-                            this.partners_ui.notice = result.err();
+                            this.notice = result.err();
                             if let Ok(ps) = repo.list() {
                                 if let Some(p) = ps.iter().find(|p| p.id == partner) {
                                     this.select_partner(p, cx);
+                                    cx.emit(PartnerEvent::CatalogChanged);
                                 }
                             }
                             cx.notify();
@@ -271,16 +264,8 @@ impl AgentWorkspace {
                         .size(ButtonSize::Small)
                         .theme(self.theme(cx))
                         .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.partners_ui.notice = this
-                                .partner_repo()
-                                .start_goal(
-                                    partner,
-                                    this.history.active().project.as_deref(),
-                                    mid,
-                                    &this.provider,
-                                )
-                                .err();
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PartnerEvent::StartGoal(partner, mid));
                             cx.notify();
                         })),
                 );
@@ -293,9 +278,9 @@ impl AgentWorkspace {
                         .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.partners_ui.notice = this
+                            this.notice = this
                                 .partner_repo()
-                                .finish_goal(partner, this.history.active().project.as_deref(), mid)
+                                .finish_goal(partner, this.project.as_deref(), mid)
                                 .err();
                             cx.notify();
                         })),
@@ -304,12 +289,7 @@ impl AgentWorkspace {
             if let Some(source) = entry.source["session_id"]
                 .as_str()
                 .and_then(|s| Uuid::parse_str(s).ok())
-                .filter(|id| {
-                    self.history
-                        .sessions
-                        .iter()
-                        .any(|s| s.id == *id && s.project == self.history.active().project)
-                })
+                .filter(|id| self.project_sessions.contains(id))
             {
                 actions = actions.child(
                     Button::new("查看来源会话")
@@ -317,7 +297,9 @@ impl AgentWorkspace {
                         .size(ButtonSize::Small)
                         .theme(self.theme(cx))
                         .render()
-                        .on_click(cx.listener(move |this, _, _, cx| this.switch(source, cx))),
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PartnerEvent::OpenSession(source))
+                        })),
                 );
             }
             actions = actions
@@ -332,20 +314,15 @@ impl AgentWorkspace {
                     .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.partners_ui.notice = this
+                        this.notice = this
                             .partner_repo()
-                            .pin(
-                                partner,
-                                this.history.active().project.as_deref(),
-                                mid,
-                                !pinned,
-                            )
+                            .pin(partner, this.project.as_deref(), mid, !pinned)
                             .err();
                         cx.notify();
                     })),
                 )
                 .child(div().flex_1());
-            if self.partners_ui.confirming_delete == Some(mid) {
+            if self.confirming_delete == Some(mid) {
                 actions = actions
                     .child(
                         Button::new("取消")
@@ -354,7 +331,7 @@ impl AgentWorkspace {
                             .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.partners_ui.confirming_delete = None;
+                                this.confirming_delete = None;
                                 cx.notify();
                             })),
                     )
@@ -365,11 +342,11 @@ impl AgentWorkspace {
                             .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.partners_ui.notice = this
+                                this.notice = this
                                     .partner_repo()
-                                    .delete(partner, this.history.active().project.as_deref(), mid)
+                                    .delete(partner, this.project.as_deref(), mid)
                                     .err();
-                                this.partners_ui.confirming_delete = None;
+                                this.confirming_delete = None;
                                 cx.notify();
                             })),
                     );
@@ -381,7 +358,7 @@ impl AgentWorkspace {
                         .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.partners_ui.confirming_delete = Some(mid);
+                            this.confirming_delete = Some(mid);
                             cx.notify();
                         })),
                 );

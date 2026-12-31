@@ -239,7 +239,70 @@ impl ProjectFiles {
                 }),
         );
 
-        gpui_glint::components::WorkspaceStatusBar::new(breadcrumbs, right)
+        let current_symbol = self
+            .active_file_path()
+            .and_then(|_| self.symbol_outline.read(cx).current_symbol().cloned());
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .overflow_hidden()
+            .child(breadcrumbs)
+            .when_some(current_symbol, |row, sym| {
+                let outline_open = self.symbol_outline_open;
+                let pill = div()
+                    .id("status-bar-current-symbol")
+                    .debug_selector(|| "status-bar-current-symbol".into())
+                    .flex_shrink_0()
+                    .max_w(px(200.))
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(outline_open, |el| el.bg(rgb(t.surface_hover)))
+                    .hover(|s| s.bg(rgb(t.surface_hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_symbol_outline(cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .text_color(rgb(t.accent))
+                            .child(sym.kind),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(if outline_open {
+                                t.accent
+                            } else {
+                                t.text_secondary
+                            }))
+                            .child(sym.name),
+                    );
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.text_muted))
+                        .child("›"),
+                )
+                .child(
+                    gpui_glint::components::Tooltip::new(pill, "点击切换符号大纲")
+                        .theme(self.theme(cx))
+                        .render(cx),
+                )
+            });
+
+        gpui_glint::components::WorkspaceStatusBar::new(left, right)
     }
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {

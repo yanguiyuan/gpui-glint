@@ -32,6 +32,7 @@ mod context_tests {
         window.simulate_resize(size(px(1440.), px(1200.)));
         window.run_until_parked();
         assert!(window.debug_bounds("provider-response-timeout").is_none());
+        assert!(window.debug_bounds("provider-max-output-tokens").is_none());
         for selector in [
             "provider-auth-env",
             "provider-auth-key",
@@ -63,12 +64,14 @@ mod context_tests {
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         window.run_until_parked();
         assert!(window.debug_bounds("provider-response-timeout").is_some());
+        assert!(window.debug_bounds("provider-max-output-tokens").is_some());
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         window
             .background_executor
             .advance_clock(std::time::Duration::from_millis(300));
         window.run_until_parked();
         assert!(window.debug_bounds("provider-response-timeout").is_none());
+        assert!(window.debug_bounds("provider-max-output-tokens").is_none());
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         window.run_until_parked();
         host.update(window, |h, cx| {
@@ -97,16 +100,57 @@ mod context_tests {
             h.provider_settings
                 .response_timeout
                 .update(cx, |e, cx| e.set_value("600", cx));
+            for invalid in ["0", "1000001", "abc"] {
+                h.provider_settings
+                    .max_output_tokens
+                    .update(cx, |e, cx| e.set_value(invalid, cx));
+                h.save_provider(false, cx);
+                assert!(
+                    h.provider_settings
+                        .message
+                        .as_deref()
+                        .unwrap()
+                        .contains("1–1000000")
+                );
+                assert_eq!(
+                    h.catalog
+                        .providers
+                        .iter()
+                        .find(|p| p.id == id)
+                        .unwrap()
+                        .max_output_tokens,
+                    None
+                );
+            }
+            h.provider_settings
+                .max_output_tokens
+                .update(cx, |e, cx| e.set_value("16K", cx));
             h.save_provider(false, cx);
             let catalog =
                 crate::provider_catalog::ProviderCatalog::load(&h.catalog_path(), &[]).unwrap();
             let saved = catalog.providers.into_iter().find(|p| p.id == id).unwrap();
             assert_eq!(saved.response_timeout_seconds, 600);
+            assert_eq!(saved.max_output_tokens, Some(16000));
             h.provider_settings
                 .load(provider::Config::default(), String::new(), false, cx);
             assert_eq!(h.provider_settings.response_timeout.read(cx).value(), "180");
+            assert_eq!(h.provider_settings.max_output_tokens.read(cx).value(), "");
             h.provider_settings.load(saved, String::new(), false, cx);
             assert_eq!(h.provider_settings.response_timeout.read(cx).value(), "600");
+            assert_eq!(
+                h.provider_settings.max_output_tokens.read(cx).value(),
+                "16000"
+            );
+            h.provider_settings
+                .max_output_tokens
+                .update(cx, |e, cx| e.set_value("", cx));
+            h.save_provider(false, cx);
+            let catalog =
+                crate::provider_catalog::ProviderCatalog::load(&h.catalog_path(), &[]).unwrap();
+            let cleared = catalog.providers.into_iter().find(|p| p.id == id).unwrap();
+            assert_eq!(cleared.max_output_tokens, None);
+            h.provider_settings.load(cleared, String::new(), false, cx);
+            assert_eq!(h.provider_settings.max_output_tokens.read(cx).value(), "");
             assert!(!h.provider_settings.more_settings.read(cx).is_expanded());
         });
     }
@@ -608,6 +652,142 @@ mod context_tests {
             full_width > wide_width + px(100.),
             "expected Full chat markdown wider than Wide ({wide_width:?}), got {full_width:?}"
         );
+    }
+
+    #[gpui::test]
+    fn web_search_settings_validate_persist_and_clear_key(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Tools;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+        assert!(window.debug_bounds("save-web-search-settings").is_some());
+        assert!(window.debug_bounds("clear-web-search-key").is_some());
+
+        host.update(window, |h, cx| {
+            h.provider_settings
+                .web_search_base_url
+                .update(cx, |e, cx| e.set_value("ftp://invalid", cx));
+            h.save_web_search_settings(cx);
+            assert!(
+                h.provider_settings
+                    .web_search_message
+                    .as_deref()
+                    .unwrap()
+                    .contains("HTTP(S)")
+            );
+            assert_eq!(
+                crate::web_search::Config::load(&sessions_path).unwrap().base_url,
+                ""
+            );
+
+            h.provider_settings
+                .web_search_base_url
+                .update(cx, |e, cx| e.set_value("https://proxy.example.com", cx));
+            h.provider_settings
+                .web_search_api_key
+                .update(cx, |e, cx| e.set_value("sk-ws-test", cx));
+            h.save_web_search_settings(cx);
+            assert_eq!(
+                crate::web_search::Config::load(&sessions_path).unwrap().base_url,
+                "https://proxy.example.com"
+            );
+            assert_eq!(
+                h.provider_settings.web_search_api_key.read(cx).value(),
+                ""
+            );
+            assert_eq!(
+                crate::web_search::key_source(
+                    &sessions_path,
+                    None,
+                    &crate::web_search::Config::load(&sessions_path).unwrap(),
+                ),
+                crate::web_search::KeySource::Dedicated
+            );
+
+            h.clear_web_search_key(cx);
+            assert_eq!(
+                crate::web_search::key_source(
+                    &sessions_path,
+                    None,
+                    &crate::web_search::Config::load(&sessions_path).unwrap(),
+                ),
+                crate::web_search::KeySource::Missing
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn deepseek_provider_shows_balance_row_and_hides_for_other_providers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let deepseek = provider::Config {
+            name: "DeepSeek".into(),
+            base_url: "https://api.deepseek.com/anthropic".into(),
+            protocol: provider::Protocol::Anthropic,
+            model: "deepseek-flash".into(),
+            models: vec!["deepseek-flash".into()],
+            ..Default::default()
+        };
+        let other = provider::Config {
+            name: "OpenAI".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4o".into(),
+            models: vec!["gpt-4o".into()],
+            ..Default::default()
+        };
+        let ds_id = deepseek.id;
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.catalog.providers.push(deepseek.clone());
+            h.catalog.providers.push(other.clone());
+            h.provider_settings
+                .load(deepseek, String::new(), false, cx);
+            h.provider_settings.deepseek_balances.insert(
+                ds_id,
+                Ok(provider::DeepSeekBalance {
+                    is_available: true,
+                    balance_infos: vec![provider::DeepSeekBalanceInfo {
+                        currency: "CNY".into(),
+                        total_balance: "110.00".into(),
+                        granted_balance: "10.00".into(),
+                        topped_up_balance: "100.00".into(),
+                    }],
+                }),
+            );
+            h.provider_settings.section = Section::Provider;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+        assert!(window.debug_bounds("provider-deepseek-balance").is_some());
+        assert!(window.debug_bounds("provider-refresh-balance").is_some());
+
+        host.update(window, |h, cx| {
+            h.provider_settings.load(other, String::new(), false, cx);
+            cx.notify();
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("provider-deepseek-balance").is_none());
+        assert!(window.debug_bounds("provider-refresh-balance").is_none());
     }
 }
 

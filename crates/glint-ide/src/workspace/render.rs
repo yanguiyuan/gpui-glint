@@ -2,6 +2,7 @@ use super::*;
 
 impl Render for ProjectFiles {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_active_symbol_outline(cx);
         let p = self.theme(cx).palette();
         let document_pane = self.render_document_pane(cx);
         let weak = cx.entity().downgrade();
@@ -371,6 +372,7 @@ impl Render for ProjectFiles {
                     .flex_col()
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
@@ -405,7 +407,106 @@ impl Render for ProjectFiles {
                                 } else {
                                     split.into_any_element()
                                 }
-                            })),
+                            }))
+                            .when(self.show_symbol_outline_panel(), |row| {
+                                use gpui::AnimationExt as _;
+                                let outline_open = self.symbol_outline_open;
+                                let reduce_motion = cx.reduce_motion();
+                                if self.split_pane.is_none() {
+                                    let panel = div()
+                                        .w(px(SYMBOL_OUTLINE_WIDTH))
+                                        .h_full()
+                                        .min_h_0()
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .when(islands, |el| {
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme(cx),
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
+                                        })
+                                        .when(!islands, |el| {
+                                            el.border_l_1()
+                                                .border_color(rgb(p.border))
+                                                .bg(rgb(p.panel))
+                                        })
+                                        .child(self.symbol_outline.clone())
+                                        .when(islands, |el| {
+                                            el.child(island_corners(self.theme(cx)))
+                                        });
+                                    let wrapped: gpui::AnyElement = if reduce_motion {
+                                        if outline_open {
+                                            panel.into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        }
+                                    } else {
+                                        div()
+                                            .overflow_hidden()
+                                            .h_full()
+                                            .flex_shrink_0()
+                                            .child(panel)
+                                            .with_animation(
+                                                if outline_open {
+                                                    "project-symbol-outline-enter"
+                                                } else {
+                                                    "project-symbol-outline-exit"
+                                                },
+                                                gpui::Animation::new(Duration::from_millis(180))
+                                                    .with_easing(gpui::ease_out_quint()),
+                                                move |view, t| {
+                                                    let factor = if outline_open { t } else { 1. - t };
+                                                    view.w(px(SYMBOL_OUTLINE_WIDTH * factor))
+                                                },
+                                            )
+                                            .into_any_element()
+                                    };
+                                    row.child(wrapped)
+                                } else {
+                                    let overlay =
+                                        gpui_glint::components::ThemeSurfaceExt::glass_overlay(
+                                            div()
+                                                .absolute()
+                                                .top(px(40.))
+                                                .right(px(8.))
+                                                .bottom(px(8.))
+                                                .w(px(236.))
+                                                .overflow_hidden(),
+                                            self.theme(cx),
+                                            gpui_glint::components::OverlaySurface::Popover,
+                                            gpui_glint::desktop::reduce_transparency(cx),
+                                        )
+                                        .shadow_xl()
+                                        .occlude()
+                                        .child(self.symbol_outline.clone());
+                                    let wrapped: gpui::AnyElement = if reduce_motion {
+                                        if outline_open {
+                                            overlay.into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        }
+                                    } else {
+                                        overlay
+                                            .with_animation(
+                                                if outline_open {
+                                                    "project-symbol-outline-float-enter"
+                                                } else {
+                                                    "project-symbol-outline-float-exit"
+                                                },
+                                                gpui::Animation::new(Duration::from_millis(150))
+                                                    .with_easing(gpui::ease_out_quint()),
+                                                move |view, t| {
+                                                    let factor = if outline_open { t } else { 1. - t };
+                                                    view.opacity(factor)
+                                                        .mr(px(-12. * (1. - factor)))
+                                                },
+                                            )
+                                            .into_any_element()
+                                    };
+                                    row.child(wrapped)
+                                }
+                            }),
                     )
                     .when(self.lsp_view.read(cx).is_problems_open(), |el| {
                         el.child(self.lsp_problems.clone())

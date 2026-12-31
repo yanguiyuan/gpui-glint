@@ -340,6 +340,7 @@ pub struct DocumentEditor {
     link_root: Option<std::path::PathBuf>,
     link_fallback_roots: Vec<std::path::PathBuf>,
     preview_links: bool,
+    web_link_icons: bool,
     scrollable_preview: bool,
     file_preview_list: Option<gpui::ListState>,
     follow_tail: bool,
@@ -487,6 +488,7 @@ impl DocumentEditor {
         Self {
             embedded_preview: false,
             preview_links: false,
+            web_link_icons: false,
             scrollable_preview: false,
             file_preview_list: None,
             follow_tail: false,

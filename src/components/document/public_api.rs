@@ -19,6 +19,16 @@ impl DocumentEditor {
         self
     }
 
+    /// Enable inline website favicon slots before HTTP(S) links in rendered Markdown.
+    pub fn web_link_icons(mut self, enabled: bool) -> Self {
+        if self.web_link_icons != enabled {
+            self.web_link_icons = enabled;
+            // `DocumentEditor::new` builds initial block views before builder flags run.
+            self.views.clear();
+        }
+        self
+    }
+
     /// Register a callback invoked by actionable buttons inside structured cards.
     pub fn on_card_action(
         mut self,

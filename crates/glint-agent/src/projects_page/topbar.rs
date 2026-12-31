@@ -540,7 +540,7 @@ impl AgentWorkspace {
                     .render(cx)
             })
             .when(!self.background_tasks.host, |bar| {
-                bar.child(self.background_tasks_menu(cx))
+                bar.child(self.background_tasks.view.clone())
             })
     }
 

@@ -564,6 +564,14 @@ mod tests {
             assert!(window.debug_bounds("host-navigation").is_some());
             if page == Page::Calendar {
                 window.update(|window, cx| assert!(host.read(cx).focus.is_focused(window)));
+                let add = window.debug_bounds("schedule-sidebar-new").unwrap();
+                window.simulate_click(add.center(), gpui::Modifiers::default());
+                window.run_until_parked();
+                assert!(window.debug_bounds("schedule-save").is_some());
+                let back = window.debug_bounds("schedule-editor-toggle").unwrap();
+                window.simulate_click(back.center(), gpui::Modifiers::default());
+                window.run_until_parked();
+                assert!(window.debug_bounds("schedule-save").is_none());
             }
             host.read_with(window, |host, cx| {
                 assert_eq!(host.vault.entity_id(), vault.entity_id());

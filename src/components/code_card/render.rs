@@ -209,7 +209,7 @@ impl Render for CodeCard {
                                 let row_start = wrap_start + seg_start;
                                 let wrap_at = wrap_start + cut;
                                 // Keep the icon's spaces on the same row as the label.
-                                for (range, _) in rich.file_links() {
+                                for (range, _) in rich.icon_links() {
                                     let slot_start = range.start - rich.icon_slot(range.start);
                                     if row_start < slot_start
                                         && slot_start < wrap_at

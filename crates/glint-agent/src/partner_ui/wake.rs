@@ -1,7 +1,7 @@
 //! Native companion wake view and interactions.
 use super::*;
 
-impl AgentWorkspace {
+impl PartnerView {
     pub(super) fn partner_wakes(
         &self,
         partner: &partners::Partner,
@@ -129,7 +129,6 @@ impl AgentWorkspace {
                         .debug_selector(move || selector.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = this
-                                .schedule
                                 .schedules
                                 .lock()
                                 .map_err(|_| "日程存储不可用".to_string())
@@ -147,8 +146,8 @@ impl AgentWorkspace {
                                     task.enabled = enable;
                                     store.upsert(task)
                                 });
-                            this.partners_ui.notice = result.err();
-                            this.refresh_calendar(cx);
+                            this.notice = result.err();
+                            cx.emit(PartnerEvent::CalendarChanged);
                             cx.notify();
                         })),
                 );
@@ -160,11 +159,8 @@ impl AgentWorkspace {
                         .size(ButtonSize::Small)
                         .theme(self.theme(cx))
                         .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page = crate::Page::Calendar;
-                            this.layout.show_auxiliary_sidebar = true;
-                            this.edit_schedule(id, cx);
-                            this.refresh_calendar(cx);
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PartnerEvent::EditSchedule(id));
                             cx.notify();
                         })),
                 );

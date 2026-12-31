@@ -551,6 +551,9 @@ pub(super) async fn single_request(
         body["tools"] = context.definitions(config.protocol == Protocol::Anthropic);
     }
     thinking.apply(&mut body, config.protocol);
+    if let Some(limit) = config.max_output_tokens {
+        body["max_tokens"] = json!(limit);
+    }
     let mut request = client.post(endpoint).json(&body);
     if config.protocol == Protocol::Anthropic {
         request = request.header("anthropic-version", "2023-06-01");
@@ -630,11 +633,10 @@ pub(super) async fn single_request(
             received.extend(crate::generation::anthropic_blocks(&parsed["content"]));
         } else {
             let message = &parsed["choices"][0]["message"];
-            if let Some(text) = message["reasoning_content"]
-                .as_str()
-                .filter(|text| !text.is_empty())
-            {
-                received.push(crate::generation::ContentBlock::Thinking(text.into()));
+            if let Some(text) = crate::generation::openai_reasoning_text(message) {
+                received.push(crate::generation::ContentBlock::Thinking(
+                    text.into_owned(),
+                ));
             }
             if let Some(text) = message["content"].as_str().filter(|text| !text.is_empty()) {
                 received.push(crate::generation::ContentBlock::Text(text.into()));
@@ -649,11 +651,11 @@ pub(super) async fn single_request(
     } else {
         parsed["choices"][0]["finish_reason"].as_str()
     };
-    if let Some(error) = crate::generation::stop_error(stop) {
-        return Err(error.into());
-    }
     let mut metrics = crate::generation::Metrics::default();
     metrics.usage(&parsed["usage"]);
+    if let Some(error) = crate::generation::stop_error_with_metrics(stop, Some(&metrics)) {
+        return Err(error.into());
+    }
     let stats = metrics.finish(started.elapsed().as_millis() as u64);
     if config.protocol == Protocol::Anthropic {
         let text = parsed["content"]
@@ -714,20 +716,12 @@ pub(super) async fn single_request(
     let text = text.unwrap_or_default();
     let decoded = crate::tools::decode_calls(message, false)?;
     let tool_calls = decoded.calls;
+    let reasoning = crate::generation::openai_reasoning_text(message);
     if text.trim().is_empty() && tool_calls.is_empty() {
-        return Err(crate::generation::empty_reply_error(
-            stop,
-            message["reasoning_content"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty()),
-        )
-        .into());
+        return Err(crate::generation::empty_reply_error(stop, reasoning.is_some()).into());
     }
     let mut blocks = Vec::new();
-    if let Some(reasoning) = message["reasoning_content"]
-        .as_str()
-        .filter(|text| !text.is_empty())
-    {
+    if let Some(reasoning) = reasoning.as_deref() {
         blocks.push(crate::generation::ContentBlock::Thinking(reasoning.into()));
     }
     if !text.is_empty() {
@@ -745,7 +739,7 @@ pub(super) async fn single_request(
         stats,
         tool_calls,
         argument_errors: decoded.errors,
-        reasoning: message["reasoning_content"].as_str().unwrap_or("").into(),
+        reasoning: reasoning.map(std::borrow::Cow::into_owned).unwrap_or_default(),
         ..Default::default()
     })
 }

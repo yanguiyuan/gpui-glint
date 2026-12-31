@@ -70,6 +70,7 @@ const GIT_LOG_DEFAULT_HEIGHT: f32 = 300.;
 const GIT_LOG_MIN_HEIGHT: f32 = 160.;
 const GIT_LOG_MAX_HEIGHT: f32 = 640.;
 const GIT_LOG_DIVIDER_HEIGHT: f32 = 5.;
+const SYMBOL_OUTLINE_WIDTH: f32 = 224.;
 
 pub struct ProjectExcerpt {
     pub project: PathBuf,
@@ -252,6 +253,14 @@ pub struct ProjectFiles {
     split_pane: Option<SplitPane>,
     quick_picker: Option<QuickPickerState>,
     symbol_outline_task: Option<Task<()>>,
+    symbol_outline: Entity<crate::outline_ui::SymbolOutlineView>,
+    symbol_outline_open: bool,
+    symbol_outline_closing_until: Option<std::time::Instant>,
+    symbol_outline_close_task: Option<Task<()>>,
+    symbol_outline_sync_key: Option<(String, SharedString)>,
+    symbol_outline_debounce: Option<Task<()>>,
+    symbol_outline_lsp_task: Option<Task<()>>,
+    _outline_subscription: gpui::Subscription,
     lsp_view: Entity<LspView>,
     lsp_problems: Entity<LspProblemsPanel>,
     lsp_host: LspHostState,
@@ -463,6 +472,20 @@ impl ProjectFiles {
                 this.handle_lsp_event(event, cx);
             }),
         ];
+        let symbol_outline = cx.new(crate::outline_ui::SymbolOutlineView::new);
+        let outline_subscription = cx.subscribe(
+            &symbol_outline,
+            |this, _, event: &crate::outline_ui::SymbolOutlineEvent, cx| match event {
+                crate::outline_ui::SymbolOutlineEvent::JumpToLine(line) => {
+                    if let Some(path) = this.active_file_path() {
+                        this.open_at(path, Some(*line), cx);
+                    }
+                }
+                crate::outline_ui::SymbolOutlineEvent::Close => {
+                    this.set_symbol_outline_open(false, cx);
+                }
+            },
+        );
         let status_breadcrumb = cx.new(|_| {
             gpui_glint::components::PathBreadcrumb::new("")
                 .above(true)
@@ -531,6 +554,14 @@ impl ProjectFiles {
             split_pane: None,
             quick_picker: None,
             symbol_outline_task: None,
+            symbol_outline,
+            symbol_outline_open: false,
+            symbol_outline_closing_until: None,
+            symbol_outline_close_task: None,
+            symbol_outline_sync_key: None,
+            symbol_outline_debounce: None,
+            symbol_outline_lsp_task: None,
+            _outline_subscription: outline_subscription,
             lsp_view,
             lsp_problems,
             lsp_host: LspHostState::default(),

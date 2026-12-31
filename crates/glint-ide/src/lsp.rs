@@ -15,4 +15,6 @@ pub use intelligence::{
     parse_completion, parse_document_highlights, parse_hover, parse_hover_markdown,
     parse_signature_help, parse_workspace_edit,
 };
-pub use symbols::{DocumentSymbolItem, extract_local_symbols, parse_document_symbols};
+pub use symbols::{
+    DocumentSymbolItem, active_symbol_for_line, extract_local_symbols, parse_document_symbols,
+};

@@ -717,6 +717,11 @@ impl AgentWorkspace {
                                     .when(index == 0, |col| col.children(self.system_events(0, false, cx)))
                                     .children(self.message_retry_editor(index, cx))
                                     .when(!self.is_editing_message(index), |body| {
+                                        if !message.tools.is_empty() {
+                                            crate::web_search_tool_ui::seed_host_icons_from_tools(
+                                                &message.tools,
+                                            );
+                                        }
                                         let notice = message.role == Role::Notice;
                                         let notice_text = notice.then(|| {
                                             if message.blocks.is_empty() {

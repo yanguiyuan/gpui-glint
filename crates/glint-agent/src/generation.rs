@@ -273,6 +273,7 @@ pub struct Completion {
 pub struct Metrics {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
     context_input_tokens: Option<u64>,
     context_window: Option<u64>,
     first_output: Option<u64>,
@@ -307,6 +308,28 @@ impl Metrics {
         {
             self.output_tokens = Some(output);
         }
+        if let Some(reasoning) = value["completion_tokens_details"]["reasoning_tokens"]
+            .as_u64()
+            .or(value["output_tokens_details"]["reasoning_tokens"].as_u64())
+            .or(value["reasoning_tokens"].as_u64())
+        {
+            self.reasoning_tokens = Some(reasoning);
+        }
+    }
+
+    pub(crate) fn usage_summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(input) = self.input_tokens {
+            parts.push(format!("输入 {input}"));
+        }
+        if let Some(output) = self.output_tokens {
+            if let Some(reasoning) = self.reasoning_tokens.filter(|r| *r > 0) {
+                parts.push(format!("输出 {output}（含思考 {reasoning}）"));
+            } else {
+                parts.push(format!("输出 {output}"));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("，"))
     }
 
     pub fn context_tokens(&self) -> Option<u64> {
@@ -338,6 +361,36 @@ impl Metrics {
             generation_ms,
         }
     }
+}
+
+pub(crate) fn openai_reasoning_text(container: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(text) = container["reasoning_content"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+    {
+        return Some(std::borrow::Cow::Borrowed(text));
+    }
+    if let Some(text) = container["reasoning"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+    {
+        return Some(std::borrow::Cow::Borrowed(text));
+    }
+    let details = container["reasoning_details"].as_array()?;
+    let mut joined = String::new();
+    for item in details {
+        if item["type"].as_str() == Some("reasoning.encrypted") {
+            continue;
+        }
+        if let Some(text) = item["text"]
+            .as_str()
+            .or_else(|| item["summary"].as_str())
+            .filter(|text| !text.is_empty())
+        {
+            joined.push_str(text);
+        }
+    }
+    (!joined.is_empty()).then_some(std::borrow::Cow::Owned(joined))
 }
 
 /// Newline/event framing is decoded after assembling complete byte lines, so
@@ -555,7 +608,8 @@ impl StreamCompletion {
                     }
                 }
             }
-            if let Some(reasoning) = choice["delta"]["reasoning_content"].as_str() {
+            let reasoning = openai_reasoning_text(&choice["delta"]);
+            if let Some(reasoning) = reasoning.as_deref() {
                 self.reasoning.push_str(reasoning);
                 self.append_part(reasoning, true);
             }
@@ -566,10 +620,7 @@ impl StreamCompletion {
                 self.metrics.output(elapsed_ms);
                 self.text.push_str(text);
                 self.append_part(text, false);
-            } else if choice["delta"]["reasoning_content"]
-                .as_str()
-                .is_some_and(|text| !text.is_empty())
-            {
+            } else if reasoning.is_some() {
                 self.metrics.output(elapsed_ms);
             }
             if choice["finish_reason"].is_string() {
@@ -597,7 +648,8 @@ impl StreamCompletion {
                 "Provider 响应流中断，回复尚未完成".into(),
             ));
         }
-        if let Some(error) = stop_error(self.stop_reason.as_deref()) {
+        if let Some(error) = stop_error_with_metrics(self.stop_reason.as_deref(), Some(&self.metrics))
+        {
             return Err(error.into());
         }
         let mut argument_errors = std::collections::HashMap::new();
@@ -677,10 +729,19 @@ impl StreamCompletion {
     }
 }
 
-pub fn stop_error(reason: Option<&str>) -> Option<String> {
-    match reason {
-        Some("max_tokens" | "length") => Some("模型达到本次输出 token 上限，回复被截断（思考也占用输出额度）。请提高输出预算或降低思考强度后重试；已收到的过程已保留。".into()),
-        Some("content_filter" | "refusal") => Some("模型因内容过滤或拒绝策略结束回复，已收到的过程已保留。".into()),
+pub fn stop_error_with_metrics(reason: Option<&str>, metrics: Option<&Metrics>) -> Option<String> {
+    let raw = reason?;
+    let detail = match metrics.and_then(Metrics::usage_summary) {
+        Some(usage) => format!("结束原因：{raw}；本次统计：{usage}"),
+        None => format!("结束原因：{raw}"),
+    };
+    match raw {
+        "max_tokens" | "length" => Some(format!(
+            "模型达到本次输出 token 上限，回复被截断（思考也占用输出额度；{detail}）。请提高输出预算或降低思考强度后重试；已收到的过程已保留。"
+        )),
+        "content_filter" | "refusal" => Some(format!(
+            "模型因内容过滤或拒绝策略结束回复（{detail}），已收到的过程已保留。"
+        )),
         _ => None,
     }
 }
@@ -1034,6 +1095,62 @@ mod tests {
         assert!(
             matches!(&reply.blocks[..], [ContentBlock::Thinking(plan), ContentBlock::Text(before), ContentBlock::ToolCall(call), ContentBlock::Text(after)] if plan == "plan" && before == "before" && call.arguments["path"] == "README.md" && after == "after")
         );
+    }
+
+    #[test]
+    fn openai_reasoning_accepts_reasoning_and_details_without_duplicating_reasoning_content() {
+        let mut stream = StreamCompletion::default();
+        for delta in [
+            serde_json::json!({"reasoning_content":"primary ","reasoning":"ignored"}),
+            serde_json::json!({"reasoning":"fallback "}),
+            serde_json::json!({"reasoning_details":[
+                {"type":"reasoning.text","text":"detail "},
+                {"type":"reasoning.encrypted","data":"opaque"},
+                {"type":"reasoning.summary","summary":"sum"}
+            ]}),
+            serde_json::json!({"content":"ok"}),
+        ] {
+            stream
+                .push(
+                    format!(
+                        "data: {}\n\n",
+                        serde_json::json!({"choices":[{"delta":delta}]})
+                    )
+                    .as_bytes(),
+                    100,
+                )
+                .unwrap();
+        }
+        stream.push(b"data: [DONE]\n\n", 200).unwrap();
+        let reply = stream.finish(200).unwrap();
+        assert_eq!(reply.reasoning, "primary fallback detail sum");
+        assert!(
+            matches!(&reply.blocks[..], [ContentBlock::Thinking(plan), ContentBlock::Text(text)] if plan == "primary fallback detail sum" && text == "ok")
+        );
+    }
+
+    #[test]
+    fn stop_error_surfaces_raw_reason_and_usage_counts() {
+        let mut stream = StreamCompletion::default();
+        stream.push(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":23292,\"completion_tokens\":21,\"completion_tokens_details\":{\"reasoning_tokens\":12}}}\n\ndata: [DONE]\n\n",
+            100,
+        ).unwrap();
+        let error = stream.finish(120).unwrap_err();
+        assert!(error.contains("token 上限"), "{error}");
+        assert!(error.contains("结束原因：length"), "{error}");
+        assert!(error.contains("输入 23292"), "{error}");
+        assert!(error.contains("输出 21（含思考 12）"), "{error}");
+
+        let mut anthropic = StreamCompletion::default();
+        anthropic.push(
+            b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":8192}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+            100,
+        ).unwrap();
+        let error = anthropic.finish(120).unwrap_err();
+        assert!(error.contains("结束原因：max_tokens"), "{error}");
+        assert!(error.contains("输入 500"), "{error}");
+        assert!(error.contains("输出 8192"), "{error}");
     }
 
     #[test]

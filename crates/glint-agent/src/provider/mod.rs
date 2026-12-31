@@ -86,6 +86,77 @@ impl Thinking {
     }
 }
 
+pub fn is_deepseek_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("api.deepseek.com")
+        || host.to_ascii_lowercase().ends_with(".deepseek.com")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeepSeekBalanceInfo {
+    pub currency: String,
+    pub total_balance: String,
+    #[serde(default)]
+    pub granted_balance: String,
+    #[serde(default)]
+    pub topped_up_balance: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeepSeekBalance {
+    pub is_available: bool,
+    #[serde(default)]
+    pub balance_infos: Vec<DeepSeekBalanceInfo>,
+}
+
+fn format_currency_amount(currency: &str, amount: &str) -> String {
+    match currency.trim().to_ascii_uppercase().as_str() {
+        "CNY" => format!("¥{amount}"),
+        "USD" => format!("${amount}"),
+        "" => amount.to_owned(),
+        other => format!("{other} {amount}"),
+    }
+}
+
+impl DeepSeekBalance {
+    pub fn compact_total(&self) -> Option<String> {
+        let items: Vec<String> = self
+            .balance_infos
+            .iter()
+            .filter(|info| !info.total_balance.trim().is_empty())
+            .map(|info| format_currency_amount(&info.currency, info.total_balance.trim()))
+            .collect();
+        (!items.is_empty()).then(|| items.join(" / "))
+    }
+
+    pub fn summary(&self) -> String {
+        let status = if self.is_available {
+            "可用"
+        } else {
+            "余额不足"
+        };
+        if self.balance_infos.is_empty() {
+            return status.to_owned();
+        }
+        let items: Vec<String> = self
+            .balance_infos
+            .iter()
+            .map(|info| {
+                let total = format_currency_amount(&info.currency, info.total_balance.trim());
+                let topped = info.topped_up_balance.trim();
+                let granted = info.granted_balance.trim();
+                if topped.is_empty() && granted.is_empty() {
+                    total
+                } else {
+                    let topped = format_currency_amount(&info.currency, topped);
+                    let granted = format_currency_amount(&info.currency, granted);
+                    format!("{total}（充值 {topped} + 赠金 {granted}）")
+                }
+            })
+            .collect();
+        format!("{status} · {}", items.join(" · "))
+    }
+}
+
 fn default_response_timeout_seconds() -> u64 {
     180
 }
@@ -95,6 +166,8 @@ fn default_response_timeout_seconds() -> u64 {
 pub struct Config {
     #[serde(default = "default_response_timeout_seconds")]
     pub response_timeout_seconds: u64,
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
     /// Runtime-only database anchor; never serialized into provider metadata.
     #[serde(skip)]
     pub(crate) credential_store: Option<PathBuf>,
@@ -127,6 +200,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             response_timeout_seconds: default_response_timeout_seconds(),
+            max_output_tokens: None,
             credential_store: None,
             models_url: None,
             protocol: Protocol::OpenAi,
@@ -195,6 +269,43 @@ impl Config {
         }
     }
 
+    pub fn is_deepseek(&self) -> bool {
+        self.kind == Kind::Compatible
+            && (self.discovery_id.as_deref() == Some("deepseek")
+                || Url::parse(self.base_url.trim())
+                    .ok()
+                    .and_then(|url| url.host_str().map(is_deepseek_host))
+                    .unwrap_or(false))
+    }
+
+    pub fn deepseek_balance_endpoint(&self) -> Result<Option<Url>, String> {
+        if !self.is_deepseek() {
+            return Ok(None);
+        }
+        let mut url = Url::parse(self.base_url.trim()).map_err(|_| "请输入完整的 Base URL")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Base URL 必须为 HTTP(S) 地址，且不能包含凭据、查询参数或片段".into());
+        }
+        let mut prefix = url.path().trim_end_matches('/');
+        loop {
+            if let Some(stripped) = prefix.strip_suffix("/v1") {
+                prefix = stripped.trim_end_matches('/');
+            } else if let Some(stripped) = prefix.strip_suffix("/anthropic") {
+                prefix = stripped.trim_end_matches('/');
+            } else {
+                break;
+            }
+        }
+        url.set_path(&format!("{prefix}/user/balance"));
+        Ok(Some(url))
+    }
+
     pub fn migrate(value: &mut Value) {
         if value.get("protocol").is_none()
             && matches!(
@@ -251,6 +362,11 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=86400).contains(&self.response_timeout_seconds) {
             return Err("响应空闲超时必须为 1–86400 秒".into());
+        }
+        if let Some(tokens) = self.max_output_tokens
+            && !(1..=1_000_000).contains(&tokens)
+        {
+            return Err("最大输出 token 必须为 1–1000000 的整数".into());
         }
         if self.kind == Kind::ChatGpt {
             return Ok(());
@@ -309,6 +425,33 @@ pub struct ModelCatalog {
 #[cfg(test)]
 pub async fn list_models(config: Config, key: String) -> Result<Vec<String>, String> {
     Ok(list_model_catalog(config, key).await?.models)
+}
+
+pub async fn fetch_deepseek_balance(config: Config, key: String) -> Result<DeepSeekBalance, String> {
+    let Some(url) = config.deepseek_balance_endpoint()? else {
+        return Err("当前供应商不是 DeepSeek，不支持余额查询".into());
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("请先配置 DeepSeek API Key".into());
+    }
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "无法初始化余额查询客户端")?;
+    let response = client
+        .get(url)
+        .bearer_auth(key)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|_| "无法查询 DeepSeek 余额，请检查网络或服务地址")?;
+    let data = response_json(response, key)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_value(data).map_err(|_| "DeepSeek 余额响应格式无效".into())
 }
 
 pub async fn list_model_catalog(config: Config, key: String) -> Result<ModelCatalog, String> {

@@ -5,7 +5,7 @@
 
 mod api_tools;
 mod app_icon;
-mod background_tasks;
+mod background_tasks_ui;
 mod boot;
 mod cli_open;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -239,13 +239,14 @@ impl Workbench {
             api.set_host_background_tasks(true);
         });
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
-        let task_owner = cx.entity().downgrade();
-        task_menu.set(
-            cx.new(|cx| background_tasks::Tasks::new(api.clone(), agent.clone(), task_owner, cx)),
-        );
+        let tasks = cx.new(|cx| {
+            background_tasks_ui::BackgroundTasksView::new(api.clone(), agent.clone(), cx)
+        });
+        task_menu.set(tasks.clone());
         let initial_plugin_fp = plugin_host.read(cx).plugin_sync_fingerprint();
         let subscriptions = vec![
             plugin_catalog_subscription,
+            cx.subscribe_in(&tasks, window, Self::handle_background_tasks_event),
             cx.subscribe_in(
                 &route_indicator,
                 window,
@@ -475,18 +476,7 @@ impl Render for Workbench {
         } else if matches!(self.route, Route::Web) {
             self.render_pane_content(Route::Web, cx)
         } else {
-            let route_key = match self.route {
-                Route::Agent(_) => 0usize,
-                Route::Api(_) => 1,
-                Route::Db => 2,
-                Route::Markdown => 3,
-                Route::Requirements => 4,
-                Route::Review => 8,
-                Route::Web => 5,
-                Route::Apps => 6,
-                Route::Plugins => 7,
-                Route::Settings => 9,
-            };
+            let route_key = self.route.module() as usize;
             div()
                 .size_full()
                 .child(self.render_pane_content(self.route, cx))

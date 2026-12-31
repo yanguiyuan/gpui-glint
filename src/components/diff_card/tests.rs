@@ -432,6 +432,271 @@
         assert_eq!(added, vec![4..16]); // select_field
     }
 
+    fn legacy_changed_word_ranges(
+        deleted: &str,
+        added: &str,
+    ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+        fn words(text: &str) -> Vec<(Range<usize>, &str)> {
+            let mut result = Vec::new();
+            let mut start = None;
+            let mut wordlike = false;
+            for (index, ch) in text.char_indices() {
+                let current = ch.is_alphanumeric() || ch == '_';
+                if current != wordlike
+                    && let Some(begin) = start.take()
+                {
+                    result.push((begin..index, &text[begin..index]));
+                }
+                if current != wordlike || start.is_none() {
+                    start = Some(index);
+                }
+                wordlike = current;
+            }
+            if let Some(begin) = start {
+                result.push((begin..text.len(), &text[begin..]));
+            }
+            result
+        }
+        let old_words = words(deleted);
+        let new_words = words(added);
+        if old_words.len().saturating_mul(new_words.len()) > 100_000 {
+            return (vec![0..deleted.len()], vec![0..added.len()]);
+        }
+        let mut lcs = vec![vec![0u32; new_words.len() + 1]; old_words.len() + 1];
+        for i in (0..old_words.len()).rev() {
+            for j in (0..new_words.len()).rev() {
+                lcs[i][j] = if old_words[i].1 == new_words[j].1 {
+                    lcs[i + 1][j + 1] + 1
+                } else {
+                    lcs[i + 1][j].max(lcs[i][j + 1])
+                };
+            }
+        }
+        let mut deleted_changed = Vec::new();
+        let mut added_changed = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < old_words.len() && j < new_words.len() {
+            if old_words[i].1 == new_words[j].1 {
+                i += 1;
+                j += 1;
+            } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+                deleted_changed.push(old_words[i].0.clone());
+                i += 1;
+            } else {
+                added_changed.push(new_words[j].0.clone());
+                j += 1;
+            }
+        }
+        while i < old_words.len() {
+            deleted_changed.push(old_words[i].0.clone());
+            i += 1;
+        }
+        while j < new_words.len() {
+            added_changed.push(new_words[j].0.clone());
+            j += 1;
+        }
+        (deleted_changed, added_changed)
+    }
+
+    #[test]
+    fn word_ranges_optimized_matches_legacy_across_edge_cases() {
+        let cases = [
+            ("", ""),
+            ("same line", "same line"),
+            ("", "inserted"),
+            ("deleted", ""),
+            ("mod compound_input;", "mod compare_input;"),
+            ("foo", "foo_bar"),
+            ("foo_bar", "bar"),
+            ("a = b;", "a += b;"),
+            ("a   b", "a b"),
+            ("a b a", "a a"),
+            ("a b b", "a b"),
+            ("x x y", "x y"),
+            ("let v = foo(a, b, c);", "let v = bar(a, x, c, d);"),
+            ("中文_旧变量 + 数值 == 1", "中文_新变量 + 数值 != 2"),
+            ("let msg = \"你好 世界\";", "let msg = \"你好 Rust 世界\";"),
+            ("🚀 a b c", "🚀 a x c"),
+        ];
+        for (old, new) in cases {
+            assert_eq!(
+                changed_word_ranges(old, new),
+                legacy_changed_word_ranges(old, new),
+                "mismatch for old={old:?}, new={new:?}"
+            );
+        }
+
+        // Larger flat-Vec DP path (> 2048 cells): 60 tokens x 60 tokens = 3721 cells.
+        let big_old = (0..60)
+            .map(|i| if i % 7 == 0 { format!("old_{i}") } else { format!("tok_{i}") })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let big_new = (0..60)
+            .map(|i| if i % 7 == 0 { format!("new_{i}") } else { format!("tok_{i}") })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            changed_word_ranges(&big_old, &big_new),
+            legacy_changed_word_ranges(&big_old, &big_new)
+        );
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn diff_word_ranges_performance() {
+        use std::time::Instant;
+
+        fn median_ms(samples: &mut [f64]) -> f64 {
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        }
+
+        // (a) 1,000 realistic code-edit pairs (~120 chars, 1-3 edited tokens).
+        let realistic: Vec<(String, String)> = (0..1000)
+            .map(|i| {
+                let old = format!(
+                    "    pub fn handle_request_batch_{i}(&mut self, state: &AppState, timeout_ms: u64, retry_count: usize) -> Result<ResponsePayload, ServiceError> {{"
+                );
+                let new = format!(
+                    "    pub fn handle_request_batch_{i}(&mut self, state: &AppState, timeout_ms: u128, max_retries: usize) -> Result<ResponsePayload, ServiceError> {{"
+                );
+                (old, new)
+            })
+            .collect();
+
+        let mut old_t = Vec::new();
+        let mut new_t = Vec::new();
+        for _ in 0..7 {
+            let t0 = Instant::now();
+            let mut old_out = 0usize;
+            for (a, b) in &realistic {
+                let (d, ad) = legacy_changed_word_ranges(a, b);
+                old_out += d.len() + ad.len();
+            }
+            old_t.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let t1 = Instant::now();
+            let mut new_out = 0usize;
+            for (a, b) in &realistic {
+                let (d, ad) = changed_word_ranges(a, b);
+                new_out += d.len() + ad.len();
+            }
+            new_t.push(t1.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(new_out, old_out);
+        }
+        let om = median_ms(&mut old_t);
+        let nm = median_ms(&mut new_t);
+        eprintln!(
+            "[word_diff realistic 1000 pairs] {:.3}ms -> {:.3}ms ({:.1}x)",
+            om,
+            nm,
+            om / nm.max(1e-6)
+        );
+
+        // (b) 400 heavy multi-edit line pairs (~50 tokens/line, ~15 changed tokens).
+        let heavy: Vec<(String, String)> = (0..400)
+            .map(|row| {
+                let old = (0..50)
+                    .map(|i| {
+                        if i % 3 == 0 {
+                            format!("old_{row}_{i}")
+                        } else {
+                            format!("keep_{i}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let new = (0..50)
+                    .map(|i| {
+                        if i % 3 == 0 {
+                            format!("new_{row}_{i}")
+                        } else {
+                            format!("keep_{i}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (old, new)
+            })
+            .collect();
+
+        let mut hold_t = Vec::new();
+        let mut hnew_t = Vec::new();
+        for _ in 0..7 {
+            let t0 = Instant::now();
+            let mut old_out = 0usize;
+            for (a, b) in &heavy {
+                let (d, ad) = legacy_changed_word_ranges(a, b);
+                old_out += d.len() + ad.len();
+            }
+            hold_t.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let t1 = Instant::now();
+            let mut new_out = 0usize;
+            for (a, b) in &heavy {
+                let (d, ad) = changed_word_ranges(a, b);
+                new_out += d.len() + ad.len();
+            }
+            hnew_t.push(t1.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(new_out, old_out);
+        }
+        let hom = median_ms(&mut hold_t);
+        let hnm = median_ms(&mut hnew_t);
+        eprintln!(
+            "[word_diff heavy 400x50tok] {:.3}ms -> {:.3}ms ({:.1}x)",
+            hom,
+            hnm,
+            hom / hnm.max(1e-6)
+        );
+
+        // (c) End-to-end DiffCard::prepare on 2,000-line diff with 500 replaced line pairs.
+        let mut lines = Vec::with_capacity(2000);
+        for i in 0..500 {
+            lines.push(DiffLine {
+                kind: DiffLineKind::Context,
+                old_number: Some(i * 3 + 1),
+                new_number: Some(i * 3 + 1),
+                text: format!("    let unchanged_{i} = compute_value(alpha, beta, gamma);").into(),
+            });
+            lines.push(DiffLine {
+                kind: DiffLineKind::Deleted,
+                old_number: Some(i * 3 + 2),
+                new_number: None,
+                text: format!(
+                    "    let result_{i} = dispatch_handler(ctx, timeout_ms, retry_limit, payload);"
+                )
+                .into(),
+            });
+            lines.push(DiffLine {
+                kind: DiffLineKind::Added,
+                old_number: None,
+                new_number: Some(i * 3 + 2),
+                text: format!(
+                    "    let result_{i} = dispatch_handler(ctx, timeout_ms, max_retries, payload);"
+                )
+                .into(),
+            });
+            lines.push(DiffLine {
+                kind: DiffLineKind::Context,
+                old_number: Some(i * 3 + 3),
+                new_number: Some(i * 3 + 3),
+                text: "}".into(),
+            });
+        }
+        let mut prep_t = Vec::new();
+        for _ in 0..7 {
+            let cloned = lines.clone();
+            let t0 = Instant::now();
+            let prepared = DiffCard::prepare(cloned, true);
+            prep_t.push(t0.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(prepared.totals, (500, 500));
+        }
+        eprintln!(
+            "[DiffCard::prepare 2000 lines / 500 pairs] {:.3}ms",
+            median_ms(&mut prep_t)
+        );
+    }
+
     #[test]
     fn trailing_newline_yields_no_phantom_line() {
         let lines = diff_lines("a\n", "a\n");

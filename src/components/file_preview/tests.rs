@@ -99,6 +99,128 @@
     }
 
     #[gpui::test]
+    fn search_capsule_animates_exit_cancels_on_reopen_and_collapses_replace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let preview = cx.new(|cx| {
+            let mut view = FilePreview::new(cx).editable(true);
+            view.set_content_only(true, cx);
+            view.set_expanded(true, cx);
+            view.set_file(
+                "/project/main.rs".into(),
+                None,
+                "rust".into(),
+                "fn main() {}\n".into(),
+                cx,
+            );
+            view
+        });
+        let (_host, window) = cx.add_window_view(|_, _| SearchHost(preview.clone()));
+
+        // Open search capsule and verify initial revision.
+        let trigger = window.debug_bounds("file-preview-search-trigger").unwrap();
+        window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        assert!(window.debug_bounds("file-preview-search-capsule").is_some());
+        let rev1 = preview.read_with(window, |v, _| v.search_anim_rev);
+
+        // Close transitions to closing ghost immediately.
+        window.simulate_keystrokes("escape");
+        assert!(window.debug_bounds("file-preview-search-capsule").is_none());
+        assert!(
+            window
+                .debug_bounds("file-preview-search-capsule-closing")
+                .is_some()
+        );
+        preview.read_with(window, |v, _| {
+            assert!(!v.search_open);
+            assert!(v.search_closing);
+        });
+
+        // Reopening mid-exit cancels close task and increments revision.
+        window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        assert!(window.debug_bounds("file-preview-search-capsule").is_some());
+        assert!(
+            window
+                .debug_bounds("file-preview-search-capsule-closing")
+                .is_none()
+        );
+        preview.read_with(window, |v, _| {
+            assert!(v.search_open);
+            assert!(!v.search_closing);
+            assert!(v.search_close_task.is_none());
+            assert_eq!(v.search_anim_rev, rev1.wrapping_add(1));
+        });
+
+        // Advancing clock past leave duration leaves reopened capsule intact.
+        window.executor()
+            .advance_clock(FilePreview::SEARCH_LEAVE_DURATION + std::time::Duration::from_millis(20));
+        window.run_until_parked();
+        assert!(window.debug_bounds("file-preview-search-capsule").is_some());
+
+        // Toggle replace on then off and verify collapse animation finishes.
+        let rep_rev0 = preview.read_with(window, |v, _| v.replace_anim_rev);
+        preview.update(window, |v, cx| {
+            v.set_replace_open(true, cx);
+            cx.notify();
+        });
+        window.run_until_parked();
+        preview.read_with(window, |v, _| {
+            assert!(v.replace_open);
+            assert!(!v.replace_closing);
+            assert_eq!(v.replace_anim_rev, rep_rev0.wrapping_add(1));
+        });
+        preview.update(window, |v, cx| {
+            v.set_replace_open(false, cx);
+            cx.notify();
+        });
+        preview.read_with(window, |v, _| {
+            assert!(!v.replace_open);
+            assert!(v.replace_closing);
+        });
+        window.executor()
+            .advance_clock(FilePreview::REPLACE_LEAVE_DURATION + std::time::Duration::from_millis(20));
+        window.run_until_parked();
+        preview.read_with(window, |v, _| {
+            assert!(!v.replace_open);
+            assert!(!v.replace_closing);
+            assert!(v.replace_close_task.is_none());
+        });
+
+        // Closing capsule with replace open keeps replace row on the fading ghost until timer fires.
+        preview.update(window, |v, cx| {
+            v.set_replace_open(true, cx);
+            cx.notify();
+        });
+        preview.update(window, |v, cx| {
+            v.close_search(None, cx);
+        });
+        window.run_until_parked();
+        preview.read_with(window, |v, _| {
+            assert!(!v.search_open);
+            assert!(v.search_closing);
+            assert!(v.search_closing_had_replace);
+        });
+        assert!(
+            window
+                .debug_bounds("file-preview-search-capsule-closing")
+                .is_some()
+        );
+        window.executor()
+            .advance_clock(FilePreview::SEARCH_LEAVE_DURATION + std::time::Duration::from_millis(20));
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("file-preview-search-capsule-closing")
+                .is_none()
+        );
+        preview.read_with(window, |v, _| {
+            assert!(!v.search_closing);
+            assert!(!v.search_closing_had_replace);
+            assert!(v.search_close_task.is_none());
+        });
+    }
+
+    #[gpui::test]
     fn hosted_document_omits_header_and_sidebar_keeps_it(cx: &mut gpui::TestAppContext) {
         let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx));
         assert!(window.debug_bounds("file-preview-header").is_some());
@@ -1193,5 +1315,43 @@
                 .and_then(|node| node.entries.as_ref())
                 .expect("unrelated root refresh must not clear docs");
             assert_eq!(entries.len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn is_loading_tracks_loading_and_cleared_editable_buffer(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx).editable(true));
+        view.update(window, |preview, cx| {
+            preview.set_loading("demo.rs".into(), cx);
+        });
+        view.read_with(window, |preview, _| {
+            assert!(preview.is_loading());
+        });
+
+        view.update(window, |preview, cx| {
+            preview.set_file(
+                "demo.rs".into(),
+                None,
+                "rust".into(),
+                "fn original() {}\n".into(),
+                cx,
+            );
+        });
+        view.read_with(window, |preview, cx| {
+            assert!(!preview.is_loading());
+            assert_eq!(preview.current_content(cx), "fn original() {}\n");
+        });
+
+        view.update(window, |preview, cx| {
+            let Page::File(Some(editor)) = &preview.page else {
+                panic!("file editor expected");
+            };
+            editor.update(cx, |editor, cx| {
+                editor.set_content("", cx);
+            });
+        });
+        view.read_with(window, |preview, cx| {
+            assert!(!preview.is_loading());
+            assert_eq!(preview.current_content(cx), "");
         });
     }

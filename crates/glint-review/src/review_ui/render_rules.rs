@@ -179,6 +179,7 @@ impl RenderOnce for ReviewRulesView {
         }
 
         let ws_new = workspace.clone();
+        let ws_reload = workspace.clone();
         let master = div()
             .w(px(340.))
             .h_full()
@@ -203,6 +204,16 @@ impl RenderOnce for ReviewRulesView {
                             .gap_1p5()
                             .child(div().flex_1().min_w_0().child(ws.rule_search_input.clone()))
                             .child(
+                                IconButton::new(Icon::Refresh, "重新扫描规则（含项目仓库规则）")
+                                    .theme(theme)
+                                    .render()
+                                    .on_click(move |_, _, cx| {
+                                        ws_reload.update(cx, |this, cx| {
+                                            this.reload_rules(cx);
+                                        });
+                                    }),
+                            )
+                            .child(
                                 IconButton::new(Icon::Plus, "手动新增规则")
                                     .theme(theme)
                                     .render()
@@ -223,8 +234,13 @@ impl RenderOnce for ReviewRulesView {
             let rule_id_toggle = rule.id.clone();
             let rule_edit = rule.clone();
             let rule_delete = rule.clone();
-            let can_delete = !matches!(rule.scope, RuleScope::Builtin | RuleScope::Adhoc)
-                && rule.source_path.is_some();
+            let can_delete = !matches!(
+                rule.scope,
+                RuleScope::Builtin | RuleScope::Repository | RuleScope::Adhoc
+            ) && rule
+                .source_path
+                .as_ref()
+                .is_some_and(|p| ws.store.owns_rule_path(p));
             let ws_detail_toggle = workspace.clone();
             let ws_edit = workspace.clone();
             let ws_delete = workspace.clone();
@@ -250,7 +266,13 @@ impl RenderOnce for ReviewRulesView {
             let source_hint = rule
                 .source_path
                 .as_ref()
-                .map(|path| gpui_glint::paths::display_path(path))
+                .map(|path| {
+                    if rule.scope == RuleScope::Repository {
+                        gpui_glint::paths::display_relative_path(path, ws.repo_root.as_deref())
+                    } else {
+                        gpui_glint::paths::display_path(path)
+                    }
+                })
                 .unwrap_or_else(|| "内置默认规则".to_owned());
 
             div()
@@ -454,15 +476,23 @@ impl RenderOnce for ReviewRulesView {
                                     ),
                             )
                         })
-                        .child(
+                        .child(if rule.scope == RuleScope::Repository {
                             InlineBanner::new(
-                                "提示：推荐在 Agent 对话中直接说「把这条沉淀为 review 规则，后续不允许 xxx」，由 AI 自动调用 glint_review_* 工具完成沉淀并实时同步到此列表。",
+                                "该规则来自当前项目仓库（只读识别）。开关禁用或编辑覆写仅保存在 ~/.glint/review/，不会修改项目目录。",
+                            )
+                            .tone(BannerTone::Accent)
+                            .icon(Icon::Shield)
+                            .theme(theme)
+                            .render()
+                        } else {
+                            InlineBanner::new(
+                                "提示：新增规则默认保存在 ~/.glint/review/（不主动写入项目目录）；同时会自动只读识别外部放入项目 .glint/review/ 或 .agents/review/ 的规则。推荐在 Agent 对话中说「把这条沉淀为 review 规则」。",
                             )
                             .tone(BannerTone::Neutral)
                             .icon(Icon::Sparkles)
                             .theme(theme)
-                            .render(),
-                        ),
+                            .render()
+                        }),
                 )
         } else {
             div()

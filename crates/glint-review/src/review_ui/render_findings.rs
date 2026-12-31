@@ -54,7 +54,7 @@ impl RenderOnce for ReviewFindingsView {
                     EmptyState::new("尚未运行代码审查")
                         .icon(Icon::Shield)
                         .description(
-                            "基于当前仓库 Git Diff 执行 Pattern、ast-grep 与 AI 语义审查。规则保存在 ~/.glint/review/，绝不修改业务仓库。",
+                            "基于当前仓库 Git Diff 执行 Pattern、ast-grep 与 AI 语义审查。新增规则保存在 ~/.glint/review/（不主动修改业务仓库），同时自动识别外部放入项目 .glint/review/ 或 .agents/review/ 的规则。",
                         )
                         .theme(theme)
                         .action(

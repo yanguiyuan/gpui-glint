@@ -134,61 +134,24 @@ impl WorkbenchStateFile {
 }
 
 pub fn route_to_id(route: Route) -> &'static str {
-    use glint_agent::Page as Agent;
-    use glint_api::Page as Api;
+    // Both historical subpages have dedicated IDs despite sharing a rail item.
     match route {
-        Route::Agent(Agent::Chat) => "agent:chat",
-        Route::Agent(Agent::Projects) => "agent:projects",
-        Route::Agent(Agent::Partners) => "agent:partners",
-        Route::Agent(Agent::Channels) => "agent:channels",
-        Route::Agent(Agent::Calendar) => "agent:calendar",
-        Route::Agent(Agent::Workflows) => "agent:workflows",
-        Route::Agent(Agent::Settings) | Route::Settings => "settings",
-        Route::Agent(Agent::Vault) => "agent:vault",
-        Route::Api(Api::Requests) => "api:requests",
-        Route::Api(Api::Environments) => "api:environments",
-        Route::Api(Api::Proxies) => "api:proxies",
-        Route::Api(Api::History) => "api:history",
-        Route::Api(Api::Mcp) => "api:mcp",
-        Route::Api(Api::Vault) => "api:vault",
-        Route::Api(Api::Plugins) => "api:plugins",
-        Route::Plugins => "plugins",
-        Route::Db => "db",
-        Route::Markdown => "markdown",
-        Route::Requirements => "requirements",
-        Route::Review => "review",
-        Route::Web => "web",
-        Route::Apps => "apps",
+        Route::Agent(glint_agent::Page::Vault) => "agent:vault",
+        Route::Api(glint_api::Page::Plugins) => "api:plugins",
+        _ => crate::navigation::entry_for_route(route).saved_id,
     }
 }
 
 pub fn route_from_id(id: &str) -> Option<Route> {
-    use glint_agent::Page as Agent;
-    use glint_api::Page as Api;
-    Some(match id {
-        "agent:chat" => Route::Agent(Agent::Chat),
-        "agent:projects" => Route::Agent(Agent::Projects),
-        "agent:partners" => Route::Agent(Agent::Partners),
-        "agent:channels" => Route::Agent(Agent::Channels),
-        "agent:calendar" => Route::Agent(Agent::Calendar),
-        "agent:workflows" => Route::Agent(Agent::Workflows),
-        "agent:settings" | "settings" => Route::Settings,
-        "agent:vault" => Route::Agent(Agent::Vault),
-        "api:requests" => Route::Api(Api::Requests),
-        "api:environments" => Route::Api(Api::Environments),
-        "api:proxies" => Route::Api(Api::Proxies),
-        "api:history" => Route::Api(Api::History),
-        "api:mcp" => Route::Api(Api::Mcp),
-        "api:vault" => Route::Api(Api::Vault),
-        "api:plugins" | "plugins" => Route::Plugins,
-        "db" => Route::Db,
-        "markdown" => Route::Markdown,
-        "requirements" => Route::Requirements,
-        "review" => Route::Review,
-        "web" => Route::Web,
-        "apps" => Route::Apps,
-        _ => return None,
-    })
+    match id {
+        "agent:settings" => Some(Route::Settings),
+        "agent:vault" => Some(Route::Agent(glint_agent::Page::Vault)),
+        "api:plugins" => Some(Route::Plugins),
+        _ => crate::navigation::NAV_ENTRIES
+            .iter()
+            .find(|entry| entry.saved_id == id)
+            .map(|entry| entry.route),
+    }
 }
 
 #[cfg(test)]
@@ -230,35 +193,56 @@ mod tests {
     }
 
     #[test]
+    fn legacy_route_ids_and_rail_aliases_remain_compatible() {
+        use crate::navigation::entry_for_route;
+        let vault = Route::Agent(glint_agent::Page::Vault);
+        let settings = Route::Agent(glint_agent::Page::Settings);
+        let plugins = Route::Api(glint_api::Page::Plugins);
+        assert_eq!(route_to_id(vault), "agent:vault");
+        assert_eq!(route_to_id(settings), "settings");
+        assert_eq!(route_to_id(plugins), "api:plugins");
+        assert_eq!(route_from_id("agent:vault"), Some(vault));
+        assert_eq!(route_from_id("agent:settings"), Some(Route::Settings));
+        assert_eq!(route_from_id("api:plugins"), Some(Route::Plugins));
+        assert_eq!(entry_for_route(vault).id, "nav-vault");
+        assert_eq!(entry_for_route(settings).id, "nav-settings");
+        assert_eq!(entry_for_route(plugins).id, "nav-plugins");
+    }
+
+    #[test]
     fn route_codec_covers_all_routes() {
         use glint_agent::Page as Agent;
         use glint_api::Page as Api;
+        // Pin existing workspace files independently of the live registry.
         let all = [
-            Route::Agent(Agent::Chat),
-            Route::Agent(Agent::Projects),
-            Route::Agent(Agent::Partners),
-            Route::Agent(Agent::Channels),
-            Route::Agent(Agent::Calendar),
-            Route::Agent(Agent::Workflows),
-            Route::Settings,
-            Route::Agent(Agent::Vault),
-            Route::Api(Api::Requests),
-            Route::Api(Api::Environments),
-            Route::Api(Api::Proxies),
-            Route::Api(Api::History),
-            Route::Api(Api::Mcp),
-            Route::Api(Api::Vault),
-            Route::Plugins,
-            Route::Db,
-            Route::Markdown,
-            Route::Requirements,
-            Route::Review,
-            Route::Web,
-            Route::Apps,
+            (Route::Agent(Agent::Chat), "agent:chat"),
+            (Route::Agent(Agent::Projects), "agent:projects"),
+            (Route::Agent(Agent::Partners), "agent:partners"),
+            (Route::Agent(Agent::Channels), "agent:channels"),
+            (Route::Agent(Agent::Calendar), "agent:calendar"),
+            (Route::Agent(Agent::Workflows), "agent:workflows"),
+            (Route::Settings, "settings"),
+            (Route::Agent(Agent::Vault), "agent:vault"),
+            (Route::Api(Api::Requests), "api:requests"),
+            (Route::Api(Api::Environments), "api:environments"),
+            (Route::Api(Api::Proxies), "api:proxies"),
+            (Route::Api(Api::History), "api:history"),
+            (Route::Api(Api::Mcp), "api:mcp"),
+            (Route::Api(Api::Vault), "api:vault"),
+            (Route::Plugins, "plugins"),
+            (Route::Db, "db"),
+            (Route::Markdown, "markdown"),
+            (Route::Requirements, "requirements"),
+            (Route::Review, "review"),
+            (Route::Web, "web"),
+            (Route::Apps, "apps"),
         ];
-        for route in all {
-            let id = route_to_id(route);
+        for (route, id) in all {
+            assert_eq!(route_to_id(route), id);
             assert_eq!(route_from_id(id), Some(route), "mismatch for {id}");
+        }
+        for entry in crate::navigation::NAV_ENTRIES {
+            assert_eq!(route_from_id(route_to_id(entry.route)), Some(entry.route));
         }
         assert_eq!(route_from_id("unknown:page"), None);
     }

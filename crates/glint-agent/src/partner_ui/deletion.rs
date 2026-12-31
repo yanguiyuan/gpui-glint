@@ -1,19 +1,44 @@
 //! Native companion deletion view and interactions.
 use super::*;
 
-impl AgentWorkspace {
+pub(super) struct PartnerDeleteDialog {
+    view: Entity<PartnerView>,
+    _observer: Subscription,
+}
+
+impl PartnerDeleteDialog {
+    pub(super) fn new(view: Entity<PartnerView>, cx: &mut Context<Self>) -> Self {
+        let observer = cx.observe(&view, |_, _, cx| cx.notify());
+        Self {
+            view,
+            _observer: observer,
+        }
+    }
+}
+
+impl Render for PartnerDeleteDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.view
+            .update(cx, |view, cx| match view.confirming_partner {
+                Some(id) => view.partner_delete_dialog(id, cx),
+                None => div().absolute().into_any_element(),
+            })
+    }
+}
+
+impl PartnerView {
     pub(super) fn request_partner_delete(
         &mut self,
         id: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.partners_ui.confirming_partner = Some(id);
-        window.focus(&self.partners_ui.cancel_focus, cx);
+        self.confirming_partner = Some(id);
+        window.focus(&self.cancel_focus, cx);
         cx.notify();
     }
     pub(super) fn dismiss_partner_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.partners_ui.confirming_partner = None;
+        self.confirming_partner = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -23,62 +48,27 @@ impl AgentWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.partners_ui.confirming_partner != Some(id) {
+        if self.confirming_partner != Some(id) {
             return;
         }
-        let busy = self.runs.iter().any(|(sid, run)| {
-            (run.busy()
-                && self
-                    .history
-                    .sessions
-                    .iter()
-                    .any(|s| s.id == *sid && s.partner_id == Some(id)))
-                || run
-                    .subagents
-                    .lock()
-                    .map(|traces| {
-                        traces
-                            .iter()
-                            .any(|trace| trace.partner_id == Some(id) && trace.status.active())
-                    })
-                    .unwrap_or(true)
-        });
-        let result = if busy {
-            Err("伙伴正在执行任务，请先停止再删除".into())
-        } else {
-            self.partner_repo().remove_partner(id)
-        };
-        if let Err(error) = result {
-            self.partners_ui.notice = Some(error);
-            self.dismiss_partner_delete(window, cx);
-            return;
-        }
-        for session in &mut self.history.sessions {
-            if session.partner_id == Some(id) {
-                self.memory_runtime
-                    .recall_runner
-                    .update(cx, |runner, _| runner.cancel(session.id));
-                session.partner_id = None;
-                session.partner_goal = None;
-            }
-        }
-        if self.history.preferred_partner == Some(id) {
-            self.history.preferred_partner = None;
-        }
-        self.refresh_partner_snapshot(cx);
-        self.partners_ui.selected = None;
-        if let Ok(partners) = self.partner_repo().list() {
-            if let Some(p) = partners.first() {
-                self.select_partner(p, cx);
-            }
-        }
-        if let Ok(mut store) = self.schedule.schedules.lock() {
-            let _ = store.refresh();
-        }
-        self.partners_ui.notice = Some("伙伴已删除，历史会话已保留。".into());
-        self.save(cx);
         self.dismiss_partner_delete(window, cx);
+        cx.emit(PartnerEvent::Delete(id));
     }
+
+    pub(super) fn partner_deleted(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.partner_models.remove(&id);
+        self.selected = None;
+        self.avatar_task = None;
+        self.notice = Some(match self.open(None, None, cx) {
+            Ok(()) => "伙伴已删除，历史会话已保留。".into(),
+            Err(error) => {
+                self.refresh_partner_snapshot(cx);
+                format!("伙伴已删除，刷新列表失败：{error}")
+            }
+        });
+        cx.emit(PartnerEvent::CatalogChanged);
+    }
+
     pub(super) fn partner_delete_dialog(
         &self,
         id: Uuid,
@@ -104,8 +94,8 @@ impl AgentWorkspace {
         .cancel_debug_selector("cancel-delete-partner")
         .confirm_debug_selector("confirm-delete-partner")
         .focus_handles(
-            self.partners_ui.cancel_focus.clone(),
-            self.partners_ui.confirm_focus.clone(),
+            self.cancel_focus.clone(),
+            self.confirm_focus.clone(),
         )
         .width(440.)
         .theme(self.theme(cx))

@@ -341,6 +341,7 @@ impl ReviewWorkspace {
 
     pub fn open_rules_tab(&mut self, cx: &mut Context<Self>) {
         self.active_tab = ActiveTab::Rules;
+        self.reload_rules(cx);
         cx.notify();
     }
 
@@ -512,10 +513,12 @@ impl ReviewWorkspace {
 
     /// Syncs the active project root from Projects when the user opens Review.
     pub fn sync_active_project(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = self.bridge.active_project_root(cx)
-            && self.repo_root.as_ref() != Some(&active)
-        {
-            self.set_repo_root(active, cx);
+        if let Some(active) = self.bridge.active_project_root(cx) {
+            if self.repo_root.as_ref() != Some(&active) {
+                self.set_repo_root(active, cx);
+            } else {
+                self.reload_rules(cx);
+            }
         }
     }
 
@@ -648,6 +651,8 @@ impl ReviewWorkspace {
         let Some(fp) = self.fingerprint.clone() else {
             return;
         };
+        // Pick up any external repo rules added since the last load.
+        self.reload_rules(cx);
         let binding = self.binding.clone().unwrap_or_default();
         let rules = self.rules.clone();
         let target = self.target.clone();
@@ -773,22 +778,27 @@ impl ReviewWorkspace {
                     let mut ai_cached_findings = 0usize;
                     let mut ai_cached_model: Option<String> = None;
 
+                    let compiled_rules = engine::CompiledRuleSet::new(&scan_rules);
                     for file in &files {
-                        let (pattern_rules, ast_rules, ai_rules) =
-                            engine::dispatch_rules_for_file(file, &scan_rules);
-                        for r in &pattern_rules {
-                            applied_pattern_ids.insert(r.id.clone());
+                        let dispatched = compiled_rules.dispatch_for_file(file);
+                        for r in &dispatched.pattern_rules {
+                            applied_pattern_ids.insert(r.rule().id.clone());
                         }
-                        for f in engine::run_pattern_rules(file, &pattern_rules, filter_mode) {
+                        for f in compiled_rules.run_pattern_rules(
+                            file,
+                            &dispatched.pattern_rules,
+                            filter_mode,
+                        ) {
                             if !suppressed.contains(&f.fingerprint) {
                                 findings.push(f);
                             }
                         }
-                        for r in ast_rules {
+                        for r in dispatched.ast_rules {
                             if applied_ast_ids.insert(r.id.clone()) {
                                 matched_ast_rules.push(r.clone());
                             }
                         }
+                        let ai_rules = dispatched.ai_rules;
                         if include_ai && !ai_rules.is_empty() {
                             for r in &ai_rules {
                                 applied_ai_ids.insert(r.id.clone());
@@ -2063,5 +2073,97 @@ mod tests {
         review.read_with(window, |ws, _| {
             assert_eq!(ws.active_ai_model_progress_label(), "fallback-model · 思考:关");
         });
+    }
+
+    #[gpui::test]
+    fn review_workspace_recognizes_external_repo_rules_and_overrides_locally(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let review_dir = tempfile::tempdir().unwrap();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path().to_path_buf();
+        let rules_dir = repo.join(".glint/review/rules");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        let ext_rule_path = rules_dir.join("no-foo.toml");
+        let ext_rule_raw = r#"
+id = "repo/no-foo"
+title = "禁止 foo"
+engine = "pattern"
+severity = "warning"
+paths = ["**/*.rs"]
+pattern = "foo"
+message = "避免使用 foo"
+"#;
+        std::fs::write(&ext_rule_path, ext_rule_raw).unwrap();
+
+        let store = RuleStore::new(review_dir.path().to_path_buf());
+        let (review, window) =
+            cx.add_window_view(|_, cx| ReviewWorkspace::new_with_store(store.clone(), None, cx));
+        window.simulate_resize(size(gpui::px(1280.), gpui::px(800.)));
+
+        review.update(window, |ws, cx| {
+            ws.set_repo_root(repo.clone(), cx);
+        });
+        window.run_until_parked();
+
+        // External repo rule is loaded immediately with Repository scope.
+        let repo_rule = review.read_with(window, |ws, _| {
+            let rule = ws.rules.iter().find(|r| r.id == "repo/no-foo").unwrap().clone();
+            assert_eq!(rule.scope, RuleScope::Repository);
+            rule
+        });
+
+        // Adding another external rule is picked up by reload_rules.
+        std::fs::write(
+            rules_dir.join("no-bar.toml"),
+            r#"
+id = "repo/no-bar"
+title = "禁止 bar"
+engine = "pattern"
+severity = "info"
+pattern = "bar"
+"#,
+        )
+        .unwrap();
+        review.update(window, |ws, cx| {
+            ws.reload_rules(cx);
+        });
+        review.read_with(window, |ws, _| {
+            assert!(ws.rules.iter().any(|r| r.id == "repo/no-bar"));
+        });
+
+        // Editing a repo rule saves a local Project override under store.root(),
+        // leaving the repository file untouched.
+        review.update(window, |ws, cx| {
+            ws.open_edit_rule_form(&repo_rule, cx);
+            ws.submit_rule_editor(
+                RuleEditorSubmission {
+                    id: repo_rule.id.clone(),
+                    title: "禁止 foo（本地覆写）".to_owned(),
+                    paths_raw: "**/*.rs".to_owned(),
+                    content: "foo".to_owned(),
+                    engine: RuleEngine::Pattern,
+                    severity: Severity::Error,
+                    scope_project: true,
+                    editing_source_path: None,
+                },
+                cx,
+            );
+        });
+        window.run_until_parked();
+
+        review.read_with(window, |ws, _| {
+            let updated = ws.rules.iter().find(|r| r.id == "repo/no-foo").unwrap();
+            assert_eq!(updated.scope, RuleScope::Project);
+            assert_eq!(updated.severity, Severity::Error);
+            assert!(
+                updated
+                    .source_path
+                    .as_ref()
+                    .unwrap()
+                    .starts_with(store.root())
+            );
+        });
+        assert_eq!(std::fs::read_to_string(&ext_rule_path).unwrap(), ext_rule_raw);
     }
 }

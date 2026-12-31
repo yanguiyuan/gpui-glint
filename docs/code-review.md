@@ -104,14 +104,15 @@ crates/glint-review/
 2. **回退按规范化本地路径匹配**：对无 remote 的纯本地目录，经 `gpui_glint::paths` 剥离 Windows `\\?\` 前缀并规范化后生成指纹。
 3. **只读感知仓库既有规范**：若目标仓库已存在 `AGENTS.md` / `CLAUDE.md` 等既有文件，可通过 `binding.toml` 中的 `read_repo_agent_docs = true` 只读引用作为上下文补充，绝不反向写入业务仓库。
 
-### 4.3 四层零侵入规则优先级
+### 4.3 规则优先级（含外部项目规则只读识别）
 
 按优先级从高到低合并，同 `id` 规则高优先级覆盖低优先级，支持在 `binding.toml` 中按 `id` 单独禁用下层规则：
 
 1. **临时规则（Ad-hoc）**：单次审查弹窗临时输入的专项检查要求。
-2. **外置项目专属规则**：`~/.glint/review/projects/<repo-key>/rules/`。
-3. **绑定的 Profile 与订阅规则包**：`profiles/` 与 `subscribed/`（按绑定顺序合并；团队可维护独立规则仓或通过 `glint-plugin-registry` 分发）。
-4. **用户全局 + 内置默认规则**：`global/rules/` + 随二进制内置的语言默认规则集。
+2. **外置项目专属规则（本地覆写）**：`~/.glint/review/projects/<repo-key>/rules/`（所有新建、编辑、误报排除规则仅写入此处，不修改业务仓库）。
+3. **项目仓库外部规则（只读识别）**：自动扫描目标仓库下的 `.glint/review/rules/`（最高）、`.glint/review/`、`.agents/review/rules/`、`.agents/review/`（最多向下 3 层、256 个规则文件，跳过 `README.md` / `CHANGELOG.md` / `binding.toml` / `config.toml` 及隐藏文件）。Glint 绝不写入或删除这些文件；用户在 UI 中编辑或关闭某条仓库规则时，覆写结果会保存在 `~/.glint/review/`。
+4. **绑定的 Profile 与订阅规则包**：`profiles/` 与 `subscribed/`（按绑定顺序合并；团队可维护独立规则仓或通过 `glint-plugin-registry` 分发）。
+5. **用户全局 + 内置默认规则**：`global/rules/` + 随二进制内置的语言默认规则集。
 
 ---
 

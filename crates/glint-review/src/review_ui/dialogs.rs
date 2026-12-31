@@ -116,7 +116,7 @@ impl RuleEditorDialog {
         let (scope_project, editing_source_path) = match rule.scope {
             RuleScope::Project => (true, rule.source_path.clone()),
             RuleScope::Global => (false, rule.source_path.clone()),
-            RuleScope::Builtin | RuleScope::Profile(_) | RuleScope::Adhoc => {
+            RuleScope::Builtin | RuleScope::Profile(_) | RuleScope::Repository | RuleScope::Adhoc => {
                 (has_project_fingerprint, None)
             }
         };

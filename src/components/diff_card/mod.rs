@@ -77,73 +77,284 @@ pub fn diff_lines(old_text: &str, new_text: &str) -> Vec<DiffLine> {
         })
         .collect()
 }
+#[inline]
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+#[inline]
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn words_in_slice<'a>(slice: &'a str, base: usize) -> Vec<(Range<usize>, &'a str)> {
+    let mut result = Vec::new();
+    if slice.is_empty() {
+        return result;
+    }
+    if slice.is_ascii() {
+        let bytes = slice.as_bytes();
+        let mut start = 0usize;
+        let mut wordlike = is_word_byte(bytes[0]);
+        for (index, &b) in bytes.iter().enumerate().skip(1) {
+            let current = is_word_byte(b);
+            if current != wordlike {
+                result.push((base + start..base + index, &slice[start..index]));
+                start = index;
+                wordlike = current;
+            }
+        }
+        result.push((base + start..base + slice.len(), &slice[start..]));
+        return result;
+    }
+    let mut start = None;
+    let mut wordlike = false;
+    for (index, ch) in slice.char_indices() {
+        let current = is_word_char(ch);
+        if current != wordlike
+            && let Some(begin) = start.take()
+        {
+            result.push((base + begin..base + index, &slice[begin..index]));
+        }
+        if current != wordlike || start.is_none() {
+            start = Some(index);
+        }
+        wordlike = current;
+    }
+    if let Some(begin) = start {
+        result.push((base + begin..base + slice.len(), &slice[begin..]));
+    }
+    result
+}
+
 /// Byte ranges of changed words between a deleted and its replacement line,
 /// for the word-level tint used on paired rows.
 pub(crate) fn changed_word_ranges(
     deleted: &str,
     added: &str,
 ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    fn words(text: &str) -> Vec<(Range<usize>, &str)> {
-        let mut result = Vec::new();
-        let mut start = None;
-        let mut wordlike = false;
-        for (index, ch) in text.char_indices() {
-            let current = ch.is_alphanumeric() || ch == '_';
-            if current != wordlike
-                && let Some(begin) = start.take()
-            {
-                result.push((begin..index, &text[begin..index]));
-            }
-            if current != wordlike || start.is_none() {
-                start = Some(index);
-            }
-            wordlike = current;
-        }
-        if let Some(begin) = start {
-            result.push((begin..text.len(), &text[begin..]));
-        }
-        result
+    if deleted == added {
+        return (Vec::new(), Vec::new());
     }
-    let old_words = words(deleted);
-    let new_words = words(added);
+
+    // 1. Trim common byte prefix, then step back to an exact token boundary in both lines.
+    let mut bp = deleted
+        .as_bytes()
+        .iter()
+        .zip(added.as_bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !deleted.is_char_boundary(bp) {
+        bp -= 1;
+    }
+    if bp > 0 {
+        let prev_word = is_word_char(deleted[..bp].chars().next_back().unwrap());
+        let crosses_boundary = deleted[bp..]
+            .chars()
+            .next()
+            .is_some_and(|c| is_word_char(c) == prev_word)
+            || added[bp..]
+                .chars()
+                .next()
+                .is_some_and(|c| is_word_char(c) == prev_word);
+        if crosses_boundary {
+            while bp > 0 {
+                let prev = deleted[..bp].chars().next_back().unwrap();
+                if is_word_char(prev) != prev_word {
+                    break;
+                }
+                bp -= prev.len_utf8();
+            }
+        }
+    }
+
+    // 2. Trim common byte suffix strictly after `bp`, then step forward to a token boundary.
+    let d_tail = &deleted[bp..];
+    let a_tail = &added[bp..];
+    let mut bs = d_tail
+        .as_bytes()
+        .iter()
+        .rev()
+        .zip(a_tail.as_bytes().iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while bs > 0
+        && (!deleted.is_char_boundary(deleted.len() - bs)
+            || !added.is_char_boundary(added.len() - bs))
+    {
+        bs -= 1;
+    }
+    let mut d_end = deleted.len() - bs;
+    let mut a_end = added.len() - bs;
+    if d_end < deleted.len() {
+        let next_word = is_word_char(deleted[d_end..].chars().next().unwrap());
+        let crosses_boundary = (d_end > 0
+            && is_word_char(deleted[..d_end].chars().next_back().unwrap()) == next_word)
+            || (a_end > 0
+                && is_word_char(added[..a_end].chars().next_back().unwrap()) == next_word);
+        if crosses_boundary {
+            while d_end < deleted.len() {
+                let next = deleted[d_end..].chars().next().unwrap();
+                if is_word_char(next) != next_word {
+                    break;
+                }
+                let step = next.len_utf8();
+                d_end += step;
+                a_end += step;
+            }
+        }
+    }
+
+    // 3. Tokenize only the trimmed middle region and trim matching boundary tokens.
+    let old_words = words_in_slice(&deleted[bp..d_end], bp);
+    let new_words = words_in_slice(&added[bp..a_end], bp);
+    let mut prefix = 0usize;
+    let min_len = old_words.len().min(new_words.len());
+    while prefix < min_len && old_words[prefix].1 == new_words[prefix].1 {
+        prefix += 1;
+    }
+    let mut old_len = old_words.len();
+    let mut new_len = new_words.len();
+    while old_len > prefix
+        && new_len > prefix
+        && old_words[old_len - 1].1 == new_words[new_len - 1].1
+    {
+        old_len -= 1;
+        new_len -= 1;
+    }
+    let old_mid = &old_words[prefix..old_len];
+    let new_mid = &new_words[prefix..new_len];
+    let m = old_mid.len();
+    let n = new_mid.len();
+
+    // 4. Zero-DP fast paths for common small edits.
+    if m == 0 {
+        return (
+            Vec::new(),
+            new_mid.iter().map(|(r, _)| r.clone()).collect(),
+        );
+    }
+    if n == 0 {
+        return (
+            old_mid.iter().map(|(r, _)| r.clone()).collect(),
+            Vec::new(),
+        );
+    }
+    if m == 1 && n == 1 {
+        return (vec![old_mid[0].0.clone()], vec![new_mid[0].0.clone()]);
+    }
+    if m == 1 {
+        let needle = old_mid[0].1;
+        if let Some(pos) = new_mid.iter().position(|(_, tok)| *tok == needle) {
+            let added_changed = new_mid
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (r, _))| (i != pos).then(|| r.clone()))
+                .collect();
+            return (Vec::new(), added_changed);
+        }
+        return (
+            vec![old_mid[0].0.clone()],
+            new_mid.iter().map(|(r, _)| r.clone()).collect(),
+        );
+    }
+    if n == 1 {
+        let needle = new_mid[0].1;
+        if let Some(pos) = old_mid.iter().position(|(_, tok)| *tok == needle) {
+            let deleted_changed = old_mid
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (r, _))| (i != pos).then(|| r.clone()))
+                .collect();
+            return (deleted_changed, Vec::new());
+        }
+        return (
+            old_mid.iter().map(|(r, _)| r.clone()).collect(),
+            vec![new_mid[0].0.clone()],
+        );
+    }
+
     // Generated/minified lines can contain thousands of tokens. Keep optional
     // word highlighting from allocating a quadratic table on the UI thread.
-    if old_words.len().saturating_mul(new_words.len()) > 100_000 {
+    if m.saturating_mul(n) > 100_000 {
         return (vec![0..deleted.len()], vec![0..added.len()]);
     }
-    // LCS over word tokens.
-    let mut lcs = vec![vec![0u32; new_words.len() + 1]; old_words.len() + 1];
-    for i in (0..old_words.len()).rev() {
-        for j in (0..new_words.len()).rev() {
-            lcs[i][j] = if old_words[i].1 == new_words[j].1 {
-                lcs[i + 1][j + 1] + 1
+
+    // 5. Flat 1D LCS DP (stack buffer for small tables, single Vec otherwise).
+    let cols = n + 1;
+    let cells = (m + 1) * cols;
+    let mut deleted_changed = Vec::new();
+    let mut added_changed = Vec::new();
+    if cells <= 2048 {
+        let mut lcs = [0u16; 2048];
+        for i in (0..m).rev() {
+            let row = i * cols;
+            let next_row = row + cols;
+            let old_tok = old_mid[i].1;
+            for j in (0..n).rev() {
+                lcs[row + j] = if old_tok == new_mid[j].1 {
+                    lcs[next_row + j + 1] + 1
+                } else {
+                    lcs[next_row + j].max(lcs[row + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < m && j < n {
+            if old_mid[i].1 == new_mid[j].1 {
+                i += 1;
+                j += 1;
+            } else if lcs[(i + 1) * cols + j] >= lcs[i * cols + j + 1] {
+                deleted_changed.push(old_mid[i].0.clone());
+                i += 1;
             } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
-            };
+                added_changed.push(new_mid[j].0.clone());
+                j += 1;
+            }
         }
-    }
-    let mut deleted_changed: Vec<Range<usize>> = Vec::new();
-    let mut added_changed: Vec<Range<usize>> = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < old_words.len() && j < new_words.len() {
-        if old_words[i].1 == new_words[j].1 {
+        while i < m {
+            deleted_changed.push(old_mid[i].0.clone());
             i += 1;
-            j += 1;
-        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
-            deleted_changed.push(old_words[i].0.clone());
-            i += 1;
-        } else {
-            added_changed.push(new_words[j].0.clone());
+        }
+        while j < n {
+            added_changed.push(new_mid[j].0.clone());
             j += 1;
         }
-    }
-    while i < old_words.len() {
-        deleted_changed.push(old_words[i].0.clone());
-        i += 1;
-    }
-    while j < new_words.len() {
-        added_changed.push(new_words[j].0.clone());
-        j += 1;
+    } else {
+        let mut lcs = vec![0u32; cells];
+        for i in (0..m).rev() {
+            let row = i * cols;
+            let next_row = row + cols;
+            let old_tok = old_mid[i].1;
+            for j in (0..n).rev() {
+                lcs[row + j] = if old_tok == new_mid[j].1 {
+                    lcs[next_row + j + 1] + 1
+                } else {
+                    lcs[next_row + j].max(lcs[row + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < m && j < n {
+            if old_mid[i].1 == new_mid[j].1 {
+                i += 1;
+                j += 1;
+            } else if lcs[(i + 1) * cols + j] >= lcs[i * cols + j + 1] {
+                deleted_changed.push(old_mid[i].0.clone());
+                i += 1;
+            } else {
+                added_changed.push(new_mid[j].0.clone());
+                j += 1;
+            }
+        }
+        while i < m {
+            deleted_changed.push(old_mid[i].0.clone());
+            i += 1;
+        }
+        while j < n {
+            added_changed.push(new_mid[j].0.clone());
+            j += 1;
+        }
     }
     (deleted_changed, added_changed)
 }
@@ -1054,12 +1265,9 @@ impl DiffCard {
                     added_end += 1;
                 }
                 if added_end > added_start {
-                    let deleted: Vec<_> = (deleted_start..deleted_end).collect();
-                    let added: Vec<_> = (added_start..added_end).collect();
-                    for (deleted, added) in align_replacements(&deleted, &added, &self.lines) {
-                        let (Some(deleted), Some(added)) = (deleted, added) else {
-                            continue;
-                        };
+                    if deleted_end - deleted_start == 1 && added_end - added_start == 1 {
+                        let deleted = deleted_start;
+                        let added = added_start;
                         let (deleted_words, added_words) =
                             changed_word_ranges(&self.lines[deleted].text, &self.lines[added].text);
                         self.word_tints[deleted] = Some((deleted_words, Vec::new()));
@@ -1070,6 +1278,27 @@ impl DiffCard {
                         ) {
                             self.whitespace_pairs.insert(deleted);
                             self.whitespace_pairs.insert(added);
+                        }
+                    } else {
+                        let deleted: Vec<_> = (deleted_start..deleted_end).collect();
+                        let added: Vec<_> = (added_start..added_end).collect();
+                        for (deleted, added) in align_replacements(&deleted, &added, &self.lines) {
+                            let (Some(deleted), Some(added)) = (deleted, added) else {
+                                continue;
+                            };
+                            let (deleted_words, added_words) = changed_word_ranges(
+                                &self.lines[deleted].text,
+                                &self.lines[added].text,
+                            );
+                            self.word_tints[deleted] = Some((deleted_words, Vec::new()));
+                            self.word_tints[added] = Some((Vec::new(), added_words));
+                            if is_whitespace_only_change(
+                                &self.lines[deleted].text,
+                                &self.lines[added].text,
+                            ) {
+                                self.whitespace_pairs.insert(deleted);
+                                self.whitespace_pairs.insert(added);
+                            }
                         }
                     }
                 }
@@ -1341,6 +1570,9 @@ fn align_replacements(
     }
     if added.is_empty() {
         return deleted.iter().map(|&i| (Some(i), None)).collect();
+    }
+    if deleted.len() == 1 && added.len() == 1 {
+        return vec![(Some(deleted[0]), Some(added[0]))];
     }
     let keys = |indices: &[usize]| -> Vec<String> {
         indices

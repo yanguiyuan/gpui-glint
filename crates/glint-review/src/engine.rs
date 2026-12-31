@@ -5,10 +5,354 @@
 
 use crate::diff_collector::FileDiffContext;
 use crate::model::{DiffFilterMode, ReviewFinding, ReviewRule, RuleEngine, Severity};
-use globset::{Glob, GlobSetBuilder};
-use regex::Regex;
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use regex::{Regex, RegexSet};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+
+const RUST_NO_UNWRAP_RULE_ID: &str = "builtin/rust-no-unwrap-in-prod";
+
+enum CompiledDiffTriggers {
+    None,
+    Impossible,
+    Set(RegexSet),
+    List(Vec<Regex>),
+}
+
+impl CompiledDiffTriggers {
+    fn compile(triggers: &[String]) -> Self {
+        if triggers.is_empty() {
+            return Self::None;
+        }
+        if let Ok(set) = RegexSet::new(triggers) {
+            return Self::Set(set);
+        }
+        let compiled: Vec<Regex> = triggers
+            .iter()
+            .filter_map(|expr| Regex::new(expr).ok())
+            .collect();
+        if compiled.is_empty() {
+            Self::Impossible
+        } else {
+            Self::List(compiled)
+        }
+    }
+
+    fn is_match(&self, diff: &str) -> bool {
+        match self {
+            Self::None => true,
+            Self::Impossible => false,
+            Self::Set(set) => set.is_match(diff),
+            Self::List(list) => list.iter().any(|re| re.is_match(diff)),
+        }
+    }
+}
+
+fn compile_globset(patterns: &[String]) -> Option<GlobSet> {
+    if patterns.is_empty() {
+        return None;
+    }
+    let mut builder = GlobSetBuilder::new();
+    for p in patterns {
+        if let Ok(g) = Glob::new(p) {
+            builder.add(g);
+        }
+    }
+    builder.build().ok()
+}
+
+/// A single enabled [`ReviewRule`] with its path globs and regular expressions pre-compiled.
+pub struct CompiledRule<'a> {
+    rule: &'a ReviewRule,
+    include_globs: Option<GlobSet>,
+    exclude_globs: Option<GlobSet>,
+    diff_triggers: CompiledDiffTriggers,
+    pattern: Option<Regex>,
+    exclude_pattern: Option<Regex>,
+    is_rust_unwrap_rule: bool,
+}
+
+impl<'a> CompiledRule<'a> {
+    fn compile(rule: &'a ReviewRule) -> Self {
+        let include_globs = compile_globset(&rule.paths);
+        let exclude_globs = compile_globset(&rule.exclude_paths);
+        let diff_triggers = CompiledDiffTriggers::compile(&rule.diff_triggers);
+        let (pattern, exclude_pattern) = if rule.engine == RuleEngine::Pattern {
+            (
+                rule.pattern.as_deref().and_then(|s| Regex::new(s).ok()),
+                rule.exclude_pattern
+                    .as_deref()
+                    .and_then(|s| Regex::new(s).ok()),
+            )
+        } else {
+            (None, None)
+        };
+        let is_rust_unwrap_rule = rule.id == RUST_NO_UNWRAP_RULE_ID;
+        Self {
+            rule,
+            include_globs,
+            exclude_globs,
+            diff_triggers,
+            pattern,
+            exclude_pattern,
+            is_rust_unwrap_rule,
+        }
+    }
+
+    pub fn rule(&self) -> &'a ReviewRule {
+        self.rule
+    }
+
+    fn matches_file(&self, file: &FileDiffContext) -> bool {
+        if !self.rule.languages.is_empty() {
+            let Some(file_lang) = file.language.as_deref() else {
+                return false;
+            };
+            if !self
+                .rule
+                .languages
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(file_lang))
+            {
+                return false;
+            }
+        }
+        if let Some(set) = &self.include_globs
+            && !set.is_match(&file.rel_path)
+        {
+            return false;
+        }
+        if let Some(set) = &self.exclude_globs
+            && set.is_match(&file.rel_path)
+        {
+            return false;
+        }
+        if !self.diff_triggers.is_match(&file.raw_unified_diff) {
+            return false;
+        }
+        true
+    }
+}
+
+/// Rules dispatched for a single file from a [`CompiledRuleSet`].
+pub struct DispatchedRules<'c, 'a> {
+    pub pattern_rules: Vec<&'c CompiledRule<'a>>,
+    pub ast_rules: Vec<&'a ReviewRule>,
+    pub ai_rules: Vec<&'a ReviewRule>,
+}
+
+/// Pre-compiled rule set reused across all files in a scan to avoid per-file glob/regex compilation.
+pub struct CompiledRuleSet<'a> {
+    rules: Vec<CompiledRule<'a>>,
+}
+
+impl<'a> CompiledRuleSet<'a> {
+    /// Compiles all enabled rules once for repeated dispatch and pattern scanning.
+    pub fn new(rules: &'a [ReviewRule]) -> Self {
+        let compiled = rules
+            .iter()
+            .filter(|rule| rule.enabled)
+            .map(CompiledRule::compile)
+            .collect();
+        Self { rules: compiled }
+    }
+
+    /// Deterministically selects which enabled rules apply to `file`.
+    pub fn dispatch_for_file(&self, file: &FileDiffContext) -> DispatchedRules<'_, 'a> {
+        let mut pattern_rules = Vec::new();
+        let mut ast_rules = Vec::new();
+        let mut ai_rules = Vec::new();
+
+        for compiled in &self.rules {
+            if !compiled.matches_file(file) {
+                continue;
+            }
+            match compiled.rule.engine {
+                RuleEngine::Pattern => pattern_rules.push(compiled),
+                RuleEngine::Ast => ast_rules.push(compiled.rule),
+                RuleEngine::Ai => ai_rules.push(compiled.rule),
+                RuleEngine::External => {}
+            }
+        }
+        DispatchedRules {
+            pattern_rules,
+            ast_rules,
+            ai_rules,
+        }
+    }
+
+    /// Runs pre-compiled deterministic pattern rules on `file`, filtered according to `filter_mode`.
+    pub fn run_pattern_rules(
+        &self,
+        file: &FileDiffContext,
+        rules: &[&CompiledRule<'a>],
+        filter_mode: DiffFilterMode,
+    ) -> Vec<ReviewFinding> {
+        if rules.is_empty() {
+            return Vec::new();
+        }
+        let lines: Vec<&str> = file.content.lines().collect();
+        let mut findings = Vec::new();
+        let mut rust_test_start_cache: Option<Option<usize>> = None;
+
+        for compiled in rules {
+            let rust_test_start_line = if compiled.is_rust_unwrap_rule
+                && file.language.as_deref() == Some("rust")
+            {
+                *rust_test_start_cache
+                    .get_or_insert_with(|| find_rust_test_start_line(&lines, file, filter_mode))
+            } else {
+                None
+            };
+            run_pattern_rule_on_lines(
+                file,
+                &lines,
+                compiled.rule,
+                compiled.pattern.as_ref(),
+                compiled.exclude_pattern.as_ref(),
+                rust_test_start_line,
+                filter_mode,
+                &mut findings,
+            );
+        }
+        findings
+    }
+}
+
+fn find_rust_test_start_line(
+    lines: &[&str],
+    file: &FileDiffContext,
+    filter_mode: DiffFilterMode,
+) -> Option<usize> {
+    let search_limit = if filter_mode == DiffFilterMode::Added {
+        file.added_new_lines
+            .last()
+            .copied()
+            .map_or(0, |last| last.min(lines.len()))
+    } else {
+        lines.len()
+    };
+    lines[..search_limit]
+        .iter()
+        .position(|l| l.trim().starts_with("#[cfg(test)]"))
+        .map(|i| i + 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_line_finding(
+    file: &FileDiffContext,
+    rule: &ReviewRule,
+    re: &Regex,
+    exclude_re: Option<&Regex>,
+    line_no: usize,
+    line_text: &str,
+    findings: &mut Vec<ReviewFinding>,
+) {
+    if !re.is_match(line_text) {
+        return;
+    }
+    if exclude_re.is_some_and(|ex| ex.is_match(line_text)) {
+        return;
+    }
+    let suggestion = rule
+        .fix_replace
+        .as_deref()
+        .map(|rep| re.replace_all(line_text, rep).into_owned())
+        .or_else(|| rule.note.clone());
+    let fingerprint = finding_fingerprint(&rule.id, &file.rel_path, line_text.trim());
+    findings.push(ReviewFinding {
+        id: uuid::Uuid::new_v4().to_string(),
+        rule_id: rule.id.clone(),
+        rule_title: rule.title.clone(),
+        engine: RuleEngine::Pattern,
+        severity: rule.severity,
+        file_path: file.rel_path.clone(),
+        line: line_no,
+        end_line: Some(line_no),
+        message: if rule.message.is_empty() {
+            rule.title.clone()
+        } else {
+            rule.message.clone()
+        },
+        suggestion,
+        code_snippet: Some(line_text.trim().to_owned()),
+        fingerprint,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pattern_rule_on_lines(
+    file: &FileDiffContext,
+    lines: &[&str],
+    rule: &ReviewRule,
+    pattern: Option<&Regex>,
+    exclude_re: Option<&Regex>,
+    rust_test_start_line: Option<usize>,
+    filter_mode: DiffFilterMode,
+    findings: &mut Vec<ReviewFinding>,
+) {
+    // 1. Deterministic file-level line-count threshold check (zero LLM cost).
+    if let Some(limit) = rule.max_lines
+        && lines.len() > limit
+    {
+        let anchor_line = file.added_new_lines.iter().next().copied().unwrap_or(1);
+        let snippet = lines
+            .get(anchor_line.saturating_sub(1))
+            .map(|l| l.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let fingerprint = finding_fingerprint(
+            &rule.id,
+            &file.rel_path,
+            &format!("max_lines:{limit}"),
+        );
+        let base_msg = if rule.message.is_empty() {
+            rule.title.clone()
+        } else {
+            rule.message.clone()
+        };
+        findings.push(ReviewFinding {
+            id: uuid::Uuid::new_v4().to_string(),
+            rule_id: rule.id.clone(),
+            rule_title: rule.title.clone(),
+            engine: RuleEngine::Pattern,
+            severity: rule.severity,
+            file_path: file.rel_path.clone(),
+            line: anchor_line,
+            end_line: Some(anchor_line),
+            message: format!(
+                "当前文件共 {} 行，超过上限 {} 行。{}",
+                lines.len(),
+                limit,
+                base_msg
+            ),
+            suggestion: rule.note.clone(),
+            code_snippet: snippet,
+            fingerprint,
+        });
+    }
+
+    let Some(re) = pattern else {
+        return;
+    };
+
+    if filter_mode == DiffFilterMode::Added {
+        for &line_no in &file.added_new_lines {
+            if rust_test_start_line.is_some_and(|start| line_no >= start) {
+                break;
+            }
+            let Some(&line_text) = line_no.checked_sub(1).and_then(|i| lines.get(i)) else {
+                continue;
+            };
+            push_line_finding(file, rule, re, exclude_re, line_no, line_text, findings);
+        }
+    } else {
+        let scan_end =
+            rust_test_start_line.map_or(lines.len(), |s| s.saturating_sub(1).min(lines.len()));
+        for (idx, line_text) in lines[..scan_end].iter().enumerate() {
+            push_line_finding(file, rule, re, exclude_re, idx + 1, line_text, findings);
+        }
+    }
+}
 
 /// Deterministically selects which enabled rules apply to `file`,
 /// returning `(pattern_rules, ast_rules, ai_rules)`.
@@ -100,117 +444,37 @@ pub fn run_pattern_rules(
     rules: &[&ReviewRule],
     filter_mode: DiffFilterMode,
 ) -> Vec<ReviewFinding> {
+    if rules.is_empty() {
+        return Vec::new();
+    }
     let mut findings = Vec::new();
     let lines: Vec<&str> = file.content.lines().collect();
+    let mut rust_test_start_cache: Option<Option<usize>> = None;
 
     for rule in rules {
-        // 1. Deterministic file-level line-count threshold check (zero LLM cost).
-        if let Some(limit) = rule.max_lines
-            && lines.len() > limit
-        {
-            let anchor_line = file.added_new_lines.iter().next().copied().unwrap_or(1);
-            let snippet = lines
-                .get(anchor_line.saturating_sub(1))
-                .map(|l| l.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let fingerprint = finding_fingerprint(
-                &rule.id,
-                &file.rel_path,
-                &format!("max_lines:{limit}"),
-            );
-            let base_msg = if rule.message.is_empty() {
-                rule.title.clone()
-            } else {
-                rule.message.clone()
-            };
-            findings.push(ReviewFinding {
-                id: uuid::Uuid::new_v4().to_string(),
-                rule_id: rule.id.clone(),
-                rule_title: rule.title.clone(),
-                engine: RuleEngine::Pattern,
-                severity: rule.severity,
-                file_path: file.rel_path.clone(),
-                line: anchor_line,
-                end_line: Some(anchor_line),
-                message: format!(
-                    "当前文件共 {} 行，超过上限 {} 行。{}",
-                    lines.len(),
-                    limit,
-                    base_msg
-                ),
-                suggestion: rule.note.clone(),
-                code_snippet: snippet,
-                fingerprint,
-            });
-        }
-
-        let Some(pattern_str) = rule.pattern.as_deref() else {
-            continue;
-        };
-        let Ok(re) = Regex::new(pattern_str) else {
-            continue;
-        };
+        let re = rule.pattern.as_deref().and_then(|s| Regex::new(s).ok());
         let exclude_re = rule
             .exclude_pattern
             .as_deref()
             .and_then(|s| Regex::new(s).ok());
-
-        let skip_rust_test_mod =
-            rule.id == "builtin/rust-no-unwrap-in-prod" && file.language.as_deref() == Some("rust");
-        let rust_test_start_line = if skip_rust_test_mod {
-            lines
-                .iter()
-                .position(|l| {
-                    let t = l.trim();
-                    t == "#[cfg(test)]" || t.starts_with("#[cfg(test)]")
-                })
-                .map(|i| i + 1)
+        let rust_test_start_line = if rule.id == RUST_NO_UNWRAP_RULE_ID
+            && file.language.as_deref() == Some("rust")
+        {
+            *rust_test_start_cache
+                .get_or_insert_with(|| find_rust_test_start_line(&lines, file, filter_mode))
         } else {
             None
         };
-
-        for (idx, line_text) in lines.iter().enumerate() {
-            let line_no = idx + 1;
-            if rust_test_start_line.is_some_and(|start| line_no >= start) {
-                continue;
-            }
-            if filter_mode == DiffFilterMode::Added && !file.added_new_lines.contains(&line_no) {
-                continue;
-            }
-            if !re.is_match(line_text) {
-                continue;
-            }
-            if exclude_re
-                .as_ref()
-                .is_some_and(|ex| ex.is_match(line_text))
-            {
-                continue;
-            }
-            let suggestion = rule
-                .fix_replace
-                .as_deref()
-                .map(|rep| re.replace_all(line_text, rep).into_owned())
-                .or_else(|| rule.note.clone());
-            let fingerprint = finding_fingerprint(&rule.id, &file.rel_path, line_text.trim());
-            findings.push(ReviewFinding {
-                id: uuid::Uuid::new_v4().to_string(),
-                rule_id: rule.id.clone(),
-                rule_title: rule.title.clone(),
-                engine: RuleEngine::Pattern,
-                severity: rule.severity,
-                file_path: file.rel_path.clone(),
-                line: line_no,
-                end_line: Some(line_no),
-                message: if rule.message.is_empty() {
-                    rule.title.clone()
-                } else {
-                    rule.message.clone()
-                },
-                suggestion,
-                code_snippet: Some(line_text.trim().to_owned()),
-                fingerprint,
-            });
-        }
+        run_pattern_rule_on_lines(
+            file,
+            &lines,
+            rule,
+            re.as_ref(),
+            exclude_re.as_ref(),
+            rust_test_start_line,
+            filter_mode,
+            &mut findings,
+        );
     }
     findings
 }
@@ -692,6 +956,7 @@ pub fn ai_hunk_cache_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::RuleScope;
     use crate::rule_parser::builtin_rules;
     use std::path::Path;
 
@@ -769,5 +1034,164 @@ mod tests {
         assert!(usr.contains("// L1: fn run_scan(include_ai: bool) {"));
         assert!(usr.contains("// L2: if include_ai && !rules.is_empty() {"));
         assert!(usr.contains("L19 +         query_cache();"));
+    }
+
+    #[test]
+    fn compiled_ruleset_matches_legacy_dispatch_and_pattern_execution() {
+        let mut rules = builtin_rules();
+        rules.push(ReviewRule {
+            id: "custom/max-lines".into(),
+            title: "文件过长".into(),
+            engine: RuleEngine::Pattern,
+            severity: Severity::Warning,
+            category: "maintainability".into(),
+            languages: vec!["rust".into()],
+            paths: vec!["**/*.rs".into()],
+            exclude_paths: vec![],
+            diff_triggers: vec![],
+            tags: vec![],
+            message: "请拆分模块".into(),
+            note: None,
+            pattern: None,
+            exclude_pattern: None,
+            fix_replace: None,
+            max_lines: Some(4),
+            ast_yaml: None,
+            body: String::new(),
+            enabled: true,
+            scope: RuleScope::Project,
+            source_path: None,
+        });
+        rules.push(ReviewRule {
+            id: "custom/fix-replace".into(),
+            title: "替换 foo".into(),
+            engine: RuleEngine::Pattern,
+            severity: Severity::Info,
+            category: "style".into(),
+            languages: vec!["rust".into()],
+            paths: vec!["src/**".into()],
+            exclude_paths: vec![],
+            diff_triggers: vec!["[invalid".into(), "added_hit".into()],
+            tags: vec![],
+            message: "改用 bar".into(),
+            note: None,
+            pattern: Some(r"foo_\w+".into()),
+            exclude_pattern: Some(r"foo_ok".into()),
+            fix_replace: Some("bar".into()),
+            max_lines: None,
+            ast_yaml: None,
+            body: String::new(),
+            enabled: true,
+            scope: RuleScope::Project,
+            source_path: None,
+        });
+        rules.push(ReviewRule {
+            id: "custom/all-invalid-triggers".into(),
+            title: "无效触发器".into(),
+            engine: RuleEngine::Pattern,
+            severity: Severity::Error,
+            category: "bug".into(),
+            languages: vec![],
+            paths: vec!["**/*".into()],
+            exclude_paths: vec![],
+            diff_triggers: vec!["[unclosed".into()],
+            tags: vec![],
+            message: "never matches".into(),
+            note: None,
+            pattern: Some(".*".into()),
+            exclude_pattern: None,
+            fix_replace: None,
+            max_lines: None,
+            ast_yaml: None,
+            body: String::new(),
+            enabled: true,
+            scope: RuleScope::Project,
+            source_path: None,
+        });
+
+        let diff = "\
+--- a/src/sample.rs
++++ b/src/sample.rs
+@@ -1,4 +1,6 @@
+ let old_u = a.unwrap();
++let added_hit = foo_bad(b.unwrap());
++let ignored = foo_ok();
+ #[cfg(test)]
++fn t() { c.unwrap(); }
+ fn end() {}
+";
+        let content = "\
+let old_u = a.unwrap();
+let added_hit = foo_bad(b.unwrap());
+let ignored = foo_ok();
+#[cfg(test)]
+fn t() { c.unwrap(); }
+fn end() {}
+"
+        .to_owned();
+        let file = FileDiffContext::from_raw_diff(
+            Path::new("/repo"),
+            "src/sample.rs".into(),
+            diff.into(),
+            content,
+        );
+
+        let compiled = CompiledRuleSet::new(&rules);
+        let (leg_pat, leg_ast, leg_ai) = dispatch_rules_for_file(&file, &rules);
+        let dis = compiled.dispatch_for_file(&file);
+
+        assert_eq!(
+            dis.pattern_rules
+                .iter()
+                .map(|r| r.rule().id.as_str())
+                .collect::<Vec<_>>(),
+            leg_pat.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            dis.ast_rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            leg_ast.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            dis.ai_rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            leg_ai.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            !dis.pattern_rules
+                .iter()
+                .any(|r| r.rule().id == "custom/all-invalid-triggers")
+        );
+
+        for mode in [DiffFilterMode::Added, DiffFilterMode::ModifiedFile] {
+            let legacy = run_pattern_rules(&file, &leg_pat, mode);
+            let fast = compiled.run_pattern_rules(&file, &dis.pattern_rules, mode);
+            let key = |f: &ReviewFinding| {
+                (
+                    f.rule_id.clone(),
+                    f.line,
+                    f.suggestion.clone(),
+                    f.fingerprint.clone(),
+                )
+            };
+            assert_eq!(
+                fast.iter().map(key).collect::<Vec<_>>(),
+                legacy.iter().map(key).collect::<Vec<_>>(),
+                "mismatch in mode {mode:?}"
+            );
+        }
+
+        let added = compiled.run_pattern_rules(&file, &dis.pattern_rules, DiffFilterMode::Added);
+        assert!(added.iter().any(|f| f.rule_id == "custom/max-lines"));
+        assert!(
+            added
+                .iter()
+                .any(|f| f.rule_id == "custom/fix-replace"
+                    && f.line == 2
+                    && f.suggestion.as_deref() == Some("let added_hit = bar(b.unwrap());"))
+        );
+        assert!(
+            !added
+                .iter()
+                .any(|f| f.rule_id == "builtin/rust-no-unwrap-in-prod" && f.line == 5)
+        );
     }
 }

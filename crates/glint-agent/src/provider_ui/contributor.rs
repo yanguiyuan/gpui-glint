@@ -97,8 +97,16 @@ impl SettingsContributor for AgentSettingsContributor {
             let detected = agent.provider_settings.discovered.iter().any(|found| {
                 found.config.kind == profile.kind && found.config.base_url == profile.base_url
             });
+            let balance_suffix = agent
+                .provider_settings
+                .deepseek_balances
+                .get(&profile.id)
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|b| b.compact_total())
+                .map(|total| format!(" · {total}"))
+                .unwrap_or_default();
             let subtitle = format!(
-                "{} 个模型{}",
+                "{} 个模型{}{balance_suffix}",
                 profile.models.len(),
                 if agent.provider_file_state.is_injected(profile.id) {
                     " · 配置文件"

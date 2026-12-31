@@ -1,0 +1,50 @@
+dependency glint-agent -> glint-ide
+dependency glint-agent -> glint-review
+dependency glint-agent -> glint-vault
+dependency glint-api -> glint-plugin-host
+dependency glint-api -> glint-plugin-registry
+dependency glint-api -> glint-vault
+dependency glint-app -> glint-plugin
+dependency glint-plugin-cli -> glint-plugin
+dependency glint-plugin-cli -> glint-plugin-registry
+dependency glint-plugin-host -> glint-plugin-registry
+dependency glint-plugin-registry -> glint-plugin
+dependency glint-plugin-server -> glint-plugin-registry
+dependency glint-req -> glint-plugin
+dependency glint-review -> glint-ide
+dependency gpui-glint -> glint-plugin
+dependency gpui-glint -> glint-plugin-registry
+domain-ui glint-agent/src/database.rs gpui_glint
+domain-ui glint-agent/src/model.rs gpui
+domain-ui glint-agent/src/model.rs gpui_glint
+domain-ui glint-agent/src/storage.rs gpui_glint
+domain-ui glint-api/src/model.rs gpui_glint
+domain-ui glint-web/src/model.rs gpui_glint
+host-fields glint-agent/src/lib.rs AgentWorkspace 89
+host-fields glint-api/src/workbench.rs Workbench 76
+host-fields glint-mdeditor/src/workspace/mod.rs MarkdownWorkspace 47
+host-fields glint-review/src/review_ui/mod.rs ReviewWorkspace 42
+host-fields glint-workbench/src/main.rs Workbench 49
+host-impls glint-agent AgentWorkspace 61
+host-impls glint-api ApiWorkspace 2
+host-impls glint-api Workbench 27
+host-impls glint-db DbWorkbench 2
+host-impls glint-mdeditor MarkdownWorkspace 5
+host-impls glint-plugin-host PluginWorkspace 2
+host-impls glint-review ReviewWorkspace 2
+host-impls glint-web WebWorkspace 6
+host-impls glint-workbench Workbench 3
+ui-name glint-agent/src/history_rows.rs HistoryRows
+ui-name glint-agent/src/outline.rs ConversationOutline
+ui-name glint-api/src/request_window.rs RequestWindow
+ui-name glint-api/src/version_diff.rs VersionDiff
+ui-name glint-app/src/render.rs Applications
+ui-name glint-ide/src/conflict_view.rs ConflictView
+ui-name glint-ide/src/workspace/render.rs ProjectFiles
+ui-name glint-vault/src/ui/render.rs VaultPage
+ui-name glint-web/src/actions_menu.rs ActionsMenuPopup
+ui-name glint-workbench/src/boot.rs WorkbenchHost
+ui-name glint-workbench/src/desktop_adapter.rs Panel
+ui-name glint-workbench/src/navigation.rs Navigation
+ui-name glint-workbench/src/popout.rs PopoutWindowView
+ui-name glint-workbench/src/shell.rs RouteIndicator

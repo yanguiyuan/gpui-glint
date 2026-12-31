@@ -2,8 +2,25 @@ use super::*;
 
 impl CodeCard {
     #[cfg(feature = "markdown")]
+    pub(crate) fn web_link_icons(mut self, enabled: bool) -> Self {
+        self.web_link_icons = enabled;
+        self
+    }
+
+    #[cfg(all(test, feature = "markdown"))]
+    pub(crate) fn web_link_icon_slot_for_test(&self, url: &str) -> Option<(bool, bool, usize)> {
+        let rich = self.rich.as_ref()?;
+        let (range, _) = rich.web_links().find(|(_, link)| *link == url)?;
+        Some((
+            self.web_link_icons,
+            rich.has_web_link_icons(),
+            rich.icon_slot(range.start),
+        ))
+    }
+
+    #[cfg(feature = "markdown")]
     pub(crate) fn rich_text(mut self, markdown: &str) -> Self {
-        let rich = RichText::parse(markdown);
+        let rich = RichText::parse_with_web_link_icons(markdown, self.web_link_icons);
         self.content = rich.text.clone().into();
         self.selected_range = self.content.len()..self.content.len();
         self.rich = Some(rich);
@@ -41,7 +58,7 @@ impl CodeCard {
     /// Update a streamed preview without replacing its entity or scroll state.
     #[cfg(feature = "markdown")]
     pub(crate) fn sync_rich_text(&mut self, markdown: &str, cx: &mut Context<Self>) {
-        let rich = RichText::parse(markdown);
+        let rich = RichText::parse_with_web_link_icons(markdown, self.web_link_icons);
         if self.rich.as_ref() == Some(&rich) && self.content.as_ref() == rich.text {
             return;
         }
@@ -791,8 +808,18 @@ impl CodeCard {
     }
 
     pub fn json_valid(&self) -> Option<bool> {
-        self.is_json()
-            .then(|| serde_json::from_str::<serde_json::Value>(&self.content).is_ok())
+        if !self.is_json() {
+            return None;
+        }
+        if let Some((cached, valid)) = self.json_valid_cache.borrow().as_ref()
+            && std::ptr::eq(cached.as_ptr(), self.content.as_ptr())
+            && cached.len() == self.content.len()
+        {
+            return Some(*valid);
+        }
+        let valid = crate::components::json_folding::is_valid_json(&self.content);
+        *self.json_valid_cache.borrow_mut() = Some((self.content.clone(), valid));
+        Some(valid)
     }
 
     pub fn format_json(&mut self, cx: &mut Context<Self>) -> bool {

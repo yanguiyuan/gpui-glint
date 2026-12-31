@@ -707,6 +707,76 @@ pub(super) fn tool_presentation_with_body(record: &tools::ToolRecord, include_bo
             },
             args["pattern"].as_str().unwrap_or("").into(),
         ),
+        "web_search" => {
+            let image_mode = matches!(
+                args["type"].as_str(),
+                Some("text_to_image" | "image_to_image")
+            );
+            let mut target = args["query"]
+                .as_str()
+                .map(|q| truncate_single_line(q, 60))
+                .filter(|q| !q.is_empty())
+                .unwrap_or_else(|| "以图搜图".into());
+            if !running && success {
+                if let Some(total) = serde_json::from_str::<serde_json::Value>(&record.result)
+                    .ok()
+                    .and_then(|v| v["total"].as_u64())
+                {
+                    target.push_str(&format!(" · {total} 条结果"));
+                }
+            }
+            (
+                Icon::Globe,
+                if image_mode {
+                    if running {
+                        "正在联网搜图"
+                    } else if success {
+                        "已联网搜图"
+                    } else {
+                        "联网搜图失败"
+                    }
+                } else if running {
+                    "正在联网搜索"
+                } else if success {
+                    "已联网搜索"
+                } else {
+                    "联网搜索失败"
+                },
+                target,
+            )
+        }
+        "web_fetch" => {
+            let parsed_title = (!running && success)
+                .then(|| {
+                    serde_json::from_str::<serde_json::Value>(&record.result)
+                        .ok()
+                        .and_then(|v| {
+                            v["title"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| truncate_single_line(s, 48))
+                        })
+                })
+                .flatten();
+            let target = parsed_title.unwrap_or_else(|| {
+                args["url"]
+                    .as_str()
+                    .map(|u| truncate_single_line(u, 60))
+                    .unwrap_or_default()
+            });
+            (
+                Icon::Globe,
+                if running {
+                    "正在抓取网页"
+                } else if success {
+                    "已抓取网页"
+                } else {
+                    "抓取网页失败"
+                },
+                target,
+            )
+        }
         "write_file" => (
             Icon::Pencil,
             if running {
@@ -997,7 +1067,81 @@ pub(super) fn tool_presentation_with_body(record: &tools::ToolRecord, include_bo
     } else if record.call.name == "run_command" && record.result.trim().is_empty() {
         "命令已结束，无输出。".into()
     } else {
-        if record.call.name == "read_file" {
+        if record.call.name == "web_search" && success {
+            serde_json::from_str::<serde_json::Value>(&record.result)
+                .ok()
+                .and_then(|v| {
+                    let results = v["results"].as_array()?;
+                    if results.is_empty() {
+                        return Some("未找到匹配的搜索结果。".into());
+                    }
+                    let lines: Vec<String> = results
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, item)| {
+                            let title = item["title"].as_str().unwrap_or("无标题");
+                            let site = item["site_name"].as_str().unwrap_or("");
+                            let date = item["date"]
+                                .as_str()
+                                .map(|d| d.split('T').next().unwrap_or(d))
+                                .unwrap_or("");
+                            let meta = match (!site.is_empty(), !date.is_empty()) {
+                                (true, true) => format!("（{site} · {date}）"),
+                                (true, false) => format!("（{site}）"),
+                                (false, true) => format!("（{date}）"),
+                                (false, false) => String::new(),
+                            };
+                            let url = item["url"].as_str().unwrap_or("");
+                            let snippet = item["snippet"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(|s| truncate_single_line(s, 180))
+                                .unwrap_or_default();
+                            let mut entry = format!("{}. {title}{meta}", idx + 1);
+                            if !url.is_empty() {
+                                entry.push_str(&format!("\n   {url}"));
+                            }
+                            if !snippet.is_empty() {
+                                entry.push_str(&format!("\n   {snippet}"));
+                            }
+                            entry
+                        })
+                        .collect();
+                    Some(lines.join("\n\n"))
+                })
+                .unwrap_or_else(|| record.result.clone())
+        } else if record.call.name == "web_fetch" && success {
+            serde_json::from_str::<serde_json::Value>(&record.result)
+                .ok()
+                .and_then(|v| {
+                    let title = v["title"].as_str().unwrap_or("").trim();
+                    let url = v["url"].as_str().unwrap_or("").trim();
+                    let content = v["content"].as_str()?;
+                    let mut out = String::new();
+                    if !title.is_empty() {
+                        out.push_str(title);
+                        out.push('\n');
+                    }
+                    if !url.is_empty() {
+                        out.push_str(url);
+                        out.push('\n');
+                    }
+                    if !out.is_empty() && !content.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(content);
+                    if v["truncated"] == true {
+                        let offset = v["offset"].as_u64().unwrap_or(0);
+                        let next_offset = v["next_offset"].as_u64().unwrap_or(offset);
+                        let total = v["total_chars"].as_u64().unwrap_or(next_offset);
+                        out.push_str(&format!(
+                            "\n\n[正文已截断：已显示 {offset}..{next_offset} / {total} 字符，可传 offset={next_offset} 继续读取]"
+                        ));
+                    }
+                    Some(out)
+                })
+                .unwrap_or_else(|| record.result.clone())
+        } else if record.call.name == "read_file" {
             serde_json::from_str::<serde_json::Value>(&record.result)
                 .ok()
                 .and_then(|v| v["content"].as_str().map(str::to_owned))

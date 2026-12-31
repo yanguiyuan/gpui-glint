@@ -770,27 +770,47 @@ impl CodeCard {
                 return Some(url.to_owned());
             }
         }
-        for (range, url) in rich.file_links() {
+        for (range, url) in rich.icon_links() {
             let link = range.start;
             if link < *start || link >= end {
                 continue;
             }
-            let Some(icon) = link_icon_bounds(
-                line,
-                link - *start,
-                rich.icon_slot(link),
-                bounds.origin,
-                bounds.size.height,
-            ) else {
+            let web = is_web_link(url);
+            let Some(icon) = (if web {
+                web_link_icon_bounds(
+                    line,
+                    link - *start,
+                    rich.icon_slot(link),
+                    bounds.origin,
+                    bounds.size.height,
+                )
+            } else {
+                link_icon_bounds(
+                    line,
+                    link - *start,
+                    rich.icon_slot(link),
+                    bounds.origin,
+                    bounds.size.height,
+                )
+            }) else {
                 continue;
             };
-            // A circular hit area matches the drawn glyph inside the slot.
-            let center = icon.center() - bounds.origin;
-            let radius: f32 = (icon.size.width / 2.).into();
-            let dx: f32 = (x - center.x).into();
-            let dy: f32 = (position.y - bounds.top() - center.y).into();
-            if dx * dx + dy * dy <= radius * radius {
-                return Some(url.to_owned());
+            if web {
+                let left = icon.left() - bounds.left();
+                let right = icon.right() - bounds.left();
+                if x >= left && x <= right && position.y >= icon.top() && position.y <= icon.bottom()
+                {
+                    return Some(url.to_owned());
+                }
+            } else {
+                // A circular hit area matches the drawn glyph inside the slot.
+                let center = icon.center() - bounds.origin;
+                let radius: f32 = (icon.size.width / 2.).into();
+                let dx: f32 = (x - center.x).into();
+                let dy: f32 = (position.y - bounds.top() - center.y).into();
+                if dx * dx + dy * dy <= radius * radius {
+                    return Some(url.to_owned());
+                }
             }
         }
         None

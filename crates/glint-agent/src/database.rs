@@ -953,6 +953,15 @@ pub fn save_catalog(
         set_meta_raw(transaction, "catalog", &meta_json)
     })
 }
+pub fn load_web_search_config(anchor: &Path) -> Result<Option<Value>, String> {
+    let connection = open(anchor)?;
+    meta(&connection, "web_search")
+}
+pub fn save_web_search_config(anchor: &Path, config: &Value) -> Result<(), String> {
+    write(anchor, |connection| {
+        set_meta(connection, "web_search", config)
+    })
+}
 pub fn load_schedules(anchor: &Path) -> Result<Option<Vec<crate::schedules::Schedule>>, String> {
     let connection = open(anchor)?;
     if meta(&connection, "schedules")?.is_none() {

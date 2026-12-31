@@ -3,12 +3,15 @@ pub mod runner;
 mod source_dialog;
 pub mod storage;
 
+#[cfg(test)]
+mod tests;
+
 use gpui::{
-    AppContext, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
+    AppContext, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Icon, IconButton, ResizableDivider, SearchInput,
-    SegmentOption, SegmentedControl, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
+    Button, ButtonKind, ButtonSize, Icon, IconButton, ResizableDivider, SearchInput, SegmentOption,
+    SegmentedControl, ShellRenderer, TaskSlot, TextEntry, Toast, ToastHost, ToastKind,
     WorkspaceSlots,
 };
 use gpui_glint::theme::ThemePreset;
@@ -35,6 +38,21 @@ struct CreateItemForm {
     error: Option<String>,
 }
 
+/// Chain accepted writes independently of the lifetime of the current selection.
+/// Dropping a Task cancels it, so let the tail drain on workspace replacement.
+#[derive(Default)]
+struct WriteQueue {
+    tail: Option<gpui::Task<()>>,
+}
+
+impl Drop for WriteQueue {
+    fn drop(&mut self) {
+        if let Some(tail) = self.tail.take() {
+            tail.detach();
+        }
+    }
+}
+
 pub struct ReqWorkspace {
     shell: Option<ShellRenderer>,
     config_path: PathBuf,
@@ -42,7 +60,7 @@ pub struct ReqWorkspace {
     sources: Vec<SourceConfig>,
     enrichers: Vec<EnricherPlugin>,
     active_source: Option<Uuid>,
-    meta_by_source: BTreeMap<Uuid, ProviderMeta>,
+    meta: Option<ProviderMeta>,
     active_view: String,
     items: Vec<WorkItem>,
     selected_item_id: Option<String>,
@@ -51,13 +69,11 @@ pub struct ReqWorkspace {
     layout: LayoutMode,
     search_input: Entity<TextEntry>,
     comment_input: Entity<TextEntry>,
+    comment_drafts: BTreeMap<(Uuid, String), String>,
     sidebar_width: f32,
     sidebar_resize: Option<(gpui::Pixels, f32)>,
     list_scroll: gpui::ScrollHandle,
     detail_scroll: gpui::ScrollHandle,
-    loading_meta: bool,
-    loading_list: bool,
-    loading_detail: bool,
     error: Option<String>,
     web_links_menu_open: bool,
     source_dialog: Option<SourceForm>,
@@ -65,11 +81,12 @@ pub struct ReqWorkspace {
     send_to_agent: Option<SendToAgentHandler>,
     open_plugins: Option<OpenPluginsHandler>,
     toasts: Entity<ToastHost>,
-    _meta_task: Option<Task<()>>,
-    _list_task: Option<Task<()>>,
-    _detail_task: Option<Task<()>>,
-    _enrich_task: Option<Task<()>>,
-    _mutate_task: Option<Task<()>>,
+    meta_task: TaskSlot,
+    list_task: TaskSlot,
+    detail_task: TaskSlot,
+    enrich_task: TaskSlot,
+    mutations: WriteQueue,
+    cache_writes: WriteQueue,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -101,7 +118,7 @@ impl ReqWorkspace {
             sources: saved.sources,
             enrichers: Vec::new(),
             active_source: saved.active_source,
-            meta_by_source: BTreeMap::new(),
+            meta: None,
             active_view: String::new(),
             items: Vec::new(),
             selected_item_id: None,
@@ -110,6 +127,7 @@ impl ReqWorkspace {
             layout: LayoutMode::List,
             search_input,
             comment_input,
+            comment_drafts: BTreeMap::new(),
             sidebar_width: saved
                 .sidebar_width
                 .unwrap_or(248.)
@@ -117,9 +135,6 @@ impl ReqWorkspace {
             sidebar_resize: None,
             list_scroll: gpui::ScrollHandle::new(),
             detail_scroll: gpui::ScrollHandle::new(),
-            loading_meta: false,
-            loading_list: false,
-            loading_detail: false,
             error: None,
             web_links_menu_open: false,
             source_dialog: None,
@@ -127,11 +142,12 @@ impl ReqWorkspace {
             send_to_agent: None,
             open_plugins: None,
             toasts,
-            _meta_task: None,
-            _list_task: None,
-            _detail_task: None,
-            _enrich_task: None,
-            _mutate_task: None,
+            meta_task: TaskSlot::default(),
+            list_task: TaskSlot::default(),
+            detail_task: TaskSlot::default(),
+            enrich_task: TaskSlot::default(),
+            mutations: WriteQueue::default(),
+            cache_writes: WriteQueue::default(),
             _subscriptions: vec![search_sub],
         };
         if let Some(id) = ws.active_source {
@@ -209,6 +225,10 @@ impl ReqWorkspace {
                 .is_none_or(|id| incoming_ids.contains(id))
         });
         let removed = self.sources.len() != before;
+        if removed {
+            self.comment_drafts
+                .retain(|(id, _), _| self.sources.iter().any(|s| s.id == *id));
+        }
 
         let active_missing = self
             .active_source
@@ -218,10 +238,8 @@ impl ReqWorkspace {
             .is_some_and(|s| s.kind == SourceKind::Local && self.items.is_empty());
 
         if active_missing {
-            if let Some(first) = self.sources.first().map(|s| s.id) {
-                self.load_source(first, cx);
-                return;
-            }
+            self.select_first_source(cx);
+            return;
         } else if let Some(new_id) = newly_added_first
             && active_is_empty_local
         {
@@ -301,20 +319,58 @@ impl ReqWorkspace {
     }
 
     fn current_meta(&self) -> Option<&ProviderMeta> {
-        let id = self.active_source?;
-        self.meta_by_source.get(&id)
+        self.meta.as_ref()
+    }
+
+    fn list_busy(&self) -> bool {
+        self.meta_task.is_loading() || self.list_task.is_loading()
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.detail_task.cancel();
+        self.enrich_task.cancel();
+        self.detail = None;
+        self.web_links_menu_open = false;
+        if let (Some(source), Some(item)) = (self.active_source, self.selected_item_id.take()) {
+            let draft = self.comment_input.read(cx).value();
+            if !draft.is_empty() {
+                if self.sources.iter().any(|s| s.id == source) {
+                    self.comment_drafts.insert((source, item), draft.to_owned());
+                }
+                self.comment_input.update(cx, |e, cx| e.set_value("", cx));
+            }
+        }
+    }
+
+    fn clear_source(&mut self, cx: &mut Context<Self>) {
+        self.meta_task.cancel();
+        self.list_task.cancel();
+        self.clear_selection(cx);
+        self.meta = None;
+        self.active_source = None;
+        self.active_view.clear();
+        self.items.clear();
+        self.error = None;
+        self.create_dialog = None;
+    }
+
+    fn select_first_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.sources.first() {
+            self.load_source(first.id, cx);
+        } else {
+            self.clear_source(cx);
+            self.persist_config();
+            cx.notify();
+        }
     }
 
     fn load_source(&mut self, source_id: Uuid, cx: &mut Context<Self>) {
         let Some(source) = self.sources.iter().find(|s| s.id == source_id).cloned() else {
             return;
         };
+        self.clear_source(cx);
         self.active_source = Some(source_id);
-        self.selected_item_id = None;
-        self.detail = None;
-        self.web_links_menu_open = false;
-        self.error = None;
-        self.loading_meta = true;
+        let generation = self.meta_task.begin();
         self.persist_config();
         cx.notify();
 
@@ -324,7 +380,9 @@ impl ReqWorkspace {
                 .spawn(async move { runner::fetch_meta(&source) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.loading_meta = false;
+                if !this.meta_task.finish(generation) {
+                    return;
+                }
                 match res {
                     Ok(meta) => {
                         let first_view = meta
@@ -332,155 +390,157 @@ impl ReqWorkspace {
                             .first()
                             .map(|v| v.id.clone())
                             .unwrap_or_else(|| "default".into());
-                        this.meta_by_source.insert(source_id, meta);
-                        if this.active_source == Some(source_id) {
-                            this.active_view = first_view.clone();
-                            this.load_view(source_id, first_view, cx);
-                        }
+                        this.meta = Some(meta);
+                        this.load_view(source_id, first_view, cx);
                     }
                     Err(err) => {
                         this.error = Some(err);
+                        cx.notify();
                     }
                 }
-                cx.notify();
             });
         });
-        self._meta_task = Some(task);
+        self.meta_task.attach(generation, task);
     }
 
     fn load_view(&mut self, source_id: Uuid, view_id: String, cx: &mut Context<Self>) {
-        let Some(source) = self.sources.iter().find(|s| s.id == source_id).cloned() else {
+        let Some(source) = self.current_source().filter(|s| s.id == source_id).cloned() else {
             return;
         };
-        self.active_view = view_id.clone();
-        self.error = None;
-
-        if let Some(cached) = storage::load_cached_list(&self.db_path, source_id, &view_id) {
-            self.items = cached.items;
+        if self.active_view != view_id {
+            self.clear_selection(cx);
+            self.items.clear();
+            self.active_view = view_id.clone();
         }
-        self.loading_list = true;
+        self.error = None;
+        let generation = self.list_task.begin();
+        let plugin = source.kind == SourceKind::Plugin;
+        let use_cache = plugin && self.items.is_empty();
         cx.notify();
 
         let db_path = self.db_path.clone();
-        let req = ListRequest {
-            view_id: view_id.clone(),
-            page_size: 100,
-            ..Default::default()
-        };
         let task = cx.spawn(async move |this, cx| {
+            if use_cache {
+                let path = db_path.clone();
+                let key = view_id.clone();
+                let cached = cx
+                    .background_executor()
+                    .spawn(async move { storage::load_cached_list(&path, source_id, &key) })
+                    .await;
+                if let Some(cached) = cached {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.list_task.is_current(generation) {
+                            this.items = cached.items;
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            let req = ListRequest {
+                view_id,
+                page_size: 100,
+                ..Default::default()
+            };
             let res = cx
                 .background_executor()
-                .spawn(async move { runner::fetch_list(&db_path, &source, &req) })
+                .spawn(async move { runner::read_list(&db_path, &source, &req) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.loading_list = false;
-                if this.active_source == Some(source_id) && this.active_view == view_id {
-                    match res {
-                        Ok(resp) => {
-                            this.items = resp.items;
-                            this.error = None;
+                if !this.list_task.finish(generation) {
+                    return;
+                }
+                match res {
+                    Ok(resp) => {
+                        if plugin {
+                            this.cache_list(source_id, resp.clone(), cx);
                         }
-                        Err(err) => {
-                            this.error = Some(err);
-                        }
+                        this.items = resp.items;
                     }
+                    Err(err) => this.error = Some(err),
                 }
                 cx.notify();
             });
         });
-        self._list_task = Some(task);
+        self.list_task.attach(generation, task);
+    }
+
+    // Only persist accepted responses. Blocking plugin reads can finish after cancellation.
+    fn cache_list(&mut self, source: Uuid, list: model::ListResponse, cx: &Context<Self>) {
+        let db = self.db_path.clone();
+        let view = self.active_view.clone();
+        let previous = self.cache_writes.tail.take();
+        self.cache_writes.tail = Some(cx.background_executor().spawn(async move {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let _ = storage::save_cached_list(&db, source, &view, &list);
+        }));
     }
 
     fn select_item(&mut self, item_id: String, cx: &mut Context<Self>) {
         let Some(source) = self.current_source().cloned() else {
             return;
         };
-        self.selected_item_id = Some(item_id.clone());
+        if self.selected_item_id.as_ref() != Some(&item_id) {
+            self.clear_selection(cx);
+            if let Some(draft) = self.comment_drafts.remove(&(source.id, item_id.clone())) {
+                self.comment_input
+                    .update(cx, |e, cx| e.set_value(draft, cx));
+            }
+            self.selected_item_id = Some(item_id.clone());
+        }
         self.web_links_menu_open = false;
-        self.loading_detail = true;
+        self.enrich_task.cancel();
+        let generation = self.detail_task.begin();
         cx.notify();
 
         let db_path = self.db_path.clone();
-        let source_id = source.id;
-        let expected_id = item_id.clone();
-        let enrichers = self.enrichers.clone();
-        self._enrich_task = None;
         let task = cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { runner::fetch_detail(&db_path, &source, &item_id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.loading_detail = false;
-                if this.active_source == Some(source_id)
-                    && this.selected_item_id.as_deref() == Some(expected_id.as_str())
-                {
-                    match res {
-                        Ok(detail) => {
-                            let item_for_enrich = detail.item.clone();
-                            this.detail = Some(detail);
-                            if !enrichers.is_empty() {
-                                let enrich_source_id = source_id;
-                                let enrich_expected_id = expected_id.clone();
-                                let enrich_task = cx.spawn(async move |this, cx| {
-                                    let (enriched, enrich_errors) = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            runner::enrich_item(&enrichers, &item_for_enrich)
-                                        })
-                                        .await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        if this.active_source == Some(enrich_source_id)
-                                            && this.selected_item_id.as_deref()
-                                                == Some(enrich_expected_id.as_str())
-                                        {
-                                            if let Some(detail) = &mut this.detail {
-                                                for block in enriched {
-                                                    for link in block.web_links {
-                                                        let url = link.url.trim();
-                                                        if !url.is_empty()
-                                                            && !detail
-                                                                .item
-                                                                .web_links
-                                                                .iter()
-                                                                .any(|x| x.url == url)
-                                                        {
-                                                            detail.item.web_links.push(link);
-                                                        }
-                                                    }
-                                                    for field in block.fields {
-                                                        if !field.name.trim().is_empty()
-                                                            && !field.value.trim().is_empty()
-                                                            && !detail.fields.iter().any(|x| {
-                                                                x.name == field.name
-                                                                    && x.value == field.value
-                                                            })
-                                                        {
-                                                            detail.fields.push(field);
-                                                        }
-                                                    }
-                                                }
-                                                cx.notify();
-                                            }
-                                            if let Some(first_err) = enrich_errors.into_iter().next()
-                                            {
-                                                this.push_toast(first_err, ToastKind::Error, cx);
-                                            }
-                                        }
-                                    });
-                                });
-                                this._enrich_task = Some(enrich_task);
-                            }
+                if !this.detail_task.finish(generation) {
+                    return;
+                }
+                match res {
+                    Ok(detail) => {
+                        if !this.enrichers.is_empty() {
+                            this.enrich_detail(detail.item.clone(), cx);
                         }
-                        Err(err) => {
-                            this.push_toast(err, ToastKind::Error, cx);
-                        }
+                        this.detail = Some(detail);
                     }
+                    Err(err) => this.push_toast(err, ToastKind::Error, cx),
                 }
                 cx.notify();
             });
         });
-        self._detail_task = Some(task);
+        self.detail_task.attach(generation, task);
+    }
+
+    fn enrich_detail(&mut self, item: WorkItem, cx: &mut Context<Self>) {
+        let generation = self.enrich_task.begin();
+        let enrichers = self.enrichers.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let (blocks, errors) = cx
+                .background_executor()
+                .spawn(async move { runner::enrich_item(&enrichers, &item) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.enrich_task.finish(generation) {
+                    return;
+                }
+                if let Some(detail) = &mut this.detail {
+                    detail.merge_enrichment(blocks);
+                    cx.notify();
+                }
+                if let Some(err) = errors.into_iter().next() {
+                    this.push_toast(err, ToastKind::Error, cx);
+                }
+            });
+        });
+        self.enrich_task.attach(generation, task);
     }
 
     fn trigger_mutate(
@@ -494,10 +554,19 @@ impl ReqWorkspace {
         };
         let source_id = source.id;
         let view_id = self.active_view.clone();
-        let selected_id = self.selected_item_id.clone();
+        let affected_item = match &req {
+            MutateRequest::Create { .. } => None,
+            MutateRequest::Comment { item_id, .. } | MutateRequest::Transition { item_id, .. } => {
+                Some(item_id.clone())
+            }
+        };
         let db_path = self.db_path.clone();
 
-        let task = cx.spawn(async move |this, cx| {
+        let previous = self.mutations.tail.take();
+        self.mutations.tail = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
             let res = cx
                 .background_executor()
                 .spawn(async move { runner::mutate_item(&db_path, &source, &req) })
@@ -506,21 +575,20 @@ impl ReqWorkspace {
                 match res {
                     Ok(_) => {
                         this.push_toast(success_msg, ToastKind::Success, cx);
-                        if this.active_source == Some(source_id) {
+                        if this.active_source == Some(source_id) && this.active_view == view_id {
                             this.load_view(source_id, view_id, cx);
-                            if let Some(id) = selected_id {
+                            if let Some(id) = affected_item
+                                && this.selected_item_id.as_ref() == Some(&id)
+                            {
                                 this.select_item(id, cx);
                             }
                         }
                     }
-                    Err(err) => {
-                        this.push_toast(err, ToastKind::Error, cx);
-                    }
+                    Err(err) => this.push_toast(err, ToastKind::Error, cx),
                 }
                 cx.notify();
             });
-        });
-        self._mutate_task = Some(task);
+        }));
     }
 
     fn open_new_source_dialog(&mut self, cx: &mut Context<Self>) {
@@ -624,7 +692,7 @@ impl ReqWorkspace {
                                 .child(format!("/ {view_name}")),
                         )
                     })
-                    .when(self.loading_meta || self.loading_list, |el| {
+                    .when(self.list_busy(), |el| {
                         el.child(
                             div()
                                 .text_size(px(11.))
@@ -755,7 +823,7 @@ impl ReqWorkspace {
             );
 
             if active {
-                if let Some(meta) = self.meta_by_source.get(&sid) {
+                if let Some(meta) = self.current_meta() {
                     for view in &meta.views {
                         let vid = view.id.clone();
                         let selected = self.active_view == vid;
@@ -924,7 +992,7 @@ impl ReqWorkspace {
             .flex()
             .flex_col();
 
-        if items.is_empty() && !self.loading_list {
+        if items.is_empty() && !self.list_busy() {
             return container.child(
                 div()
                     .flex_1()
@@ -1209,72 +1277,62 @@ impl ReqWorkspace {
                 .gap_1()
                 .text_color(rgb(tokens.text))
                 .child(Icon::External.render(13.))
-                .child(Icon::ChevronDown.render(11.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.web_links_menu_open = !this.web_links_menu_open;
-                    cx.notify();
-                }));
+                .child(Icon::ChevronDown.render(11.));
 
-            let mut menu_wrapper = div().relative().child(trigger);
-            if menu_open {
-                let mut menu_panel = div()
-                    .id("req-web-links-menu")
-                    .mt_1()
-                    .min_w(px(180.))
-                    .max_w(px(280.))
-                    .p_1()
-                    .rounded(px(8.))
-                    .bg(rgb(tokens.surface))
-                    .border_1()
-                    .border_color(rgb(tokens.border))
-                    .shadow_md()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.web_links_menu_open = false;
-                        cx.notify();
-                    }));
-                for (idx, link) in web_links.iter().enumerate() {
-                    let url = link.url.clone();
-                    let label = link.label.clone();
-                    menu_panel = menu_panel.child(
-                        div()
-                            .id(SharedString::from(format!("req-web-link-{idx}")))
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(|el| el.bg(rgb(tokens.surface_subtle)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens.text))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(rgb(tokens.text_muted))
-                                    .child(Icon::External.render(12.)),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().child(label))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.web_links_menu_open = false;
-                                cx.open_url(&url);
-                                cx.notify();
-                            })),
-                    );
-                }
-                menu_wrapper = menu_wrapper.child(
-                    gpui::deferred(
-                        gpui::anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(menu_panel),
-                    )
-                    .with_priority(20),
+            let mut menu_content = div()
+                .id("req-web-links-menu")
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            for (idx, link) in web_links.iter().enumerate() {
+                let url = link.url.clone();
+                let label = link.label.clone();
+                menu_content = menu_content.child(
+                    div()
+                        .id(SharedString::from(format!("req-web-link-{idx}")))
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(tokens.surface_subtle)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(tokens.text))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(tokens.text_muted))
+                                .child(Icon::External.render(12.)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.web_links_menu_open = false;
+                            cx.open_url(&url);
+                            cx.notify();
+                        })),
                 );
             }
-            header_actions = header_actions.child(menu_wrapper);
+            let weak_toggle = cx.entity().downgrade();
+            header_actions = header_actions.child(
+                gpui_glint::components::Popover::new(
+                    "req-web-links-popover",
+                    trigger,
+                    menu_content,
+                )
+                .trigger_height(26.)
+                .padding(5.)
+                .width(220.)
+                .open(menu_open)
+                .theme(self.theme(cx))
+                .on_open_change(move |open, _, cx| {
+                    let _ = weak_toggle.update(cx, |this, cx| {
+                        this.web_links_menu_open = open;
+                        cx.notify();
+                    });
+                }),
+            );
         }
         let weak_close = cx.entity().downgrade();
 
@@ -1323,7 +1381,7 @@ impl ReqWorkspace {
                     }),
             );
 
-        if self.loading_detail {
+        if self.detail_task.is_loading() {
             body = body.child(
                 div()
                     .text_size(px(12.))
@@ -1507,9 +1565,7 @@ impl ReqWorkspace {
                 .theme(self.theme(cx))
                 .on_close(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
-                        this.selected_item_id = None;
-                        this.detail = None;
-                        this.web_links_menu_open = false;
+                        this.clear_selection(cx);
                         cx.notify();
                     });
                 })
@@ -1611,7 +1667,7 @@ impl Render for ReqWorkspace {
             .current_source()
             .map(|source| source.name.as_str())
             .unwrap_or("未选择数据源");
-        let status = if self.loading_meta || self.loading_list {
+        let status = if self.list_busy() {
             "加载中".to_owned()
         } else if self.error.is_some() {
             "操作失败".to_owned()
@@ -1671,11 +1727,9 @@ impl Render for ReqWorkspace {
                     Box::new(
                         move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                             this.sources.retain(|s| s.id != id);
+                            this.comment_drafts.retain(|(source, _), _| *source != id);
                             if this.active_source == Some(id) {
-                                this.active_source = this.sources.first().map(|s| s.id);
-                                if let Some(next) = this.active_source {
-                                    this.load_source(next, cx);
-                                }
+                                this.select_first_source(cx);
                             }
                             this.source_dialog = None;
                             this.persist_config();

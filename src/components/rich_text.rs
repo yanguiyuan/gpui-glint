@@ -10,6 +10,10 @@ use std::ops::Range;
 /// slot of its own at body sizes instead of squeezing it against the text.
 pub(super) const LINK_ICON_SPACES: usize = 4;
 
+/// Spaces inserted before an inline web link so a ~14px rounded-square favicon
+/// has crisp breathing room next to surrounding text.
+pub(super) const WEB_LINK_ICON_SPACES: usize = 5;
+
 /// Links to local or SSH files use the same inline reference style.
 pub(super) fn is_file_link(url: &str) -> bool {
     url.starts_with("file://")
@@ -18,6 +22,10 @@ pub(super) fn is_file_link(url: &str) -> bool {
             || url.starts_with("mailto:")
             || url.starts_with('#')
             || url.starts_with("//"))
+}
+
+pub(super) fn is_web_link(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 pub(super) fn file_link_color(dark: bool) -> u32 {
@@ -41,10 +49,18 @@ struct Mark {
 pub(super) struct RichText {
     pub text: String,
     marks: Vec<Mark>,
+    web_link_icons: bool,
 }
 impl RichText {
     pub fn parse(source: &str) -> Self {
-        let mut result = Self::default();
+        Self::parse_with_web_link_icons(source, false)
+    }
+
+    pub fn parse_with_web_link_icons(source: &str, web_link_icons: bool) -> Self {
+        let mut result = Self {
+            web_link_icons,
+            ..Self::default()
+        };
         let mut stack = Vec::new();
         let mut html_stack: Vec<(usize, Format)> = Vec::new();
         for event in Parser::new_ext(source, super::document_markdown::options()) {
@@ -121,32 +137,63 @@ impl RichText {
         result
     }
 
-    /// Inline links are drawn with a leading icon. [`LINK_ICON_SPACES`] spaces
-    /// placed just outside the link mark reserve room for it without entering
-    /// copied or quoted text. The reservation is idempotent so re-parsing the
-    /// generated Markdown cannot accumulate spaces.
+    /// Inline links are drawn with a leading icon. Spaces placed just outside
+    /// the link mark reserve room for it without entering copied or quoted text.
+    /// The reservation is idempotent so re-parsing the generated Markdown cannot
+    /// accumulate spaces.
     fn reserve_link_icons(&mut self) {
-        let insertions = self.link_starts();
+        let mut insertions: Vec<(usize, usize)> = self
+            .icon_links()
+            .map(|(range, url)| {
+                let spaces = if self.web_link_icons && is_web_link(url) {
+                    WEB_LINK_ICON_SPACES
+                } else {
+                    LINK_ICON_SPACES
+                };
+                (range.start, spaces)
+            })
+            .collect();
         if insertions.is_empty() {
             return;
         }
-        let mut text = String::with_capacity(self.text.len() + insertions.len() * LINK_ICON_SPACES);
+        insertions.sort_unstable_by_key(|&(start, _)| start);
+        let mut deduped: Vec<(usize, usize)> = Vec::with_capacity(insertions.len());
+        for (start, spaces) in insertions {
+            if let Some(last) = deduped.last_mut().filter(|(s, _)| *s == start) {
+                last.1 = last.1.max(spaces);
+            } else {
+                deduped.push((start, spaces));
+            }
+        }
+        let total_spaces: usize = deduped.iter().map(|&(_, s)| s).sum();
+        let mut text = String::with_capacity(self.text.len() + total_spaces);
         let mut cursor = 0;
-        for &start in &insertions {
+        for &(start, spaces) in &deduped {
             text.push_str(&self.text[cursor..start]);
-            for _ in 0..LINK_ICON_SPACES {
+            for _ in 0..spaces {
                 text.push(' ');
             }
             cursor = start;
         }
         text.push_str(&self.text[cursor..]);
         self.text = text;
-        let shifted =
-            |offset: usize| insertions.partition_point(|&at| at <= offset) * LINK_ICON_SPACES;
+        let shift_le = |offset: usize| -> usize {
+            deduped
+                .iter()
+                .take_while(|&&(at, _)| at <= offset)
+                .map(|&(_, s)| s)
+                .sum()
+        };
+        let shift_lt = |offset: usize| -> usize {
+            deduped
+                .iter()
+                .take_while(|&&(at, _)| at < offset)
+                .map(|&(_, s)| s)
+                .sum()
+        };
         for mark in &mut self.marks {
-            mark.range.start += shifted(mark.range.start);
-            mark.range.end +=
-                insertions.partition_point(|&at| at < mark.range.end) * LINK_ICON_SPACES;
+            mark.range.start += shift_le(mark.range.start);
+            mark.range.end += shift_lt(mark.range.end);
         }
     }
     pub fn update_text(&mut self, next: &str) {
@@ -275,6 +322,7 @@ impl RichText {
         let mut sliced = Self {
             text: self.text[range.clone()].to_owned(),
             marks: Vec::new(),
+            web_link_icons: self.web_link_icons,
         };
         for mark in &self.marks {
             let start = mark.range.start.max(range.start);
@@ -439,13 +487,26 @@ impl RichText {
         text
     }
 
+    fn slot_capacity(&self, start: usize) -> usize {
+        if self.web_link_icons
+            && self
+                .links()
+                .any(|(range, url)| range.start == start && is_web_link(url))
+        {
+            WEB_LINK_ICON_SPACES
+        } else {
+            LINK_ICON_SPACES
+        }
+    }
+
     /// Spaces immediately before `start` that form the icon slot of a link at
     /// that offset. Counting them instead of assuming a constant keeps the slot
     /// exact when a link wraps to a new row or sits at a line start.
     pub fn icon_slot(&self, start: usize) -> usize {
+        let cap = self.slot_capacity(start);
         let mut count = 0;
         for ch in self.text[..start].chars().rev() {
-            if ch != ' ' || count == LINK_ICON_SPACES {
+            if ch != ' ' || count == cap {
                 break;
             }
             count += 1;
@@ -461,12 +522,27 @@ impl RichText {
             .collect()
     }
 
-    /// Start offsets of file references that carry a leading icon slot.
+    /// Start offsets of links that carry a leading icon slot.
     pub fn link_starts(&self) -> Vec<usize> {
-        let mut starts: Vec<usize> = self.file_links().map(|(range, _)| range.start).collect();
+        let mut starts: Vec<usize> = self.icon_links().map(|(range, _)| range.start).collect();
         starts.sort_unstable();
         starts.dedup();
         starts
+    }
+
+    pub fn has_web_link_icons(&self) -> bool {
+        self.web_link_icons
+    }
+
+    pub fn web_links(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
+        self.links()
+            .filter(|(range, url)| !range.is_empty() && is_web_link(url))
+    }
+
+    pub fn icon_links(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
+        self.links().filter(|(range, url)| {
+            !range.is_empty() && (is_file_link(url) || (self.web_link_icons && is_web_link(url)))
+        })
     }
 
     pub fn file_links(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
@@ -645,6 +721,12 @@ mod tests {
         assert_eq!(text.icon_slot(range.start), 1);
         let runs = text.runs(range.clone(), &gpui::font("System"), Hsla::default(), false);
         assert!(runs.iter().all(|run| run.underline.is_some()));
+
+        let with_web = RichText::parse_with_web_link_icons("来源：[新浪](https://news.sina.com.cn)", true);
+        let (web_range, web_url) = with_web.web_links().next().unwrap();
+        assert_eq!(web_url, "https://news.sina.com.cn");
+        assert_eq!(with_web.icon_slot(web_range.start), WEB_LINK_ICON_SPACES);
+        assert_eq!(with_web.copy_text(0..with_web.text.len()), "来源：新浪");
     }
 
     #[test]
