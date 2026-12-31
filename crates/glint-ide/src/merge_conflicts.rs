@@ -1,6 +1,9 @@
 //! Explicit, snapshot-checked resolution of text conflicts in the Git sidebar.
 use std::path::{Path, PathBuf};
 
+/// Maximum UTF-8 conflict file size loaded into the interactive conflict view.
+pub const MAX_CONFLICT_FILE_BYTES: usize = 32 * 1024 * 1024;
+
 #[cfg(test)]
 thread_local! { static GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
@@ -197,7 +200,7 @@ fn load_matching(
             if !meta.is_file() || meta.file_type().is_symlink() {
                 return Err("暂不支持链接、子模块或删除冲突".into());
             }
-            let limitation = if meta.len() > 2 * 1024 * 1024 {
+            let limitation = if meta.len() > MAX_CONFLICT_FILE_BYTES as u64 {
                 Some(format!(
                     "大文件（{:.1} MiB），为保持流畅未加载冲突编辑器",
                     meta.len() as f64 / (1024. * 1024.)
@@ -212,7 +215,8 @@ fn load_matching(
             let original = if limitation.is_some() {
                 String::new()
             } else {
-                crate::atomic_file::current(&path)?.ok_or("冲突文件不存在")?
+                crate::atomic_file::current_with_limit(&path, MAX_CONFLICT_FILE_BYTES as u64)?
+                    .ok_or("冲突文件不存在")?
             };
             if original.contains('\0') {
                 return Err("二进制冲突暂不支持文本解决".into());
@@ -241,6 +245,50 @@ fn load_matching(
     Ok((files, notes))
 }
 
+/// Fast zero-copy scan returning 1-based start line numbers of all valid conflict
+/// hunks without allocating `ours`/`theirs` strings.
+pub fn hunk_start_lines(text: &str) -> Result<Vec<usize>, String> {
+    let mut result = Vec::new();
+    let mut line_no = 0usize;
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        line_no += 1;
+        let width = line.bytes().take_while(|b| *b == b'<').count();
+        if width < 7 || !line[width..].starts_with([' ', '\r', '\n']) {
+            continue;
+        }
+        let start_line = line_no;
+        let marker = |line: &str, byte: u8| {
+            line.len() >= width
+                && line.as_bytes()[..width].iter().all(|b| *b == byte)
+                && line[width..].starts_with([' ', '\r', '\n']).then_some(()).is_some()
+                    || (line.len() == width
+                        && line.as_bytes().iter().all(|b| *b == byte))
+        };
+        let mut phase = 0u8;
+        let mut closed = false;
+        for line in lines.by_ref() {
+            line_no += 1;
+            if marker(line, b'<') {
+                return Err("嵌套冲突标记，请手动编辑结果".into());
+            }
+            if marker(line, b'|') && phase == 0 {
+                phase = 1;
+            } else if marker(line, b'=') && phase < 2 {
+                phase = 2;
+            } else if marker(line, b'>') && phase == 2 {
+                closed = true;
+                break;
+            }
+        }
+        if !closed {
+            return Err("冲突标记不完整，请手动编辑结果".into());
+        }
+        result.push(start_line);
+    }
+    Ok(result)
+}
+
 /// Include incomplete markers: parsing zero complete hunks alone is not enough.
 pub fn has_markers(text: &str) -> bool {
     text.lines().any(|line| {
@@ -254,8 +302,11 @@ pub fn save(file: &Conflict, result: &str) -> Result<(), String> {
     if let Some(reason) = &file.limitation {
         return Err(reason.clone());
     }
-    if result.len() > 2 * 1024 * 1024 || result.contains('\0') {
-        return Err("合并结果必须是 2MB 以内的 UTF-8 文本".into());
+    if result.len() > MAX_CONFLICT_FILE_BYTES || result.contains('\0') {
+        return Err(format!(
+            "合并结果必须是 {}MB 以内的 UTF-8 文本",
+            MAX_CONFLICT_FILE_BYTES / (1024 * 1024)
+        ));
     }
     // Reject even malformed leftover markers before staging.
     if has_markers(result) {
@@ -269,7 +320,12 @@ pub fn save(file: &Conflict, result: &str) -> Result<(), String> {
     {
         return Err("文件路径已变化，请刷新后重试".into());
     }
-    crate::atomic_file::replace(&file.path, Some(&file.original), result)?;
+    crate::atomic_file::replace_with_limit(
+        &file.path,
+        Some(&file.original),
+        result,
+        MAX_CONFLICT_FILE_BYTES as u64,
+    )?;
     Ok(())
 }
 
@@ -388,16 +444,58 @@ pub mod tests {
     #[test]
     fn large_conflicts_are_metadata_only_and_never_loaded_into_editor() {
         let dir = conflicted();
+        // A 3 MiB conflict file is now loaded into the interactive conflict editor.
         std::fs::write(dir.path().join("冲突 [1].txt"), vec![b'x'; 3 * 1024 * 1024]).unwrap();
         let (files, notes) = load(dir.path()).unwrap();
         assert!(notes.is_empty());
         assert_eq!(files.len(), 1);
+        assert_eq!(files[0].original.len(), 3 * 1024 * 1024);
+        assert!(files[0].limitation.is_none());
+        save(&files[0], "resolved large file\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("冲突 [1].txt")).unwrap(),
+            "resolved large file\n"
+        );
+
+        // Files exceeding MAX_CONFLICT_FILE_BYTES remain metadata-only.
+        std::fs::write(
+            dir.path().join("冲突 [1].txt"),
+            vec![b'x'; MAX_CONFLICT_FILE_BYTES + 1024],
+        )
+        .unwrap();
+        let (files, notes) = load(dir.path()).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(files.len(), 1);
         assert!(files[0].original.is_empty());
-        assert!(files[0].limitation.as_deref().unwrap().contains("3.0 MiB"));
+        assert!(files[0].limitation.as_deref().unwrap().contains("32.0 MiB"));
         assert!(save(&files[0], "replacement").is_err());
         let (text, snapshot) = agent_request(&files[0]);
         assert!(text.contains("大文件未读取快照"));
         assert!(snapshot.is_none());
+    }
+
+    #[test]
+    fn hunk_start_lines_handles_large_multi_hunk_file() {
+        let mut content = String::with_capacity(6 * 1024 * 1024);
+        let pad_line = "    // generated nullable schema field definition for wps365 client\n";
+        let mut expected_starts = Vec::with_capacity(500);
+        let mut line_no = 1usize;
+        for i in 0..500 {
+            for _ in 0..160 {
+                content.push_str(pad_line);
+                line_no += 1;
+            }
+            expected_starts.push(line_no);
+            content.push_str("<<<<<<< HEAD\n");
+            content.push_str(&format!("var field_{i} = \"ours\"\n"));
+            content.push_str("=======\n");
+            content.push_str(&format!("var field_{i} = \"theirs\"\n"));
+            content.push_str(">>>>>>> feat\n");
+            line_no += 5;
+        }
+        assert!(content.len() > 5 * 1024 * 1024);
+        let starts = hunk_start_lines(&content).unwrap();
+        assert_eq!(starts, expected_starts);
     }
 
     fn command(root: &Path, args: &[&str]) -> std::process::Output {

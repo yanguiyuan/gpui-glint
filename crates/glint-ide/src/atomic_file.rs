@@ -26,11 +26,18 @@ fn lock(path: &Path) -> Arc<Mutex<()>> {
     lock
 }
 pub fn current(path: &Path) -> Result<Option<String>, String> {
+    current_with_limit(path, 2 * 1024 * 1024)
+}
+
+pub fn current_with_limit(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
             Err("文件类型发生变化，未写入".into())
         }
-        Ok(meta) if meta.len() > 2 * 1024 * 1024 => Err("文件超过 2MB，未写入".into()),
+        Ok(meta) if meta.len() > max_bytes => Err(format!(
+            "文件超过 {}MB，未写入",
+            max_bytes / (1024 * 1024)
+        )),
         Ok(_) => std::fs::read_to_string(path)
             .map(Some)
             .map_err(|e| e.to_string()),
@@ -38,7 +45,17 @@ pub fn current(path: &Path) -> Result<Option<String>, String> {
         Err(e) => Err(e.to_string()),
     }
 }
+
 pub fn replace(path: &Path, expected: Option<&str>, content: &str) -> Result<(), String> {
+    replace_with_limit(path, expected, content, 2 * 1024 * 1024)
+}
+
+pub fn replace_with_limit(
+    path: &Path,
+    expected: Option<&str>,
+    content: &str,
+    max_bytes: u64,
+) -> Result<(), String> {
     let guard = lock(path);
     let _guard = guard.lock().unwrap_or_else(|e| e.into_inner());
     let parent = path.parent().ok_or("文件路径无效")?;
@@ -46,7 +63,7 @@ pub fn replace(path: &Path, expected: Option<&str>, content: &str) -> Result<(),
         if parent.canonicalize().map_err(|e| e.to_string())? != parent {
             return Err("父目录发生变化，未写入".into());
         }
-        if current(path)?.as_deref() != expected {
+        if current_with_limit(path, max_bytes)?.as_deref() != expected {
             return Err("文件已被其他操作修改，请重新读取后重试".into());
         }
         Ok(())

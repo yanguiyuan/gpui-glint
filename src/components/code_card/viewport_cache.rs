@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) type InlineConflictHunk = (usize, usize, usize, String, String);
+
 pub(super) struct ViewportCache {
     pub(super) key: LineCacheKey,
     pub(super) ranges: Vec<Range<usize>>,
@@ -13,10 +15,30 @@ pub(super) struct ViewportCache {
     pub(super) offsets_wrap_px: u32,
     pub(super) offsets_fold_revision: u64,
     pub(super) tokens: Vec<(Range<usize>, TokenKind)>,
+    pub(super) inline_conflicts: Option<Rc<Vec<InlineConflictHunk>>>,
     pub(super) lines: HashMap<usize, EditorLine>,
     pub(super) width: Pixels,
 }
 impl ViewportCache {
+    pub(super) fn ensure_inline_conflicts(&mut self, content: &str) -> Rc<Vec<InlineConflictHunk>> {
+        if let Some(conflicts) = &self.inline_conflicts {
+            return conflicts.clone();
+        }
+        let parsed = Rc::new(CodeCard::parse_inline_conflicts(content, &self.ranges));
+        self.inline_conflicts = Some(parsed.clone());
+        parsed
+    }
+
+    pub(super) fn conflict_role_for_line(
+        conflicts: &[InlineConflictHunk],
+        index: usize,
+    ) -> Option<(usize, usize, usize, usize, &str, &str)> {
+        let pos = conflicts.partition_point(|(_, _, end, _, _)| *end < index);
+        conflicts.get(pos).and_then(|(s, m, e, ours, theirs)| {
+            (index >= *s && index <= *e)
+                .then_some((pos, *s, *m, *e, ours.as_str(), theirs.as_str()))
+        })
+    }
     pub(super) fn visual_lines_for(&self, index: usize, advance: Pixels, wrap_width: Option<Pixels>) -> usize {
         let Some(wrap_width) = wrap_width else {
             return 1;

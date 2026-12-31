@@ -81,5 +81,38 @@ impl CodeCard {
         self.marked_range = None;
         self.changed(cx);
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_role_for_line_uses_binary_search_across_hunks() {
+        let conflicts = vec![
+            (2, 4, 6, "HEAD".to_owned(), "feat".to_owned()),
+            (10, 12, 15, "HEAD".to_owned(), "feat".to_owned()),
+            (100, 101, 102, "a".to_owned(), "b".to_owned()),
+        ];
+        assert!(ViewportCache::conflict_role_for_line(&conflicts, 0).is_none());
+        assert!(ViewportCache::conflict_role_for_line(&conflicts, 1).is_none());
+        assert_eq!(
+            ViewportCache::conflict_role_for_line(&conflicts, 2),
+            Some((0, 2, 4, 6, "HEAD", "feat"))
+        );
+        assert_eq!(
+            ViewportCache::conflict_role_for_line(&conflicts, 6),
+            Some((0, 2, 4, 6, "HEAD", "feat"))
+        );
+        assert!(ViewportCache::conflict_role_for_line(&conflicts, 7).is_none());
+        assert_eq!(
+            ViewportCache::conflict_role_for_line(&conflicts, 13),
+            Some((1, 10, 12, 15, "HEAD", "feat"))
+        );
+        assert_eq!(
+            ViewportCache::conflict_role_for_line(&conflicts, 101),
+            Some((2, 100, 101, 102, "a", "b"))
+        );
+        assert!(ViewportCache::conflict_role_for_line(&conflicts, 103).is_none());
+    }
 }
