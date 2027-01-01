@@ -39,8 +39,10 @@ mod file_fallback;
 pub use file_fallback::FileFallback;
 mod file_preview;
 mod file_tree;
+mod git_changes;
 mod git_graph;
 mod git_history;
+mod notification_panel;
 mod path_breadcrumb;
 pub use change_navigation::{ChangeNavigation, ChangeNavigationEvent, ChangeRow, ChangeStatus};
 pub use file_preview::{FilePreview, FilePreviewEntry, FilePreviewEvent, TreeGitStatus};
@@ -48,6 +50,19 @@ pub use file_tree::{
     DEFAULT_MAX_ENTRIES, FileTreeContextMenuBuilder, FileTreeContextMenuInfo, FileTreeEntry,
     FileTreeFuture, FileTreeLoadPage, FileTreeLoader, FileTreePanel, FileTreePanelConfig,
     FileTreePanelEvent, FileTreeToolbarContent, FileTreeToolbarItem, LocalFileTreeLoader,
+};
+pub use git_changes::{
+    GitChangeEntry, GitChangesCommitAccessoryBuilder, GitChangesContextMenuBuilder,
+    GitChangesContextMenuInfo, GitChangesFuture, GitChangesPanel, GitChangesPanelConfig,
+    GitChangesPanelEvent, GitChangesService, GitChangesSnapshot, GitChangesToolbarContent,
+    GitChangesToolbarItem, GitCommitSummary, GitLastCommit, GitOpKind, GitOpState, GitStageTarget,
+    GitStashAction, GitStashFileItem, GitStashItem, GitSyncStatus, LocalGitChangesService,
+    build_change_rows,
+};
+pub use notification_panel::{
+    NotificationActionItem, NotificationEmptyActionBuilder, NotificationItem, NotificationLevel,
+    NotificationPanel, NotificationPanelConfig, NotificationPanelEvent, NotificationToolbarContent,
+    NotificationToolbarItem,
 };
 pub use path_breadcrumb::{PathBreadcrumb, PathBreadcrumbEvent};
 pub use git_graph::{

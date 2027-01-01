@@ -15,15 +15,18 @@ use gpui_glint::{
     components::{
         ActionDispatcher, Button, ButtonKind, ButtonSize, CloseOverlay, DatabaseService,
         DbQueryResult, DbRow, DbValue, FileTreePanel, FileTreePanelConfig, FileTreePanelEvent,
-        GitHistoryPanel, GitHistoryPanelConfig, GitHistoryPanelEvent, GlintAssets, Icon,
-        IconSidebarGroup, IconSidebarItem, IslandLayout,
+        GitChangesPanel, GitChangesPanelConfig, GitChangesPanelEvent, GitHistoryPanel,
+        GitHistoryPanelConfig, GitHistoryPanelEvent, GlintAssets, Icon, IconSidebarGroup,
+        IconSidebarItem, IslandLayout,
         IslandLayoutConfig, IslandRegistrar, IslandViewContext, IslandViewContributor,
         LayoutCommand, MainBottomPanel, MainCenterPanel, MainLeftPanel, MainRightPanel,
-        NetworkFetch, NetworkResponse, NetworkService, OverlayPanel, OverlayPlacement, PanelSlot,
+        NetworkFetch, NetworkResponse, NetworkService, NotificationActionItem,
+        NotificationLevel, NotificationPanel, NotificationPanelConfig, NotificationPanelEvent,
+        OverlayPanel, OverlayPlacement, PanelSlot,
         ServiceError, ServiceFuture, ServiceRegistry, SetAnimationsEnabled, SetPanelSlotVisible,
         Shortcut, StatusBarAlign, StatusBarItem, TerminalPanel, TerminalPanelEvent,
         TerminalToolbarItem, ToggleCommandPalette, ToggleOverlay, TogglePanelSlot, TopBarAlign,
-        TopBarItem, bind_terminal_keys, bind_text_entry_keys,
+        TopBarItem, bind_prompt_editor_keys, bind_terminal_keys, bind_text_entry_keys,
     },
     theme::ThemePreset,
 };
@@ -234,10 +237,11 @@ impl IslandViewContributor for ExplorerContributor {
         });
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let actions_for_file = ctx.actions.clone();
+        let tree_cwd = cwd.clone();
         let file_tree = cx.new(|cx| {
             FileTreePanel::with_config(
                 FileTreePanelConfig {
-                    root: Some(cwd),
+                    root: Some(tree_cwd),
                     show_header: true,
                     background_visible: false,
                     ..Default::default()
@@ -257,6 +261,44 @@ impl IslandViewContributor for ExplorerContributor {
             }
         })
         .detach();
+        let changes_cwd = cwd.clone();
+        let actions_for_changes = ctx.actions.clone();
+        let git_changes = cx.new(|cx| {
+            GitChangesPanel::with_config(
+                GitChangesPanelConfig {
+                    root: Some(changes_cwd),
+                    show_header: true,
+                    background_visible: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let changes_handle = self.window_handle;
+        cx.subscribe(&git_changes, move |_, event: &GitChangesPanelEvent, cx| {
+            let line_text: Option<SharedString> = match event {
+                GitChangesPanelEvent::SelectFile { path, staged } => {
+                    Some(format!("SelectChange: {path} (staged={staged})").into())
+                }
+                GitChangesPanelEvent::OpenFile { path } => {
+                    Some(format!("OpenChange: {path}").into())
+                }
+                GitChangesPanelEvent::OpenStashFile {
+                    reference, path, ..
+                } => Some(format!("OpenStashFile: {reference} {path}").into()),
+                GitChangesPanelEvent::OpenCommit(id) => {
+                    Some(format!("OpenCommit: {id}").into())
+                }
+                _ => None,
+            };
+            if let Some(line) = line_text {
+                let actions = actions_for_changes.clone();
+                let _ = cx.update_window(changes_handle, |_, window, cx| {
+                    actions.dispatch(AppendLogAction { line }, window, cx);
+                });
+            }
+        })
+        .detach();
         registrar.register_main_left(
             MainLeftPanel::new("files", "Files", file_tree)
                 .icon(Icon::Folder)
@@ -266,6 +308,11 @@ impl IslandViewContributor for ExplorerContributor {
             MainLeftPanel::new("explorer", "Notes", view)
                 .icon(Icon::Folders)
                 .order(0),
+        );
+        registrar.register_main_left(
+            MainLeftPanel::new("changes", "Changes", git_changes)
+                .icon(Icon::GitBranch)
+                .order(1),
         );
         registrar.register_icon_sidebar(
             IconSidebarItem::new("rail-explorer", "Toggle Notes", Icon::Folders)
@@ -577,6 +624,85 @@ impl IslandViewContributor for ActivityConsoleContributor {
                 .icon(Icon::Workflow)
                 .show_header(false)
                 .order(0),
+        );
+        let actions_for_notif_close = ctx.actions.clone();
+        let actions_for_notif_log = ctx.actions.clone();
+        let notif_panel = cx.new(|cx| {
+            let mut panel = NotificationPanel::with_config(
+                NotificationPanelConfig {
+                    background_visible: false,
+                    ..Default::default()
+                },
+                cx,
+            );
+            panel.upsert(
+                Some("demo:ready".into()),
+                NotificationLevel::Success,
+                "Workspace Ready",
+                "All panels are loaded and connected via actions.",
+                false,
+                Vec::new(),
+                cx,
+            );
+            panel.upsert(
+                Some("demo:check".into()),
+                NotificationLevel::Info,
+                "Component Showcase",
+                "Click the action below to test interactive notification callbacks.",
+                false,
+                vec![NotificationActionItem::new("mark-done", "Mark Done")],
+                cx,
+            );
+            panel
+        });
+        let notif_weak = notif_panel.downgrade();
+        let notif_handle = self.window_handle;
+        cx.subscribe(&notif_panel, move |_, event: &NotificationPanelEvent, cx| {
+            match event {
+                NotificationPanelEvent::CloseRequested => {
+                    let actions = actions_for_notif_close.clone();
+                    let _ = cx.update_window(notif_handle, |_, window, cx| {
+                        actions.dispatch(
+                            SetPanelSlotVisible {
+                                slot: PanelSlot::MainBottom,
+                                visible: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                NotificationPanelEvent::ActionClicked {
+                    notification_id,
+                    action_id,
+                } => {
+                    let actions = actions_for_notif_log.clone();
+                    let line: SharedString =
+                        format!("NotificationAction: #{notification_id} -> {action_id}").into();
+                    let _ = notif_weak.update(cx, |p, cx| {
+                        p.upsert(
+                            Some("demo:check".into()),
+                            NotificationLevel::Success,
+                            "Component Showcase Completed",
+                            "Action callback verified.",
+                            false,
+                            Vec::new(),
+                            cx,
+                        );
+                    });
+                    let _ = cx.update_window(notif_handle, |_, window, cx| {
+                        actions.dispatch(AppendLogAction { line }, window, cx);
+                    });
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        registrar.register_main_bottom(
+            MainBottomPanel::new("notifications", "Notifications", notif_panel)
+                .icon(Icon::Bell)
+                .show_header(false)
+                .order(1),
         );
         let terminal = cx.new(|cx| {
             let mut panel = TerminalPanel::new(cwd, cx);
@@ -1043,6 +1169,7 @@ fn main() {
         .with_assets(GlintAssets)
         .run(|cx: &mut App| {
             bind_text_entry_keys(cx);
+            bind_prompt_editor_keys(cx);
             bind_terminal_keys(cx);
             let mut config = IslandLayoutConfig::default();
             config.theme = Some(ThemePreset::JetBrainsDark);

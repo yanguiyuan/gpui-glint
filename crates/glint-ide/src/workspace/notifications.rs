@@ -14,9 +14,16 @@ use std::collections::HashMap;
 
 pub(super) use crate::notifications::NotificationLevel as ProjectNotificationLevel;
 
+use gpui_glint::components::{
+    NotificationActionItem, NotificationItem as UiNotificationItem,
+    NotificationLevel as UiNotificationLevel, NotificationPanel, NotificationPanelConfig,
+    NotificationPanelEvent, NotificationToolbarItem,
+};
+
 #[derive(Default)]
 pub(super) struct NotificationCenterState {
     pub store: NotificationStore,
+    panel: Option<Entity<NotificationPanel>>,
     defender_task: Option<Task<()>>,
     defender_checked_root: Option<PathBuf>,
     lsp_install_tasks: HashMap<String, Task<()>>,
@@ -41,11 +48,194 @@ impl NotificationCenterState {
     }
 }
 
+fn map_notification_level(level: NotificationLevel) -> UiNotificationLevel {
+    match level {
+        NotificationLevel::Info => UiNotificationLevel::Info,
+        NotificationLevel::Success => UiNotificationLevel::Success,
+        NotificationLevel::Warning => UiNotificationLevel::Warning,
+        NotificationLevel::Error => UiNotificationLevel::Error,
+    }
+}
+
 impl ProjectFiles {
+    fn ensure_notification_panel(&mut self, cx: &mut Context<Self>) -> Entity<NotificationPanel> {
+        if let Some(panel) = self.notifications.panel.clone() {
+            return panel;
+        }
+        let host_weak = cx.entity().downgrade();
+        let panel = cx.new(|cx| {
+            let mut panel = NotificationPanel::with_config(
+                NotificationPanelConfig {
+                    title: "通知".into(),
+                    subtitle: Some("时间线".into()),
+                    background_visible: false,
+                    clear_debug_selector: Some("project-notifications-clear".into()),
+                    close_debug_selector: Some("project-notifications-close".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            if cfg!(windows) {
+                let host_tb = host_weak.clone();
+                panel.register_toolbar_item(
+                    NotificationToolbarItem::custom("check-defender", move |theme, _, cx| {
+                        let t = theme.tokens();
+                        let host_click = host_tb.clone();
+                        let visible = host_tb
+                            .read_with(cx, |this, _| {
+                                this.root
+                                    .as_deref()
+                                    .is_some_and(|root| !ssh_project::is_remote(root))
+                            })
+                            .unwrap_or(false);
+                        if !visible {
+                            return div().into_any_element();
+                        }
+                        div()
+                            .id("project-notifications-check-defender")
+                            .px_1p5()
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_secondary))
+                            .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
+                            .on_click(move |_, _, cx| {
+                                let _ = host_click.update(cx, |this, cx| {
+                                    if let Some(root) = this.root.clone() {
+                                        this.check_windows_defender_for_root(root, true, cx);
+                                    }
+                                });
+                            })
+                            .child("检测 Defender")
+                            .into_any_element()
+                    })
+                    .order(0),
+                    cx,
+                );
+                let host_empty = host_weak.clone();
+                panel.set_empty_action_builder(
+                    Some(std::rc::Rc::new(move |theme, _, cx| {
+                        let t = theme.tokens();
+                        let visible = host_empty
+                            .read_with(cx, |this, _| {
+                                this.root
+                                    .as_deref()
+                                    .is_some_and(|root| !ssh_project::is_remote(root))
+                            })
+                            .unwrap_or(false);
+                        if !visible {
+                            return None;
+                        }
+                        let host_click = host_empty.clone();
+                        Some(
+                            div()
+                                .id("notifications-empty-check-defender")
+                                .px_2p5()
+                                .py_1()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(rgb(t.accent))
+                                .border_1()
+                                .border_color(rgb(t.border))
+                                .hover(|s| s.bg(rgb(t.surface_subtle)))
+                                .on_click(move |_, _, cx| {
+                                    let _ = host_click.update(cx, |this, cx| {
+                                        if let Some(root) = this.root.clone() {
+                                            this.check_windows_defender_for_root(root, true, cx);
+                                        }
+                                    });
+                                })
+                                .child("检测 Windows Defender 排除项")
+                                .into_any_element(),
+                        )
+                    })),
+                    cx,
+                );
+            }
+            panel
+        });
+        cx.subscribe(&panel, |this, _, event: &NotificationPanelEvent, cx| match event {
+            NotificationPanelEvent::ActionClicked {
+                notification_id,
+                action_id,
+            } => {
+                let action = action_id
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| {
+                        this.notifications
+                            .store
+                            .items
+                            .iter()
+                            .find(|item| item.id == *notification_id)
+                            .and_then(|item| item.actions.get(idx))
+                            .cloned()
+                    });
+                if let Some(action) = action {
+                    this.execute_notification_action(*notification_id, action, cx);
+                }
+            }
+            NotificationPanelEvent::Dismissed { notification_id } => {
+                this.notifications.store.dismiss(*notification_id);
+                this.sync_notification_panel(cx);
+                cx.notify();
+            }
+            NotificationPanelEvent::Cleared => {
+                this.notifications.store.clear_all();
+                this.sync_notification_panel(cx);
+                cx.notify();
+            }
+            NotificationPanelEvent::CloseRequested => {
+                this.notifications.store.open = false;
+                cx.notify();
+            }
+            NotificationPanelEvent::UnreadChanged { .. } => {}
+        })
+        .detach();
+        self.notifications.panel = Some(panel.clone());
+        panel
+    }
+
+    pub(super) fn sync_notification_panel(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.notifications.panel.clone() else {
+            return;
+        };
+        let items: Vec<UiNotificationItem> = self
+            .notifications
+            .store
+            .items
+            .iter()
+            .map(|item| UiNotificationItem {
+                id: item.id,
+                key: item.key.clone(),
+                level: map_notification_level(item.level),
+                title: item.title.clone().into(),
+                detail: item.detail.clone().into(),
+                timestamp: item.timestamp.clone().into(),
+                read: item.read,
+                busy: item.busy,
+                actions: item
+                    .actions
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, action)| {
+                        NotificationActionItem::new(idx.to_string(), action.label())
+                            .secondary(action.is_secondary())
+                    })
+                    .collect(),
+            })
+            .collect();
+        panel.update(cx, |p, cx| p.set_items(items, cx));
+    }
+
     pub(super) fn toggle_notifications_drawer(&mut self, cx: &mut Context<Self>) {
         self.notifications.store.open = !self.notifications.store.open;
         if self.notifications.store.open {
+            self.ensure_notification_panel(cx);
             self.notifications.store.mark_all_read();
+            self.sync_notification_panel(cx);
             self.lsp_view
                 .update(cx, |view, cx| view.set_problems_open(false, cx));
         }
@@ -100,6 +290,7 @@ impl ProjectFiles {
                                 NotificationAction::DismissWindowsDefender { path: root.clone() },
                             ],
                         );
+                        this.sync_notification_panel(cx);
                         cx.notify();
                     }
                     DefenderStatus::Excluded if force => {
@@ -111,6 +302,7 @@ impl ProjectFiles {
                             false,
                             Vec::new(),
                         );
+                        this.sync_notification_panel(cx);
                         cx.notify();
                     }
                     DefenderStatus::NotApplicable if force => {
@@ -123,6 +315,7 @@ impl ProjectFiles {
                             false,
                             Vec::new(),
                         );
+                        this.sync_notification_panel(cx);
                         cx.notify();
                     }
                     DefenderStatus::CheckFailed(err) if force => {
@@ -134,6 +327,7 @@ impl ProjectFiles {
                             false,
                             vec![NotificationAction::ExcludeWindowsDefender { path: root.clone() }],
                         );
+                        this.sync_notification_panel(cx);
                         cx.notify();
                     }
                     _ => {}
@@ -153,6 +347,7 @@ impl ProjectFiles {
             true,
             Vec::new(),
         );
+        self.sync_notification_panel(cx);
         cx.notify();
 
         let work = cx.background_executor().spawn({
@@ -189,6 +384,7 @@ impl ProjectFiles {
                         );
                     }
                 }
+                this.sync_notification_panel(cx);
                 cx.notify();
             });
         }));
@@ -197,6 +393,7 @@ impl ProjectFiles {
     fn dismiss_defender_prompt(&mut self, id: u64, path: PathBuf, cx: &mut Context<Self>) {
         let _ = dismiss_path(&path);
         self.notifications.store.dismiss(id);
+        self.sync_notification_panel(cx);
         cx.notify();
     }
 
@@ -285,6 +482,7 @@ impl ProjectFiles {
                 );
             }
         }
+        self.sync_notification_panel(cx);
         cx.notify();
     }
 
@@ -316,6 +514,7 @@ impl ProjectFiles {
             true,
             Vec::new(),
         );
+        self.sync_notification_panel(cx);
         cx.notify();
 
         let work = cx.background_executor().spawn({
@@ -361,6 +560,7 @@ impl ProjectFiles {
                         );
                     }
                 }
+                this.sync_notification_panel(cx);
                 cx.notify();
             });
         });
@@ -499,258 +699,35 @@ impl ProjectFiles {
         if !self.notifications.store.open {
             return None;
         }
-        let p = self.theme(cx).tokens();
-        let has_items = !self.notifications.store.items.is_empty();
-        let can_check_defender = cfg!(windows)
-            && self
-                .root
-                .as_deref()
-                .is_some_and(|root| !ssh_project::is_remote(root));
-
-        let mut list = div()
-            .flex_1()
-            .min_h_0()
-            .id("project-notifications-scroll")
-            .overflow_y_scroll()
-            .px_3()
-            .py_2()
-            .flex()
-            .flex_col()
-            .gap_2();
-
-        if !has_items {
-            list = list.child(
-                div()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text_muted))
-                    .child("暂无通知")
-                    .when(can_check_defender, |el| {
-                        el.child(
-                            div()
-                                .id("notifications-empty-check-defender")
-                                .px_2p5()
-                                .py_1()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.accent))
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(root) = this.root.clone() {
-                                        this.check_windows_defender_for_root(root, true, cx);
-                                    }
-                                }))
-                                .child("检测 Windows Defender 排除项"),
-                        )
-                    }),
-            );
-        } else {
-            for item in &self.notifications.store.items {
-                let (icon, icon_color) = if item.busy {
-                    (Icon::Spinner, p.accent)
-                } else {
-                    match item.level {
-                        NotificationLevel::Info => (Icon::Bell, p.accent),
-                        NotificationLevel::Success => (Icon::CheckCircle, 0x22c55eu32),
-                        NotificationLevel::Warning => (Icon::Shield, p.warning),
-                        NotificationLevel::Error => (Icon::Close, p.danger),
-                    }
-                };
-                let item_id = item.id;
-                let mut actions_row = div().flex().items_center().flex_wrap().gap_3().pt_1();
-                let show_actions = !item.busy && !item.actions.is_empty();
-                if show_actions {
-                    for (action_idx, action) in item.actions.iter().enumerate() {
-                        let action_clone = action.clone();
-                        let label = action.label();
-                        let is_secondary = action.is_secondary();
-                        actions_row = actions_row.child(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "notif-action-{item_id}-{action_idx}"
-                                )))
-                                .px_1p5()
-                                .py(px(2.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(rgb(if is_secondary {
-                                    p.text_secondary
-                                } else {
-                                    p.accent
-                                }))
-                                .hover(|s| s.bg(rgb(p.surface_hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.execute_notification_action(
-                                        item_id,
-                                        action_clone.clone(),
-                                        cx,
-                                    );
-                                }))
-                                .child(label),
-                        );
-                    }
-                }
-
-                list = list.child(
-                    div()
-                        .id(gpui::SharedString::from(format!("notif-card-{item_id}")))
-                        .px_3()
-                        .py_2()
-                        .rounded(px(8.))
-                        .bg(rgb(p.surface_subtle))
-                        .border_1()
-                        .border_color(rgb(p.border_subtle))
-                        .flex()
-                        .items_start()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .pt(px(2.))
-                                .flex_shrink_0()
-                                .child(icon.render(14.).text_color(rgb(icon_color))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(12.))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(rgb(p.text))
-                                                .child(item.title.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.5))
-                                                        .text_color(rgb(p.text_muted))
-                                                        .child(item.timestamp.clone()),
-                                                )
-                                                .when(!item.busy, |el| {
-                                                    el.child(
-                                                        div()
-                                                            .id(gpui::SharedString::from(format!(
-                                                                "notif-dismiss-{item_id}"
-                                                            )))
-                                                            .p(px(2.))
-                                                            .rounded(px(4.))
-                                                            .cursor_pointer()
-                                                            .text_color(rgb(p.text_muted))
-                                                            .hover(|s| {
-                                                                s.bg(rgb(p.surface_hover))
-                                                                    .text_color(rgb(p.text))
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.notifications
-                                                                        .store
-                                                                        .dismiss(item_id);
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                            .child(Icon::Close.render(11.)),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .when(!item.detail.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(p.text_secondary))
-                                            .child(item.detail.clone()),
-                                    )
-                                })
-                                .when(show_actions, |el| el.child(actions_row)),
-                        ),
-                );
-            }
-        }
-
-        let mut drawer =
-            gpui_glint::components::SideDrawer::bottom("project-notifications-drawer", "通知")
-                .subtitle("时间线")
-                .height(240.)
-                .theme(self.theme(cx))
-                .body(list);
-        if can_check_defender {
-            drawer = drawer.header_action(
-                div()
-                    .id("project-notifications-check-defender")
-                    .px_1p5()
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.text_secondary))
-                    .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(root) = this.root.clone() {
-                            this.check_windows_defender_for_root(root, true, cx);
-                        }
-                    }))
-                    .child("检测 Defender"),
-            );
-        }
-        if has_items {
-            drawer = drawer.header_action(
-                div()
-                    .id("project-notifications-clear")
-                    .px_1p5()
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.accent))
-                    .hover(|s| s.bg(rgb(p.surface_subtle)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notifications.store.clear_all();
-                        cx.notify();
-                    }))
-                    .child("全部清除"),
-            );
-        }
-        drawer = drawer.header_action(
+        let panel = self.notifications.panel.clone()?;
+        let theme = self.theme(cx);
+        let t = theme.tokens();
+        let islands = theme.uses_floating_islands();
+        Some(
             div()
-                .id("project-notifications-close")
-                .px_1p5()
-                .py(px(2.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .text_size(px(11.))
-                .text_color(rgb(p.text_muted))
-                .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.notifications.store.open = false;
-                    cx.notify();
-                }))
-                .child("关闭"),
-        );
-        Some(drawer.render())
+                .id("project-notifications-drawer")
+                .debug_selector(|| "project-notifications-drawer".into())
+                .relative()
+                .w_full()
+                .h(px(240.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .when(islands, |el| {
+                    gpui_glint::components::ThemeSurfaceExt::island_surface(
+                        el,
+                        theme,
+                        gpui_glint::components::IslandSurface::Panel,
+                    )
+                })
+                .when(!islands, |el| {
+                    el.bg(rgb(t.panel))
+                        .border_t_1()
+                        .border_color(rgb(t.border))
+                })
+                .child(div().flex_1().min_h_0().w_full().child(panel))
+                .when(islands, |el| el.child(island_corners(theme))),
+        )
     }
 }
