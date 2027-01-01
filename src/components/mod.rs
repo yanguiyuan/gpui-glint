@@ -309,6 +309,30 @@ pub use diff_card::{
     diff_lines,
 };
 
+#[cfg(feature = "diff")]
+mod diff_view;
+#[cfg(feature = "diff")]
+pub use diff_view::{
+    DiffViewContent, DiffViewFuture, DiffViewLoader, DiffViewPanel, DiffViewPanelConfig,
+    DiffViewPanelEvent, DiffViewPeer, DiffViewToolbarContent, DiffViewToolbarItem,
+};
+
+#[cfg(feature = "diff")]
+mod commit_detail;
+#[cfg(feature = "diff")]
+pub use commit_detail::{
+    AUTO_EXPAND_FILE_LIMIT, CommitDetailFuture, CommitDetailLoader, CommitDetailPanel,
+    CommitDetailPanelConfig, CommitDetailPanelEvent, CommitDetailToolbarContent,
+    CommitDetailToolbarItem, CommitFileDiff, LocalCommitDetailLoader, parse_unified_diff_lines,
+};
+
+mod conflict_merge;
+pub use conflict_merge::{
+    ConflictChoice, ConflictHunk, ConflictKind, ConflictMergePanel, ConflictMergePanelConfig,
+    ConflictMergePanelEvent, ConflictMergeToolbarContent, ConflictMergeToolbarItem,
+    has_conflict_markers, parse_conflict_hunks, resolve_all_hunks, resolve_hunk_in_text,
+};
+
 mod scroll_chain;
 pub use scroll_chain::ChainScroll;
 

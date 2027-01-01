@@ -13,20 +13,21 @@ use gpui::{
 };
 use gpui_glint::{
     components::{
-        ActionDispatcher, Button, ButtonKind, ButtonSize, CloseOverlay, DatabaseService,
-        DbQueryResult, DbRow, DbValue, FileTreePanel, FileTreePanelConfig, FileTreePanelEvent,
-        GitChangesPanel, GitChangesPanelConfig, GitChangesPanelEvent, GitHistoryPanel,
-        GitHistoryPanelConfig, GitHistoryPanelEvent, GlintAssets, Icon, IconSidebarGroup,
-        IconSidebarItem, IslandLayout,
-        IslandLayoutConfig, IslandRegistrar, IslandViewContext, IslandViewContributor,
-        LayoutCommand, MainBottomPanel, MainCenterPanel, MainLeftPanel, MainRightPanel,
-        NetworkFetch, NetworkResponse, NetworkService, NotificationActionItem,
-        NotificationLevel, NotificationPanel, NotificationPanelConfig, NotificationPanelEvent,
-        OverlayPanel, OverlayPlacement, PanelSlot,
-        ServiceError, ServiceFuture, ServiceRegistry, SetAnimationsEnabled, SetPanelSlotVisible,
-        Shortcut, StatusBarAlign, StatusBarItem, TerminalPanel, TerminalPanelEvent,
-        TerminalToolbarItem, ToggleCommandPalette, ToggleOverlay, TogglePanelSlot, TopBarAlign,
-        TopBarItem, bind_prompt_editor_keys, bind_terminal_keys, bind_text_entry_keys,
+        ActionDispatcher, Button, ButtonKind, ButtonSize, CloseOverlay, CommitDetailPanel,
+        CommitDetailPanelConfig, ConflictKind, ConflictMergePanel, ConflictMergePanelConfig,
+        DatabaseService, DbQueryResult, DbRow, DbValue, DiffLine, DiffLineKind, DiffStyle,
+        DiffViewPanel, DiffViewPanelConfig, FileTreePanel, FileTreePanelConfig,
+        FileTreePanelEvent, GitChangesPanel, GitChangesPanelConfig, GitChangesPanelEvent,
+        GitHistoryPanel, GitHistoryPanelConfig, GitHistoryPanelEvent, GlintAssets, Icon,
+        IconSidebarGroup, IconSidebarItem, IslandLayout, IslandLayoutConfig, IslandRegistrar,
+        IslandViewContext, IslandViewContributor, LayoutCommand, MainBottomPanel, MainCenterPanel,
+        MainLeftPanel, MainRightPanel, NetworkFetch, NetworkResponse, NetworkService,
+        NotificationActionItem, NotificationLevel, NotificationPanel, NotificationPanelConfig,
+        NotificationPanelEvent, OverlayPanel, OverlayPlacement, PanelSlot, ServiceError,
+        ServiceFuture, ServiceRegistry, SetAnimationsEnabled, SetPanelSlotVisible, Shortcut,
+        StatusBarAlign, StatusBarItem, TerminalPanel, TerminalPanelEvent, TerminalToolbarItem,
+        ToggleCommandPalette, ToggleOverlay, TogglePanelSlot, TopBarAlign, TopBarItem,
+        bind_prompt_editor_keys, bind_terminal_keys, bind_text_entry_keys,
     },
     theme::ThemePreset,
 };
@@ -490,6 +491,98 @@ impl IslandViewContributor for DetailWorkspaceContributor {
         let overview = cx.new(|_| OverviewView);
         registrar.register_main_center(
             MainCenterPanel::new("overview", "Overview", overview).order(10),
+        );
+        let sample_diff = vec![
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_number: Some(1),
+                new_number: Some(1),
+                text: "pub fn greet(name: &str) -> String {".into(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Deleted,
+                old_number: Some(2),
+                new_number: None,
+                text: "    format!(\"Hello, {name}\")".into(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Added,
+                old_number: None,
+                new_number: Some(2),
+                text: "    format!(\"Hello, {name}! Welcome to gpui-glint.\")".into(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_number: Some(3),
+                new_number: Some(3),
+                text: "}".into(),
+            },
+        ];
+        let diff_view = cx.new(|cx| {
+            DiffViewPanel::from_lines(
+                "rust",
+                sample_diff,
+                DiffViewPanelConfig {
+                    badge: "HEAD → 已暂存".into(),
+                    path: "src/components/diff_view/panel.rs".into(),
+                    diff_style: DiffStyle::Bridge,
+                    show_edit_source_button: true,
+                    background_visible: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        registrar.register_main_center(
+            MainCenterPanel::new("diff", "Diff", diff_view).order(20),
+        );
+        let commit_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let commit_view = cx.new(|cx| {
+            CommitDetailPanel::with_config(
+                CommitDetailPanelConfig {
+                    root: Some(commit_cwd),
+                    commit: "HEAD".into(),
+                    background_visible: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        registrar.register_main_center(
+            MainCenterPanel::new("commit", "Commit", commit_view).order(30),
+        );
+        let conflict_source = "\
+fn render_title() -> &'static str {
+<<<<<<< HEAD
+    \"Island Layout\"
+=======
+    \"Floating Islands\"
+>>>>>>> feature/islands
+}
+
+fn max_width() -> f32 {
+<<<<<<< HEAD
+    1200.0
+=======
+    1440.0
+>>>>>>> feature/islands
+}
+";
+        let conflict_view = cx.new(|cx| {
+            ConflictMergePanel::with_config(
+                ConflictMergePanelConfig {
+                    label: "src/components/island_layout.rs".into(),
+                    language: "rust".into(),
+                    kind: ConflictKind::BothModified,
+                    original: conflict_source.into(),
+                    background_visible: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        registrar.register_main_center(
+            MainCenterPanel::new("conflict", "Conflict", conflict_view).order(40),
         );
         registrar.register_topbar(
             TopBarItem::custom("brand", TopBarAlign::Left, |theme, _, _| {
