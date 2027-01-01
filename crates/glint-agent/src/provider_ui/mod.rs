@@ -363,28 +363,22 @@ impl Settings {
                 .searchable(true)
                 .width(260.)
         });
-        cx.subscribe(
-            &terminal_ai_select,
-            |this, _, event: &SelectEvent, cx| {
-                let SelectEvent::Changed(value) = event;
-                let result = if value.is_empty() {
-                    this.catalog.set_terminal_model(None, String::new())
-                } else if let Some((id_str, model)) = value.split_once(':') {
-                    match Uuid::parse_str(id_str) {
-                        Ok(id) => this.catalog.set_terminal_model(Some(id), model.to_owned()),
-                        Err(_) => Err("无效的供应商标识".into()),
-                    }
-                } else {
-                    Err("无效的模型配置".into())
-                };
-                if result.is_ok() {
-                    let _ = this.catalog.save(&this.catalog_path());
-                }
-                this.provider_settings
-                    .sync_terminal_ai_select(&this.catalog, cx);
-                cx.notify();
-            },
-        )
+        cx.subscribe(&terminal_ai_select, |this, _, event: &SelectEvent, cx| {
+            let SelectEvent::Changed(value) = event;
+            let agents = &this.external_agent_ui.read(cx).catalog;
+            let mut catalog = this.catalog.clone();
+            if catalog
+                .select_terminal(value, agents)
+                .and_then(|_| catalog.save(&this.catalog_path()))
+                .is_ok()
+            {
+                this.catalog = catalog;
+            }
+            let options = terminal_ai_options(&this.catalog, agents);
+            this.provider_settings
+                .sync_terminal_ai_select(&this.catalog, options, cx);
+            cx.notify();
+        })
         .detach();
         let mut entry = |hint: &str, value: &str| {
             cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()))
@@ -547,9 +541,9 @@ impl Settings {
     pub fn sync_terminal_ai_select(
         &self,
         catalog: &provider_catalog::ProviderCatalog,
+        options: Vec<SelectOption>,
         cx: &mut Context<AgentWorkspace>,
     ) {
-        let options = terminal_ai_options(catalog);
         let selected = catalog.terminal_selection_value();
         self.terminal_ai_select.update(cx, |select, cx| {
             select.set_options(options, cx);
@@ -622,7 +616,39 @@ pub(crate) fn review_model_entries(
     out
 }
 
-fn terminal_ai_options(catalog: &provider_catalog::ProviderCatalog) -> Vec<SelectOption> {
+pub(super) fn external_model_options(
+    agents: &crate::external_agent::ExternalAgentCatalog,
+    selected_default: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut options = Vec::new();
+    for (id, agent) in agents.enabled_agents() {
+        let alias = if id == "antigravity" {
+            "antigravity (agy)"
+        } else {
+            id
+        };
+        let mut add = |model: &str, name: &str| {
+            options.push((
+                provider_catalog::external_selection(id, model),
+                format!("{alias} · {name}"),
+            ));
+        };
+        if agent.models.is_empty()
+            || selected_default == Some(id)
+        {
+            add("", "默认模型");
+        }
+        for model in &agent.models {
+            add(&model.id, model.display_name());
+        }
+    }
+    options
+}
+
+pub(super) fn terminal_ai_options(
+    catalog: &provider_catalog::ProviderCatalog,
+    agents: &crate::external_agent::ExternalAgentCatalog,
+) -> Vec<SelectOption> {
     let mut options = vec![SelectOption::new("", "跟随当前对话模型")];
     for profile in catalog
         .providers
@@ -646,6 +672,19 @@ fn terminal_ai_options(catalog: &provider_catalog::ProviderCatalog) -> Vec<Selec
                 crate::composer_chips::short_model_name(display_model)
             );
             options.push(SelectOption::new(format!("{}:{model}", profile.id), label));
+        }
+    }
+    options.extend(external_model_options(agents, catalog.terminal_external_agent.as_deref().filter(|_| catalog.terminal_model.is_empty())).into_iter().map(|(value, label)| SelectOption::new(value, label)));
+    if let Some(id) = &catalog.terminal_external_agent {
+        let selected = catalog.terminal_selection_value();
+        if !options.iter().any(|o| o.value.as_ref() == selected) {
+            options.push(
+                SelectOption::new(
+                    selected,
+                    format!("{id} · {}（不可用）", catalog.terminal_model),
+                )
+                .disabled(true),
+            );
         }
     }
     options

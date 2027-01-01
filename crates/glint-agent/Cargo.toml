@@ -53,10 +53,11 @@ grep-searcher = "0.1"
 rmcp = { version = "3.8.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
 tracing.workspace = true
 
+tempfile.workspace = true
+
 [dev-dependencies]
 glint-ide = { workspace = true, features = ["test-utils"] }
 gpui = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"

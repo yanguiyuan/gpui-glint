@@ -606,6 +606,64 @@
     }
 
     #[tokio::test]
+    async fn terminal_translation_rejects_acp_tools_and_permissions() {
+        for method in ["session/request_permission", "session/update"] {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let (events, _) = async_channel::unbounded();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                for result in [
+                    json!({"protocolVersion":1}),
+                    json!({"sessionId":"translation"}),
+                ] {
+                    let request = read_msg(&mut reader).await;
+                    send_msg(
+                        &mut s_write,
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+                    )
+                    .await;
+                }
+                let prompt = read_msg(&mut reader).await;
+                assert_eq!(prompt["method"], "session/prompt");
+                let mut msg = json!({"jsonrpc":"2.0","method":method,"params":{"update":{"sessionUpdate":"tool_call"}}});
+                if method == "session/request_permission" {
+                    msg["id"] = json!(42);
+                }
+                send_msg(&mut s_write, msg).await;
+                std::future::pending::<()>().await;
+            });
+            let (mut live, _) = start_session_over_streams(
+                None,
+                None,
+                "antigravity",
+                ExternalAgentConfig::default(),
+                dir.path(),
+                None,
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            let result = execute_prompt_turn(
+                "antigravity",
+                &live.session_id,
+                "translate",
+                &live.transport,
+                &mut live.req_rx,
+                &mut live.notif_rx,
+                None,
+                &events,
+                Duration::from_secs(3),
+            )
+            .await;
+            server.abort();
+            assert!(matches!(result,Err(message) if message.contains("纯文本生成不允许")));
+        }
+    }
+
+    #[tokio::test]
     async fn multi_turn_session_reuses_stream_without_reinitializing() {
         let (c_read, c_write, s_read, mut s_write) = duplex_pair();
         let (events_tx, _events_rx) = async_channel::unbounded();

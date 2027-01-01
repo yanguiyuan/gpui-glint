@@ -210,7 +210,7 @@ pub async fn run_session_turn(params: SessionTurnParams) -> Result<Completion, S
         params.prev_external_session_id.as_deref(),
         params.model.as_deref(),
         &params.cwd,
-        access,
+        Some(access),
         &params.events,
         params.timeout_duration,
     )
@@ -225,7 +225,7 @@ pub async fn run_task(params: TaskParams) -> Result<Completion, String> {
         None,
         params.model.as_deref().or(params.config.default_model.as_deref()),
         &params.cwd,
-        access,
+        Some(access),
         &params.events,
         params.timeout,
     )
@@ -233,13 +233,13 @@ pub async fn run_task(params: TaskParams) -> Result<Completion, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_cli(
+pub(super) async fn run_cli(
     config: &ExternalAgentConfig,
     prompt: &str,
     resume_thread_id: Option<&str>,
     model: Option<&str>,
     cwd: &Path,
-    access: AccessMode,
+    access: Option<AccessMode>,
     events: &async_channel::Sender<ToolEvent>,
     timeout_duration: Duration,
 ) -> Result<Completion, String> {
@@ -254,13 +254,27 @@ async fn run_cli(
     command.arg("--json");
 
     match access {
-        AccessMode::Ask => {
+        None => {
+            command.args([
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "unified_exec",
+                "-c",
+                "mcp_servers={}",
+            ]);
+        }
+        Some(AccessMode::Ask) => {
             command.arg("--sandbox").arg("workspace-write");
         }
-        AccessMode::AutoApprove => {
+        Some(AccessMode::AutoApprove) => {
             command.arg("--full-auto");
         }
-        AccessMode::FullAccess => {
+        Some(AccessMode::FullAccess) => {
             command.arg("--dangerously-bypass-approvals-and-sandbox");
         }
     }
@@ -268,7 +282,9 @@ async fn run_cli(
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         command.arg("--model").arg(model);
     }
-    command.args(&config.args);
+    if access.is_some() {
+        command.args(&config.args);
+    }
     command.arg("-");
 
     let mut child = command

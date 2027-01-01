@@ -606,7 +606,11 @@ impl AgentWorkspace {
         provider_settings
             .web_search_base_url
             .update(cx, |entry, cx| entry.set_value(ws_config.base_url, cx));
-        provider_settings.sync_terminal_ai_select(&catalog, cx);
+        provider_settings.sync_terminal_ai_select(
+            &catalog,
+            provider_ui::terminal_ai_options(&catalog, &external_agents),
+            cx,
+        );
         provider_settings.message = provider_error.clone();
         provider_settings
             .compaction_threshold
@@ -1493,8 +1497,14 @@ impl AgentWorkspace {
         );
         self.composer
             .update(cx, |composer, cx| composer.set_menu_chip(chip, cx));
-        self.provider_settings
-            .sync_terminal_ai_select(&self.catalog, cx);
+        self.provider_settings.sync_terminal_ai_select(
+            &self.catalog,
+            provider_ui::terminal_ai_options(
+                &self.catalog,
+                &self.external_agent_ui.read(cx).catalog,
+            ),
+            cx,
+        );
     }
 
     pub(crate) fn maybe_fetch_external_models(&mut self, agent_id: String, cx: &mut Context<Self>) {
@@ -1782,6 +1792,7 @@ mod tests {
             providers: vec![p1, p2],
             active: Some(Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap()),
             active_model: "glm-5.3".into(),
+            terminal_external_agent: None,
             terminal_provider: None,
             terminal_model: String::new(),
         };

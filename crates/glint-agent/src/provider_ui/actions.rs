@@ -64,6 +64,9 @@ impl AgentWorkspace {
 
     pub(crate) fn sync_provider(&mut self, cx: &mut Context<Self>) {
         self.provider = self.catalog.current();
+        let options = terminal_ai_options(&self.catalog, &self.external_agent_ui.read(cx).catalog);
+        self.provider_settings
+            .sync_terminal_ai_select(&self.catalog, options, cx);
         let active_external = self.session_external_agent(self.history.active);
         let active_external_model = self.session_external_model(self.history.active);
         let chip = model_chip(

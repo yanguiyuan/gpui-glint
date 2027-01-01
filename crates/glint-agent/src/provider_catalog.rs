@@ -13,6 +13,8 @@ pub struct ProviderCatalog {
     pub active_model: String,
     #[serde(default)]
     pub terminal_provider: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_external_agent: Option<String>,
     #[serde(default)]
     pub terminal_model: String,
 }
@@ -23,7 +25,62 @@ fn discovered_config(found: &DiscoveredProvider) -> Config {
     config
 }
 
+pub(crate) fn external_selection(agent: &str, model: &str) -> String {
+    format!("external:{}", serde_json::json!([agent, model]))
+}
+
+pub(crate) enum TextModel {
+    Builtin(Config),
+    External(String, crate::external_agent::ExternalAgentConfig, Option<String>),
+}
+
+impl TextModel {
+    pub(crate) fn external(
+        agents: &crate::external_agent::ExternalAgentCatalog,
+        id: String,
+        model: Option<String>,
+        explicit: bool,
+    ) -> Result<Self, String> {
+        let config = agents.get_enabled(&id)
+            .ok_or_else(|| format!("外部代理 {id} 不可用，请重新选择模型"))?;
+        let model = model.filter(|m| !m.is_empty());
+        if explicit && let Some(selected) = &model
+            && !config.models.iter().any(|m| &m.id == selected)
+        {
+            return Err(format!("{id} 的模型 {selected} 已不可用，请重新选择"));
+        }
+        Ok(Self::External(id, config.clone(), model.or_else(|| config.default_model.clone())))
+    }
+}
+
 impl ProviderCatalog {
+    pub(crate) fn select_terminal(
+        &mut self,
+        value: &str,
+        agents: &crate::external_agent::ExternalAgentCatalog,
+    ) -> Result<(), String> {
+        if value.is_empty() {
+            return self.set_terminal_model(None, String::new());
+        }
+        if let Some(data) = value.strip_prefix("external:") {
+            let (agent, model): (String, String) =
+                serde_json::from_str(data).map_err(|_| "无效的外部模型")?;
+            let config = agents.get_enabled(&agent).ok_or("外部代理不可用")?;
+            if !model.is_empty() && !config.models.iter().any(|m| m.id == model) {
+                return Err("外部模型不可用".into());
+            }
+            self.terminal_provider = None;
+            self.terminal_external_agent = Some(agent);
+            self.terminal_model = model;
+            return Ok(());
+        }
+        let (id, model) = value.split_once(':').ok_or("无效的模型配置")?;
+        self.set_terminal_model(
+            Some(Uuid::parse_str(id).map_err(|_| "无效的供应商标识")?),
+            model.to_owned(),
+        )
+    }
+
     pub fn load(path: &Path, discovered: &[DiscoveredProvider]) -> Result<Self, String> {
         let stored = crate::database::load_catalog(path)?;
         let importing = stored.is_none();
@@ -45,6 +102,7 @@ impl ProviderCatalog {
                 active: provider.enabled.then_some(provider.id),
                 active_model: provider.model.clone(),
                 providers: vec![provider],
+                terminal_external_agent: None,
                 terminal_provider: None,
                 terminal_model: String::new(),
             }
@@ -57,6 +115,7 @@ impl ProviderCatalog {
                 .unwrap_or_default();
             Self {
                 providers,
+                terminal_external_agent: None,
                 active,
                 active_model,
                 terminal_provider: None,
@@ -153,6 +212,9 @@ impl ProviderCatalog {
     }
 
     pub fn terminal_selection_value(&self) -> String {
+        if let Some(agent) = &self.terminal_external_agent {
+            return external_selection(agent, &self.terminal_model);
+        }
         if let Some(id) = self.terminal_provider {
             if self
                 .providers
@@ -168,6 +230,7 @@ impl ProviderCatalog {
     pub fn set_terminal_model(&mut self, id: Option<Uuid>, model: String) -> Result<(), String> {
         let Some(id) = id else {
             self.terminal_provider = None;
+            self.terminal_external_agent = None;
             self.terminal_model.clear();
             return Ok(());
         };
@@ -187,6 +250,7 @@ impl ProviderCatalog {
         let mut selected = provider.clone();
         selected.model = model.clone();
         selected.validate()?;
+        self.terminal_external_agent = None;
         self.terminal_provider = Some(id);
         self.terminal_model = model;
         Ok(())

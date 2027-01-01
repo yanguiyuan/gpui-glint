@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn terminal_external_model_round_trip() {
+    use crate::external_agent::{ExternalAgentCatalog, ExternalAgentConfig, ExternalModelOption};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("providers.json");
+    std::fs::write(&path, r#"{"providers":[],"active":null,"active_model":""}"#).unwrap();
+    let mut catalog = provider_catalog::ProviderCatalog::load(&path, &[]).unwrap();
+    let mut agents = ExternalAgentCatalog::default();
+    let agent = ExternalAgentConfig {
+        command: "agy".into(),
+        models: vec![ExternalModelOption {
+            id: "test:one/2".into(),
+            name: "Test".into(),
+        }],
+        ..Default::default()
+    };
+    agents.agents.insert("antigravity".into(), agent.clone());
+    agents.agents.insert(
+        "disabled".into(),
+        ExternalAgentConfig {
+            enabled: false,
+            ..agent
+        },
+    );
+    let options = terminal_ai_options(&catalog, &agents);
+    assert_eq!(options.len(), 2);
+    assert!(options[1].label.contains("agy"));
+    catalog.select_terminal(&options[1].value, &agents).unwrap();
+    catalog.save(&path).unwrap();
+    let mut loaded = provider_catalog::ProviderCatalog::load(&path, &[]).unwrap();
+    assert_eq!(loaded.terminal_selection_value(), options[1].value.as_ref());
+    assert_eq!(loaded.terminal_model, "test:one/2");
+    agents.agents.clear();
+    assert!(terminal_ai_options(&loaded, &agents)[1].disabled);
+    assert!(loaded.select_terminal(&options[1].value, &agents).is_err());
+    loaded.select_terminal("", &agents).unwrap();
+    assert!(loaded.terminal_external_agent.is_none());
+    assert_eq!(loaded.terminal_selection_value(), "");
+}
+
 #[cfg(test)]
 mod context_tests {
     use super::*;

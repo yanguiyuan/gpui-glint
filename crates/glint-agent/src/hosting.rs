@@ -37,6 +37,7 @@ impl PreloadedAgent {
                     providers: vec![],
                     active: None,
                     active_model: String::new(),
+                    terminal_external_agent: None,
                     terminal_provider: None,
                     terminal_model: String::new(),
                 },

@@ -937,8 +937,14 @@ pub fn save_catalog(
             ))
         })
         .collect::<Result<_, String>>()?;
-    let meta_json =
-        json!({"active":catalog.active,"active_model":catalog.active_model}).to_string();
+    let meta_json = json!({
+        "active": catalog.active,
+        "active_model": catalog.active_model,
+        "terminal_provider": catalog.terminal_provider,
+        "terminal_external_agent": catalog.terminal_external_agent,
+        "terminal_model": catalog.terminal_model,
+    })
+    .to_string();
     write_transaction(anchor, |transaction| {
         transaction
             .execute("DELETE FROM providers", [])
@@ -1044,6 +1050,7 @@ mod tests {
             providers: vec![Config::default()],
             active: None,
             active_model: String::new(),
+            terminal_external_agent: None,
             terminal_provider: None,
             terminal_model: String::new(),
         };
@@ -1095,6 +1102,7 @@ mod tests {
                                     providers: vec![Config::default()],
                                     active: None,
                                     active_model: String::new(),
+                                    terminal_external_agent: None,
                                     terminal_provider: None,
                                     terminal_model: String::new(),
                                 },

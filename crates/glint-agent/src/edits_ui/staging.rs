@@ -11,7 +11,7 @@ impl AgentWorkspace {
         if self.edits_ui.commit_generation.contains_key(&root) {
             return;
         }
-        let config = match self.commit_model_config() {
+        let config = match self.commit_model_config(cx) {
             Ok(config) => config,
             Err(error) => {
                 self.git_ui.toasts.update(cx, |toasts, cx| {
@@ -77,8 +77,8 @@ impl AgentWorkspace {
         let model_picker = Some(commit_message::model_picker(
             CommitFooterIds::DIFF.model_picker,
             self.theme(cx),
-            self.commit_model_label(),
-            self.commit_model_options(),
+            self.commit_model_label(cx),
+            self.commit_model_options(cx),
             self.commit_model_value(),
             self.edits_ui.commit_model_open,
             cx.entity().downgrade(),

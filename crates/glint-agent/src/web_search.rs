@@ -982,6 +982,7 @@ mod tests {
             providers: vec![deepseek_inactive, deepseek_enabled],
             active: Some(active_id),
             active_model: "deepseek-flash".into(),
+            terminal_external_agent: None,
             terminal_provider: None,
             terminal_model: String::new(),
         };

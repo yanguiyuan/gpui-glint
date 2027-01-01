@@ -92,6 +92,31 @@ impl State {
     }
 }
 
+use crate::provider_catalog::TextModel as TranslationModel;
+
+impl AgentWorkspace {
+    fn terminal_translation(&self, cx: &App) -> Result<TranslationModel, String> {
+        let session = self.history.active;
+        let (id, model) = if let Some(agent) = &self.catalog.terminal_external_agent {
+            (agent.clone(), Some(self.catalog.terminal_model.clone()))
+        } else if self.catalog.terminal_provider.is_some() {
+            return Ok(TranslationModel::Builtin(self.catalog.terminal_current()));
+        } else if let Some(agent) = self.session_external_agent(session) {
+            (agent, self.session_external_model(session))
+        } else {
+            return self
+                .session_model(session, self.provider.clone())
+                .map(TranslationModel::Builtin);
+        };
+        TranslationModel::external(
+            &self.external_agent_ui.read(cx).catalog,
+            id,
+            model,
+            self.catalog.terminal_external_agent.is_some(),
+        )
+    }
+}
+
 pub(super) fn attach_agent_hooks(
     terminal: &Entity<TerminalView>,
     root: PathBuf,
@@ -103,9 +128,7 @@ pub(super) fn attach_agent_hooks(
     let term_id = terminal.entity_id();
     let host_for_init = host_weak.clone();
     cx.defer(move |cx| {
-        let _ = host_for_init.update(cx, |host, cx| {
-            let provider = host.catalog.terminal_current();
-            ai_for_init.update(cx, |bar, _| bar.set_provider(Some(provider)));
+        let _ = host_for_init.update(cx, |host, _| {
             host.terminal_ui.ai_bars.insert(term_id, ai_for_init);
         });
     });
@@ -126,8 +149,8 @@ pub(super) fn attach_agent_hooks(
                 && key.key == "k"
             {
                 let provider = host_for_key
-                    .read_with(cx, |host, _| host.catalog.terminal_current())
-                    .ok();
+                    .read_with(cx, |host, cx| host.terminal_translation(cx))
+                    .unwrap_or_else(|_| Err("无法读取当前模型配置".into()));
                 ai_for_key.update(cx, |bar, cx| bar.trigger(provider, window, cx));
                 return true;
             }
@@ -168,8 +191,8 @@ pub(super) fn attach_agent_hooks(
                 let mut ai_action =
                     PopupMenuAction::new("terminal-ctx-ai-translate", ai_label, move |window, cx| {
                         let provider = host_ai
-                            .read_with(cx, |host, _| host.catalog.terminal_current())
-                            .ok();
+                            .read_with(cx, |host, cx| host.terminal_translation(cx))
+                            .unwrap_or_else(|_| Err("无法读取当前模型配置".into()));
                         ai_bar_entity.update(cx, |bar, cx| bar.trigger(provider, window, cx));
                     });
                 if cfg!(target_os = "macos") {

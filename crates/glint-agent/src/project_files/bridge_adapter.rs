@@ -81,8 +81,8 @@ impl AgentBridge for WorkspaceAgentBridge {
             .owner
             .read_with(cx, |workspace, _| {
                 (
-                    workspace.commit_model_label(),
-                    workspace.commit_model_options(),
+                    workspace.commit_model_label(cx),
+                    workspace.commit_model_options(cx),
                     workspace.commit_model_value(),
                     workspace.edits_ui.commit_model_open,
                 )

@@ -372,12 +372,49 @@ impl LiveAcpSession {
             &self.transport,
             &mut self.req_rx,
             &mut self.notif_rx,
-            access,
+            Some(access),
             events,
             timeout_duration,
         )
         .await
     }
+}
+
+pub(super) async fn translate(
+    agent: &str,
+    config: ExternalAgentConfig,
+    model: Option<&str>,
+    prompt: &str,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<crate::generation::Completion, String> {
+    let (child, guard, stdout, stdin, stderr) = spawn_child(&config, Some(cwd))?;
+    let (mut live, _) = start_session_over_streams(
+        Some(child),
+        guard,
+        agent,
+        config,
+        cwd,
+        None,
+        stdout,
+        stdin,
+        stderr,
+    )
+    .await?;
+    apply_session_preferences(&mut live, model, crate::provider::Thinking::Default).await?;
+    let (events, _) = async_channel::bounded(1);
+    execute_prompt_turn(
+        agent,
+        &live.session_id,
+        prompt,
+        &live.transport,
+        &mut live.req_rx,
+        &mut live.notif_rx,
+        None,
+        &events,
+        timeout,
+    )
+    .await
 }
 
 impl Drop for LiveAcpSession {
@@ -1044,7 +1081,7 @@ where
             &transport,
             &mut req_rx,
             &mut notif_rx,
-            &access,
+            Some(&access),
             &events,
             timeout_duration,
         )
@@ -1065,7 +1102,7 @@ async fn execute_prompt_turn(
     transport: &AcpTransport,
     req_rx: &mut mpsc::UnboundedReceiver<IncomingRequest>,
     notif_rx: &mut mpsc::UnboundedReceiver<IncomingNotification>,
-    access: &Arc<Mutex<AccessMode>>,
+    access: Option<&Arc<Mutex<AccessMode>>>,
     events: &async_channel::Sender<ToolEvent>,
     timeout_duration: Duration,
 ) -> Result<crate::generation::Completion, String> {
@@ -1113,6 +1150,10 @@ async fn execute_prompt_turn(
                 }
             }
             Some(req) = req_rx.recv() => {
+                let Some(access) = access else {
+                    transport.respond_error(req.id, -32601, "Tools disabled for command translation");
+                    return Err("纯文本生成不允许外部代理请求工具或权限".into());
+                };
                 let transport = transport.clone();
                 let access = access.clone();
                 let events = events.clone();
@@ -1123,6 +1164,9 @@ async fn execute_prompt_turn(
                 });
             }
             Some(notif) = notif_rx.recv() => {
+                if access.is_none() && matches!(notif.params.pointer("/update/sessionUpdate").and_then(Value::as_str), Some("tool_call" | "tool_call_update")) {
+                    return Err("纯文本生成不允许调用工具".into());
+                }
                 if notif.method == "session/update" {
                     handle_session_update(
                         agent_id,

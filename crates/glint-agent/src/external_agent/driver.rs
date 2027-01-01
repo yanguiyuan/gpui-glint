@@ -551,6 +551,44 @@ pub async fn run_session_turn(params: SessionTurnParams) -> Result<Completion, S
         .await
 }
 
+pub(crate) async fn generate_text(
+    agent: String,
+    config: ExternalAgentConfig,
+    model: Option<String>,
+    prompt: String,
+) -> Result<String, String> {
+    let dir = tempfile::tempdir().map_err(|err| format!("创建文本生成临时目录失败：{err}"))?;
+    let timeout = Duration::from_secs(config.timeout_seconds.clamp(1, 90));
+    let (events, _) = async_channel::bounded(1);
+    let cwd = dir.path();
+    let model = model.as_deref();
+    let completion = tokio::time::timeout(timeout, async {
+        match config.protocol {
+            Protocol::Acp => {
+                super::acp::translate(&agent, config, model, &prompt, cwd, timeout).await
+            }
+            Protocol::CodexCli => {
+                super::codex_cli::run_cli(
+                    &config, &prompt, None, model, cwd, None, &events, timeout,
+                )
+                .await
+            }
+            Protocol::ClaudeCli => {
+                super::claude_cli::run_cli(
+                    &config, &prompt, None, model, cwd, None, &events, timeout,
+                )
+                .await
+            }
+        }
+    })
+    .await
+    .map_err(|_| "外部模型生成超时")??;
+    if !completion.tool_records.is_empty() || !completion.tool_calls.is_empty() {
+        return Err("纯文本生成不允许调用工具".into());
+    }
+    Ok(completion.text)
+}
+
 pub async fn run_task(params: TaskParams) -> Result<Completion, String> {
     for_protocol(params.config.protocol).run_task(params).await
 }

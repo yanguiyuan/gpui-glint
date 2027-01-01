@@ -526,7 +526,7 @@ impl AgentWorkspace {
                     )
                     .row(
                         SettingsRow::new("AI 命令翻译模型", theme)
-                            .description("终端按 Ctrl+K（或右键）将自然语言转为命令时使用的模型。默认跟随当前对话内置模型，也可单独指定轻量快速模型。")
+                            .description("终端按 Ctrl+K（或右键）将自然语言转为命令时使用的模型。默认跟随当前对话模型，也可指定内置模型或外部 Agent。外部 Agent 会收到输入和终端上下文。")
                             .trailing(self.provider_settings.terminal_ai_select.clone()),
                     );
 

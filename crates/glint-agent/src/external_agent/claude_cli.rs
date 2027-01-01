@@ -86,7 +86,7 @@ pub async fn run_session_turn(params: SessionTurnParams) -> Result<Completion, S
         params.prev_external_session_id.as_deref(),
         params.model.as_deref(),
         &params.cwd,
-        access,
+        Some(access),
         &params.events,
         params.timeout_duration,
     )
@@ -101,7 +101,7 @@ pub async fn run_task(params: TaskParams) -> Result<Completion, String> {
         None,
         params.model.as_deref().or(params.config.default_model.as_deref()),
         &params.cwd,
-        access,
+        Some(access),
         &params.events,
         params.timeout,
     )
@@ -109,13 +109,13 @@ pub async fn run_task(params: TaskParams) -> Result<Completion, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_cli(
+pub(super) async fn run_cli(
     config: &ExternalAgentConfig,
     prompt: &str,
     resume_session_id: Option<&str>,
     model: Option<&str>,
     cwd: &Path,
-    access: AccessMode,
+    access: Option<AccessMode>,
     events: &async_channel::Sender<ToolEvent>,
     timeout_duration: Duration,
 ) -> Result<Completion, String> {
@@ -128,13 +128,21 @@ async fn run_cli(
         .arg("--verbose");
 
     match access {
-        AccessMode::Ask => {
+        None => {
+            command.args([
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+            ]);
+        }
+        Some(AccessMode::Ask) => {
             command.arg("--permission-mode").arg("default");
         }
-        AccessMode::AutoApprove => {
+        Some(AccessMode::AutoApprove) => {
             command.arg("--permission-mode").arg("acceptEdits");
         }
-        AccessMode::FullAccess => {
+        Some(AccessMode::FullAccess) => {
             command.arg("--permission-mode").arg("bypassPermissions");
         }
     }
@@ -145,7 +153,9 @@ async fn run_cli(
     if let Some(sid) = resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {
         command.arg("--resume").arg(sid);
     }
-    command.args(&config.args);
+    if access.is_some() {
+        command.args(&config.args);
+    }
 
     let mut child = command
         .spawn()
